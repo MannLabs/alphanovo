@@ -1,8 +1,10 @@
 import torch
 
+from depthcharge.components.encoders import FloatEncoder
 from alphapeptseq.tokenization.sequence_tokeniser import (
     aa_comps,
-    amino_acids
+    amino_acids,
+    masses_dict,
 )
 
 mod_elem_to_idx = {'C':0, 'H':1, 'N': 2, 'O': 3, 'P': 4, 'S': 5, '2H': 6, '13C': 7, '15N': 8, '18O': 9}
@@ -71,3 +73,36 @@ class CompositionEncoder(torch.nn.Module):
     def forward(self, idxs: torch.Tensor) -> torch.Tensor:
         X = self.idx_to_feature[idxs]
         return self.encode(X)
+
+
+class AAandMassEncoder(torch.nn.Module):
+    """
+    Encoder for AAs with mass information. Can be used as a replacement for nn.Embedding as follows
+    self.aa_encoder = AAandMassEncoder(self.alphabet.tokens, dim_model//2, dim_model//2)
+    """
+    def __init__(self, tokens, aa_dim, mass_dim):
+        super().__init__()
+        self.use_cumulative = True
+        self.tokens = tokens
+        self.tok_to_idx = {tok: i for i, tok in enumerate(self.tokens)}
+        self.idx_to_tok = {i: tok for i, tok in enumerate(self.tokens)}
+        idx_to_mass = torch.tensor([masses_dict.get(tok, 0.0) for tok in self.tokens], dtype=torch.float32)
+        self.register_buffer("idx_to_mass", idx_to_mass)
+
+        self.mass_encoder = FloatEncoder(mass_dim)
+        self.aa_encoder = torch.nn.Embedding(
+            len(tokens),
+            aa_dim,
+            padding_idx = self.tok_to_idx["<pad>"]
+        )
+
+    def forward(self, idxs: torch.Tensor) -> torch.Tensor:
+        masses = self.idx_to_mass[idxs]
+        if self.use_cumulative:
+            torch.use_deterministic_algorithms(False) # Error: cumsum_cuda_kernel does not have a deterministic implementation
+            masses = torch.cumsum(masses, dim=-1)
+            torch.use_deterministic_algorithms(True)
+        masses = self.mass_encoder(masses)
+        aa_s = self.aa_encoder(idxs)
+
+        return torch.cat([aa_s, masses], dim=2)
