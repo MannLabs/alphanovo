@@ -31,13 +31,13 @@ model:
   dim_intensity:
   max_length: 100
   max_charge: 10
-  activation: relu
+  activation: gelu
   norm_first: false
-  reverse: true # This reverses the order of the sequence to make tryptic peptide
+  reverse: false # This reverses the order of the sequence to make tryptic peptide
   # decoding easier.
 
 training:
-  validate_before_training: true
+  validate_before_training: false
   # Random seed to ensure reproducible results.
   # See https://arxiv.org/abs/2109.08203 for more details.
   seed:
@@ -51,6 +51,8 @@ training:
   learning_rate: 5e-4
   weight_decay: 1e-5
   train_label_smoothing: 0.01
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: norm
 
 # OUTPUT OPTIONS
 logs:
@@ -66,9 +68,11 @@ logs:
     tags:
       - alphapeptseq
       - dev
-      - massivekb_subset
+      - scaling
+      - metaptcmv07
+      - clip_grad
     notes: Initial training run
-    name: alphapeptseq
+    name: alphapeptseq_scaling_1.5x
     log_model: false
 
   tb:
@@ -88,7 +92,7 @@ loaders:
   is_preprocessed: true
   train:
     shuffle: true
-    batch_size: 128
+    batch_size: 512
   val:
     shuffle: false
     batch_size: 1024
