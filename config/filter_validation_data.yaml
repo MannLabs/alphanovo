@@ -1,10 +1,11 @@
 # Source directory containing all data
 source_dir: "/fs/pool/pool-mann-borgwardt/alphapeptseq/metaptcm/v0.7"
 
+n_peaks: 300
 # Directories for training, validation, and output
-training_dir: ${source_dir}/training
-validation_dir: ${source_dir}/validation
-output_dir: ${source_dir}/filtered_validation
+training_dir: ${source_dir}/training_${n_peaks}
+validation_dir: ${source_dir}/validation_${n_peaks}
+output_dir: ${source_dir}/filtered_validation_${n_peaks}
 
 cache_dir: ${source_dir}/cache
 cache_file: "training_sequences_metaptcm_v0.7.txt"
