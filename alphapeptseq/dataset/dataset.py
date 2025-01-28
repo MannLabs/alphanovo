@@ -774,7 +774,7 @@ class SpectraDataset(Dataset):
         spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
         if len(spectrum.mz) == 0:
             raise ValueError
-        spectrum.filter_intensity(min_intensity, n_peaks)
+        spectrum.filter_intensity(min_intensity, max_num_peaks=n_peaks)
         if len(spectrum.mz) == 0:
             raise ValueError
         spectrum.scale_intensity("root", 1)

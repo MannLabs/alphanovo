@@ -58,7 +58,7 @@ def extract_training_sequences(
     return unique_sequences
 
 
-def preprocess_spectra(spectra: SpecLibFlat) -> tuple[list[np.ndarray], list[np.ndarray], list[bool]]:
+def preprocess_spectra(spectra: SpecLibFlat, n_peaks: int) -> tuple[list[np.ndarray], list[np.ndarray], list[bool]]:
     """
     Preprocess the spectra by removing noise peaks and scaling the peak intensities.
     """
@@ -68,7 +68,7 @@ def preprocess_spectra(spectra: SpecLibFlat) -> tuple[list[np.ndarray], list[np.
     for n, (start, stop, precursor_mz, precursor_charge) in enumerate(zip(spectra.precursor_df["flat_frag_start_idx"], spectra.precursor_df["flat_frag_stop_idx"], spectra.precursor_df["precursor_mz"], spectra.precursor_df["charge"])):
         mzs, intensities = SpectraDataset._get_spectrum_data(spectra.fragment_df, start, stop)
         try:
-            mzs, intensities = SpectraDataset._preprocess_spectrum(mzs, intensities, precursor_mz, precursor_charge)
+            mzs, intensities = SpectraDataset._preprocess_spectrum(mzs, intensities, precursor_mz, precursor_charge, n_peaks=n_peaks)
         except ValueError as e:
             logging.warning(f"Error preprocessing spectrum {n}: {e}")
             preprocessed_success_mask.append(False)
@@ -80,7 +80,7 @@ def preprocess_spectra(spectra: SpecLibFlat) -> tuple[list[np.ndarray], list[np.
 
 
 def filter_file(
-    file_path: Path, training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool = False, activations_to_exclude: list[str] = []
+    file_path: Path, training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool = False, activations_to_exclude: list[str] = [], n_peaks: int = 150
 ) -> None:
     """
     Filter a validation file by removing sequences already present in the training data.
@@ -142,7 +142,7 @@ def filter_file(
         return
 
     if preprocess_spectra_spectrum_utils:
-        preprocessed_mzs, preprocessed_intensities, preprocessed_success_mask = preprocess_spectra(filtered_lib)
+        preprocessed_mzs, preprocessed_intensities, preprocessed_success_mask = preprocess_spectra(filtered_lib, n_peaks)
 
         filtered_lib._fragment_df = pd.DataFrame()
         filtered_lib._fragment_df["mz"] = np.concatenate(preprocessed_mzs)
@@ -211,7 +211,7 @@ def copy_validation_files(
     logging.info(f"Validation files copied to {validation_dir}.")
 
 
-def process_files_worker(files: list[Path], training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool, activations_to_exclude: list[str]) -> None:
+def process_files_worker(files: list[Path], training_sequences: set, output_dir: Path, preprocess_spectra_spectrum_utils: bool, activations_to_exclude: list[str], n_peaks: int) -> None:
     """
     Worker function to process multiple files in parallel.
 
@@ -229,7 +229,7 @@ def process_files_worker(files: list[Path], training_sequences: set, output_dir:
         List of activations to exclude
     """
     for file_path in files:
-        filter_file(file_path, training_sequences, output_dir, preprocess_spectra_spectrum_utils, activations_to_exclude)
+        filter_file(file_path, training_sequences, output_dir, preprocess_spectra_spectrum_utils, activations_to_exclude, n_peaks)
 
 
 @hydra.main(
@@ -254,6 +254,7 @@ def main(cfg: DictConfig) -> None:
     preprocess_spectra_spectrum_utils = cfg.preprocess_spectra_spectrum_utils
     activations_to_exclude = cfg.activations_to_exclude
     n_jobs = cfg.get("n_jobs", 1)
+    n_peaks = cfg.get("n_peaks", 150)
 
     # Ensure output directories exist
     Path(training_dir).mkdir(parents=True, exist_ok=True)
@@ -276,6 +277,7 @@ def main(cfg: DictConfig) -> None:
         output_dir=Path(training_dir),
         preprocess_spectra_spectrum_utils=preprocess_spectra_spectrum_utils,
         activations_to_exclude=activations_to_exclude,
+        n_peaks=n_peaks,
     )
 
     # Copy validation files to validation directory
