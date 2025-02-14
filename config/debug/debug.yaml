@@ -5,7 +5,7 @@ defaults:
 
 training:
   validate_before_training: false
-  max_epochs: 2
+  max_steps: 100_000
 
 logs:
   prefix: ./logs/tests
@@ -33,7 +33,7 @@ debug:
   limit_val_batches: 4
   limit_test_batches: 4
 
-val_check_interval: 0.5
+val_check_interval: 3
 
 
 # python scripts/test_configs.py --multirun '+debug=debug'

@@ -27,6 +27,6 @@ MODEL_SIZE=${MODEL_SIZES[$SLURM_ARRAY_TASK_ID]}
 #     debug.limit_val_batches=50 \
 #     loaders.train.batch_size=64 \
 #     training.accumulate_grad_batches=10 \
-#     val_check_interval=0.25 \
+#     val_check_interval=5_000 \
 #     training.validate_before_training=False \
 #     data.limit_loaded_files=10

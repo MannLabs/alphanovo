@@ -145,7 +145,7 @@ class ModelRunner:
             "training": {
                 "batch_size": self.config.loaders.train.batch_size,
                 "eval_batch_size": self.config.loaders.val.batch_size,
-                "max_epochs": self.config.training.max_epochs,
+                "max_steps": self.config.training.max_steps,
                 "learning_rate": self.config.training.learning_rate,
                 "weight_decay": self.config.training.weight_decay,
                 "warmup_steps": self.config.training.warmup_iters,
@@ -262,7 +262,7 @@ class ModelRunner:
             if self.config.debug.enable
             else None,
             enable_checkpointing=self.config.save_top_k is not None,
-            max_epochs=self.config.training.max_epochs,
+            max_steps=self.config.training.max_steps,
             num_sanity_val_steps=self.config.training.num_sanity_val_steps,
             strategy=self._get_strategy(),
             val_check_interval=self.config.val_check_interval,
@@ -304,10 +304,9 @@ class ModelRunner:
         # parameter.
         if self.config.training.warmup_iters < 1:
             n_devices = self._get_n_devices()
-            total_iters = (
-                self.config.loaders.train.batch_size
-                * self.config.training.max_epochs
-            ) / (n_devices * self.trainer.accumulate_grad_batches)
+            total_iters = (self.config.training.max_steps) / (
+                n_devices * self.trainer.accumulate_grad_batches
+            )
             self.config.training.warmup_iters = (
                 self.config.training.warmup_iters * total_iters
             )

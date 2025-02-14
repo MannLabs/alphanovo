@@ -40,7 +40,7 @@ read DIM_FF DIM_MODEL N_HEAD N_LAYERS <<< "${MODEL_SIZES[$SCALING_FACTOR]}"
 #     logs.prefix=./logs/tests/ \
 #     logs.wandb.enable=False \
 #     debug.enable=False \
-#     val_check_interval=0.5 \
+#     val_check_interval=5_000 \
 #     training.validate_before_training=False \
 #     model.dim_model=1024 \
 #     model.n_head=16 \
