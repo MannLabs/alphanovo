@@ -15,7 +15,7 @@ from collections import Counter
 import torch
 import torchmetrics
 
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
+from alphapeptseq.tokenizers import Alphabet
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
