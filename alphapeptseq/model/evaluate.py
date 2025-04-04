@@ -10,7 +10,7 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
+from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
     PeptideJaccard,

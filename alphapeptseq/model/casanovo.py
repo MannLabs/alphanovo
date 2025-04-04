@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
+from alphapeptseq.tokenizers import Alphabet, tokens
 
 
 class Casanovo(pl.LightningModule):

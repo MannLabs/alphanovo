@@ -17,7 +17,7 @@ from transformers.models.llama.modeling_llama import (
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
+from alphapeptseq.tokenizers import Alphabet, tokens
 
 
 class SpectrumDecoder(pl.LightningModule):
