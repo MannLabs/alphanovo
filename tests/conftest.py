@@ -14,17 +14,17 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import (
+from alphapeptseq.tokenization.sequence_tokeniser import (
+    Alphabet,
+    BatchConverter,
+    tokens,
+)
+from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
     PeptideRecovery,
-)
-from alphapeptseq.tokenization.sequence_tokeniser import (
-    Alphabet,
-    BatchConverter,
-    tokens,
 )
 
 NO_SKIP_OPTION = "--no-skip"
