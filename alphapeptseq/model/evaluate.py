@@ -10,14 +10,14 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import (
+from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
+from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
     PeptideRecovery,
 )
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
 
 
 def get_metrics(

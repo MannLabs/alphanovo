@@ -17,13 +17,13 @@ from scipy.stats import spearmanr
 from tqdm import tqdm
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.model.metrics import PeptideLevenshtein
 from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 from alphapeptseq.utils.data import (
     distribute_function,
     flatten_lists,
     make_chunks,
 )
+from alphapeptseq.utils.metrics import PeptideLevenshtein
 
 
 def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:

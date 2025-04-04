@@ -7,11 +7,11 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.model.metrics import (
+from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
+from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
     PeptideRecovery,
 )
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet, tokens
 
 
 def compute_peptide_accuracy(df):
