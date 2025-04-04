@@ -16,7 +16,7 @@ import torch
 import torchmetrics
 from pyprojroot import here
 
-from alphapeptseq.tokenization.sequence_tokeniser import Alphabet
+from alphapeptseq.tokenizers import Alphabet
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):

@@ -16,7 +16,7 @@ from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 
 from alphapeptseq.model.evaluate import get_metrics
-from alphapeptseq.tokenization.sequence_tokeniser import (
+from alphapeptseq.tokenizers import (
     Alphabet,
     BatchConverter,
     tokens,
