@@ -17,7 +17,7 @@ from scipy.stats import spearmanr
 from tqdm import tqdm
 
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.tokenizers import Alphabet, tokens
+from alphapeptseq.tokenizers import TOKENS, Alphabet
 from alphapeptseq.utils.data import (
     distribute_function,
     flatten_lists,
@@ -213,7 +213,7 @@ def main(cfg: DictConfig) -> None:
         Configuration object
     """
     # Initialize alphabet
-    alphabet = Alphabet(tokens=tokens)
+    alphabet = Alphabet(tokens=TOKENS)
 
     # Initialize data module
     datamodule = DeNovoDataModule(

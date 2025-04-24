@@ -2,90 +2,42 @@
 
 This module contains the Alphabet class, which is used to tokenize and encode
 peptide sequences.
-
-Some notes on the tokenization:
-- Deamidated@N and D have the same mass and the same SMILES.
-- Deamidated@Q and E have the same mass and the same SMILES.
 """
 
-from typing import List
+from typing import Dict, List
 
 import torch
-from alphabase.constants.aa import AA_ASCII_MASS, AA_DF, aa_formula
+from alphabase.constants.aa import AA_ASCII_MASS, aa_formula
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from alphabase.constants.modification import MOD_DF
 
-amino_acids = aa_formula[aa_formula["smiles"].notna()].index.tolist()
-mod_df = MOD_DF
-allowed = {
-    "Acetyl@Any_N-term",
-    "Acetyl@K",
-    "Acetyl@Protein_N-term",
-    "Carbamidomethyl@C",
-    "Deamidated@N",
-    "Deamidated@Q",
-    "GG@K",
-    "GG@Protein_N-term",
-    "Gln->pyro-Glu@Q^Any_N-term",
-    "Glu->pyro-Glu@E^Any_N-term",
-    "Oxidation@M",
-    "Phospho@S",
-    "Phospho@T",
-    "Amidated@Any_C-term",
-}
 
-equivalences = {
-    "[Deamidated@N]": "D",
-    "[Deamidated@Q]": "E",
-}
+def generate_amino_acids():
+    return aa_formula[aa_formula["smiles"].notna()].index.tolist()
 
-mod_df = mod_df[mod_df["mod_name"].isin(allowed)]
-modifications = {
-    f"[{name}]": mass for name, mass in zip(mod_df["mod_name"], mod_df["mass"])
-}
 
-tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
-tokens.extend(amino_acids)
-tokens.extend(modifications.keys())
-
-aa_df = AA_DF[
-    AA_DF["aa"].isin(
-        [
-            "A",
-            "C",
-            "D",
-            "E",
-            "F",
-            "G",
-            "H",
-            "I",
-            "J",
-            "K",
-            "L",
-            "M",
-            "N",
-            "O",
-            "P",
-            "Q",
-            "R",
-            "S",
-            "T",
-            "U",
-            "V",
-            "W",
-            "Y",
-        ]
-    )
-]
-aa_comps = {
-    f"{name}": formula for name, formula in zip(aa_df["aa"], aa_df["formula"])
-}
-aa_comps.update(
-    {
-        f"[{name}]": formula
-        for name, formula in zip(mod_df["mod_name"], mod_df["composition"])
+def generate_modifications():
+    allowed_modifications = {
+        "Acetyl@Any_N-term",
+        "Acetyl@K",
+        "Acetyl@Protein_N-term",
+        "Carbamidomethyl@C",
+        "Deamidated@N",
+        "Deamidated@Q",
+        "GG@K",
+        "GG@Protein_N-term",
+        "Gln->pyro-Glu@Q^Any_N-term",
+        "Glu->pyro-Glu@E^Any_N-term",
+        "Oxidation@M",
+        "Phospho@S",
+        "Phospho@T",
+        "Amidated@Any_C-term",
     }
-)
+    mod_df = MOD_DF[MOD_DF["mod_name"].isin(allowed_modifications)]
+    return {
+        f"[{name}]": mass
+        for name, mass in zip(mod_df["mod_name"], mod_df["mass"])
+    }
 
 
 def update_masses_dict(masses_dict, modifications):
@@ -94,7 +46,7 @@ def update_masses_dict(masses_dict, modifications):
     """
     for mod, mass in modifications.items():
         _mod_name, location = mod[1:-1].split("@")
-        if location in amino_acids or "^" in location:
+        if location in AMINO_ACIDS or "^" in location:
             # For AA modifications or special cases like 'Q^Any_N-term'
             base_aa = location.split("^")[0] if "^" in location else location
             masses_dict[mod] = masses_dict[base_aa] + mass
@@ -104,8 +56,83 @@ def update_masses_dict(masses_dict, modifications):
     return masses_dict
 
 
-masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
-masses_dict = update_masses_dict(masses_dict, modifications)
+def round_masses(masses_dict):
+    """
+    Round the masses to the nearest integer.
+    """
+    for mod, mass in masses_dict.items():
+        masses_dict[mod] = round(mass, 4)
+    return masses_dict
+
+
+def generate_masses_dict():
+    masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in AMINO_ACIDS}
+    masses_dict = update_masses_dict(masses_dict, MODIFICATIONS)
+    masses_dict = round_masses(masses_dict)
+    return masses_dict
+
+
+def generate_tokens_dict():
+    tokens = ["<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>"]
+    tokens.extend(AMINO_ACIDS)
+    tokens.extend(MODIFICATIONS.keys())
+    return tokens
+
+
+def generate_mass_equivalences(mass_tolerance=0.0001):
+    """
+    Generate a dictionary of mass equivalences for amino acids and modifications.
+
+    This function identifies tokens that have the same mass within a specified tolerance
+    and maps them to the same representative token.
+
+    Note: The tolerance is required because the masses are not rounded properly in
+    alphabase.
+
+    Args:
+        mass_tolerance (float, optional): The mass tolerance for equivalence.
+            Defaults to 0.0001.
+
+    Returns:
+        Dict[str, str]: A dictionary mapping tokens to their mass-equivalent representatives.
+    """
+    mass_equivalences = {}
+
+    mass_groups = {}
+    for token, mass in MASSES.items():
+        if token.startswith("<") and token.endswith(">"):
+            continue
+
+        found_group = False
+        for group_mass, group_tokens in mass_groups.items():
+            if abs(mass - group_mass) < mass_tolerance:
+                group_tokens.append(token)
+                found_group = True
+                break
+
+        if not found_group:
+            mass_groups[mass] = [token]
+
+    for group_tokens in mass_groups.values():
+        if len(group_tokens) > 1:
+            representative = group_tokens[0]
+            for token in group_tokens[1:]:
+                mass_equivalences[token] = representative
+
+    return mass_equivalences
+
+
+# Global variables for the alphabet
+
+AMINO_ACIDS = generate_amino_acids()
+MODIFICATIONS = generate_modifications()
+MASSES = generate_masses_dict()
+TOKENS = generate_tokens_dict()
+SMILES_EQUIVALENCES = {
+    "[Deamidated@N]": "D",
+    "[Deamidated@Q]": "E",
+}
+MASS_EQUIVALENCES = generate_mass_equivalences()
 
 
 class Alphabet:
@@ -114,24 +141,31 @@ class Alphabet:
     """
 
     def __init__(
-        self, tokens=tokens, equivalences=equivalences, reverse: bool = False
+        self,
+        tokens: List[str] = TOKENS,
+        smiles_equivalences: Dict[str, str] = SMILES_EQUIVALENCES,
+        mass_equivalences: Dict[str, str] = MASS_EQUIVALENCES,
+        masses: Dict[str, float] = MASSES,
+        reverse: bool = False,
     ):
         self.tokens = tokens
-        self.tok_to_idx = self._create_token_mapping(tokens, equivalences)
+        self.tok_to_idx = self._create_tok_to_idx(tokens, smiles_equivalences)
         self.padding_idx = self.tok_to_idx["<pad>"]
         self.cls_idx = self.tok_to_idx["<cls>"]
         self.eos_idx = self.tok_to_idx["<eos>"]
         self.mask_idx = self.tok_to_idx["<mask>"]
         self.unk_idx = self.tok_to_idx["<unk>"]
+        self.mass_equivalences = mass_equivalences
+        self.smiles_equivalences = smiles_equivalences
         self.reverse = reverse
-        self.masses = masses_dict
-        num_tokens = len(self.tok_to_idx)
-        self.idx_to_tok = self._create_idx_to_tok_mapping(self.tok_to_idx)
-        self.token_masses = torch.zeros(num_tokens, dtype=torch.float32)
+        self.masses = masses
+        self.idx_to_mass = self._create_idx_to_mass(masses)
+        self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
+        self.token_masses = torch.zeros(self.vocab_size, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
 
-    def _create_token_mapping(self, tokens, equivalences):
+    def _create_tok_to_idx(self, tokens, smiles_equivalences):
         """
         Create a mapping from tokens to indices, handling token equivalences.
         This returns a contiguously mapping from tokens to indices.
@@ -149,12 +183,12 @@ class Alphabet:
             tok_to_idx[tok] = next_idx
             next_idx += 1
 
-        for equiv_tok, target_tok in equivalences.items():
+        for equiv_tok, target_tok in smiles_equivalences.items():
             tok_to_idx[equiv_tok] = tok_to_idx[target_tok]
 
         return tok_to_idx
 
-    def _create_idx_to_tok_mapping(self, tok_to_idx):
+    def _create_idx_to_tok(self, tok_to_idx):
         """
         Create a mapping from indices to tokens.
 
@@ -169,6 +203,15 @@ class Alphabet:
             if i not in idx_to_tok:
                 idx_to_tok[i] = tok
         return idx_to_tok
+
+    def _create_idx_to_mass(self, masses):
+        idx_to_mass = {}
+        for tok, i in self.tok_to_idx.items():
+            if tok in masses.keys():
+                idx_to_mass[i] = masses[tok]
+            else:
+                idx_to_mass[i] = 0.0
+        return idx_to_mass
 
     def apply_modifications(
         self, sequence: str, mods: str, positions: str
@@ -250,7 +293,12 @@ class Alphabet:
             for tok in self.tokenize(sequence, mods, positions)
         ]
 
-    def decode(self, indices):
+    def decode(
+        self,
+        indices: torch.Tensor,
+        to_mass_equivalent: bool = False,
+        remove_special_tokens: bool = False,
+    ):
         """
         Decode token indices back to a peptide sequence.
 
@@ -264,9 +312,67 @@ class Alphabet:
         str
             The decoded peptide sequence.
         """
+        if remove_special_tokens:
+            indices = self._remove_special_tokens(indices)
+        if to_mass_equivalent:
+            indices = self._decode_to_mass_equivalent(indices)
         return "".join(
             [self.tokens[i] for i in indices if i < len(self.tokens)]
         )
+
+    def _decode_to_mass_equivalent(self, indices: torch.Tensor) -> torch.Tensor:
+        """
+        Given a tensor of token indices, replace the tokens with the token
+        corresponding to the mass equivalent.
+
+        Args:
+            indices: torch.Tensor
+
+        Returns:
+            torch.Tensor: The decoded peptide sequence.
+        """
+        for (
+            original_token_idx,
+            equivalent_token_idx,
+        ) in self.mass_equivalences.items():
+            mask = indices == self.tok_to_idx[original_token_idx]
+            indices[mask] = self.tok_to_idx[equivalent_token_idx]
+
+        return indices
+
+    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+        """
+        Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
+
+        Parameters
+        ----------
+        tokens : torch.Tensor
+            A tensor of token indices.
+
+        Returns
+        -------
+        torch.Tensor
+            The tensor with special tokens removed.
+        """
+        # Create a mask for tokens that are not special tokens
+        mask = (
+            (tokens != self.cls_idx)
+            & (tokens != self.padding_idx)
+            & (tokens != self.eos_idx)
+        )
+
+        if self.eos_idx in tokens:
+            eos_positions = (tokens == self.eos_idx).nonzero(as_tuple=True)[0]
+            if len(eos_positions) > 0:
+                first_eos_pos = eos_positions[0]
+                before_eos_mask = (
+                    torch.arange(len(tokens), device=tokens.device)
+                    < first_eos_pos
+                )
+                mask = mask & before_eos_mask
+
+        filtered_tokens = tokens[mask]
+        return filtered_tokens
 
     def calc_mass(
         self, sequence: str, mods: str, positions: str, charge: int = None
@@ -342,6 +448,30 @@ class Alphabet:
 
         return mz_values
 
+    def get_sequence_mass(self, sequence: str, charge: int | None) -> float:
+        """Get the mass of a residue sequence.
+        TODO: refactor with calc_mass_batch_from_tokens and calc_mass
+
+        Args:
+            sequence (str):
+                The residue sequence whose mass to calculate.
+                All residues must be in the residue set or
+                this will raise a `KeyError`.
+            charge (int | None, optional):
+                Charge of the sequence to calculate the mass.
+
+        Returns:
+            float: The mass of the residue in Daltons.
+                   If a charge is specified, returns m/z.
+        """
+        mass = (
+            sum([self.masses.get(residue, 100) for residue in sequence])
+            + MASS_H2O
+        )
+        if charge:
+            mass = (mass / charge) + MASS_PROTON
+        return float(mass)
+
     @property
     def vocab_size(self):
         return len(self.tokens)
@@ -414,7 +544,6 @@ class BatchConverter:
 
         for i, seq in enumerate(seq_encoded_list):
             tokens[i, : len(seq)] = torch.tensor(seq, dtype=torch.long)
-
         return sequences, tokens
 
     def process_batch(self, batch: dict[str, List[str]]):

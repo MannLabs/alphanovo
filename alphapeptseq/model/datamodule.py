@@ -15,6 +15,7 @@ from alphapeptseq.dataset.dataset import (
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
+from alphapeptseq.tokenizers import Alphabet
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -77,9 +78,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         random_state: Optional[int] = None,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
-        reverse: bool = False,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        alphabet: Alphabet = None,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -101,7 +102,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.shuffle_train = shuffle_train
         self.shuffle_val = shuffle_val
         self.dataset_type = dataset_type
-        self.collate_fn = functools.partial(custom_collate, reverse=reverse)
+        if alphabet is None:
+            raise ValueError("Alphabet is required")
+        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
 
