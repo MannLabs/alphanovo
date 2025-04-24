@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
-from alphapeptseq.tokenizers import Alphabet, tokens
+from alphapeptseq.tokenizers import Alphabet
 
 
 class Casanovo(pl.LightningModule):
@@ -99,11 +99,12 @@ class Casanovo(pl.LightningModule):
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         reverse: bool = False,
+        alphabet: Alphabet = None,
         **kwargs: Dict,
     ):
         super().__init__()
         self.save_hyperparameters()
-        self.alphabet = Alphabet(tokens, reverse=reverse)
+        self.alphabet = alphabet
         # Build the model.
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,

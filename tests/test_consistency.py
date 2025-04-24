@@ -7,7 +7,7 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
-from alphapeptseq.tokenizers import Alphabet, tokens
+from alphapeptseq.tokenizers import TOKENS, Alphabet
 from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
     PeptideRecovery,
@@ -117,7 +117,7 @@ def test_consistency_peptide_recovery(
     # Compute accuracies
     peptide_acc = compute_peptide_accuracy(df)
     peptide_acc_torch = compute_peptide_recovery_torch(
-        preds, target, alphabet=Alphabet(tokens)
+        preds, target, alphabet=Alphabet(TOKENS)
     )
     logger.info(f"Peptide-level accuracy: {peptide_acc}")
     logger.info(f"Peptide-level accuracy (torch): {peptide_acc_torch}")
@@ -132,7 +132,7 @@ def test_consistency_amino_acid_accuracy(
     aa_acc, aa_acc_values = compute_amino_acid_accuracy(df)
 
     aa_acc_torch, aa_acc_values_torch = compute_amino_acid_accuracy_torch(
-        target, preds, alphabet=Alphabet(tokens)
+        target, preds, alphabet=Alphabet(TOKENS)
     )
     logger.info(f"Amino acid-level accuracy: {aa_acc}")
     logger.info(f"Amino acid-level accuracy (torch): {aa_acc_torch}")
