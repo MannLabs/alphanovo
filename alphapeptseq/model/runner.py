@@ -25,6 +25,12 @@ from omegaconf import DictConfig
 from alphapeptseq.model.casanovo import Casanovo
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.decoder import SpectrumDecoder
+from alphapeptseq.tokenizers import (
+    MASS_EQUIVALENCES,
+    SMILES_EQUIVALENCES,
+    TOKENS,
+    Alphabet,
+)
 from alphapeptseq.utils.callbacks import (
     LogDecodedPeptides,
     SetEpoch,
@@ -52,6 +58,12 @@ class ModelRunner:
         """
         self.config = config
         self.model_filename = model_filename
+        self.alphabet = Alphabet(
+            tokens=TOKENS,
+            reverse=self.config.preprocessing.reverse,
+            smiles_equivalences=SMILES_EQUIVALENCES,
+            mass_equivalences=MASS_EQUIVALENCES,
+        )
 
         # Initialized later:
         self.tmp_dir = None
@@ -359,7 +371,7 @@ class ModelRunner:
                 cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
-                reverse=self.config.preprocessing.reverse,
+                alphabet=self.alphabet,
             )
 
             # Reconfigurable non-architecture related parameters for a loaded model.
@@ -375,7 +387,6 @@ class ModelRunner:
                 cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
-                reverse=self.config.preprocessing.reverse,
             )
             model_class = Casanovo
         elif self.config.model.name in ["llama", "gpt2"]:
@@ -395,6 +406,7 @@ class ModelRunner:
                 model_name=self.config.model.name,
                 n_peaks=self.config.preprocessing.n_peaks,
                 full_validation_inference=self.config.training.full_validation_inference,
+                alphabet=self.alphabet,
             )
             loaded_model_params = dict()
         else:
@@ -404,7 +416,11 @@ class ModelRunner:
             self.model = model_class(**model_params)
             if self.config.compute.compile and hasattr(self.model, "model"):
                 self.model.model = torch.compile(self.model.model)
-            elif self.config.compute.compile and hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+            elif (
+                self.config.compute.compile
+                and hasattr(self.model, "encoder")
+                and hasattr(self.model, "decoder")
+            ):
                 self.model.encoder = torch.compile(self.model.encoder)
                 self.model.decoder = torch.compile(self.model.decoder)
             logger.info("Initialized a new Spec2Pep model from scratch.")
@@ -465,9 +481,9 @@ class ModelRunner:
             train_batch_size=train_bs,
             eval_batch_size=eval_bs,
             dataset_type=self.config.data.dataset_type,
-            reverse=self.config.preprocessing.reverse,
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
+            alphabet=self.alphabet,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
