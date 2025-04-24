@@ -19,11 +19,11 @@ import numpy as np
 import torch
 import torchmetrics
 from loguru import logger
-from pyprojroot import here
 
 from alphapeptseq.tokenizers import Alphabet
 
 CARBON_MASS_DELTA = 1.00335
+
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     """Base class for peptide metrics (can be peptide-level or AA-level metrics)."""
@@ -450,7 +450,8 @@ class AminoAcidMetric(AbstractPeptideMetric):
         super().reset()
         self.sequence_metrics = torch.tensor([])
 
-class MassMetrics:
+
+class MassMetrics(torchmetrics.Metric):
     """Peptide metrics class. Adapted from InstaNovo."""
 
     # TODO: What's isotope_error_range?
@@ -465,6 +466,66 @@ class MassMetrics:
         self.isotope_error_range = isotope_error_range
         self.cum_mass_threshold = cum_mass_threshold
         self.ind_mass_threshold = ind_mass_threshold
+        self.add_state("truths", default=torch.tensor([]), dist_reduce_fx="cat")
+        self.add_state("preds", default=torch.tensor([]), dist_reduce_fx="cat")
+        self.add_state(
+            "prec_mz", default=torch.tensor([]), dist_reduce_fx="cat"
+        )
+        self.add_state(
+            "prec_charge", default=torch.tensor([]), dist_reduce_fx="cat"
+        )
+        self.add_state("conf", default=torch.tensor([]), dist_reduce_fx="cat")
+
+    def update(self, truths, preds, prec_mz, prec_charge, conf):
+        self.truths = torch.cat([self.truths, truths])
+        self.preds = torch.cat([self.preds, preds])
+        self.prec_mz = torch.cat([self.prec_mz, prec_mz])
+        self.prec_charge = torch.cat([self.prec_charge, prec_charge])
+        self.conf = torch.cat([self.conf, conf])
+
+    def compute(self):
+        (
+            matches_truth,
+            delta_mass_ppm_truth,
+            matches_preds,
+            delta_mass_ppm_preds,
+            aa_er,
+            aa_prec,
+            aa_recall,
+            pep_recall,
+            pep_precision,
+            auc,
+            recall,
+            threshold,
+        ) = self.compute_mass_metrics_wrapper(
+            self.truths,
+            self.preds,
+            self.prec_mz,
+            self.prec_charge,
+            self.conf,
+        )
+        return (
+            matches_truth,
+            delta_mass_ppm_truth,
+            matches_preds,
+            delta_mass_ppm_preds,
+            aa_er,
+            aa_prec,
+            aa_recall,
+            pep_recall,
+            pep_precision,
+            auc,
+            recall,
+            threshold,
+        )
+
+    def reset(self):
+        super().reset()
+        self.truths = torch.tensor([])
+        self.preds = torch.tensor([])
+        self.prec_mz = torch.tensor([])
+        self.prec_charge = torch.tensor([])
+        self.conf = torch.tensor([])
 
     def matches_precursor(
         self,
