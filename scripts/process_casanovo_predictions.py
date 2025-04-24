@@ -17,9 +17,9 @@ from pyteomics import mgf
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.tokenizers import (
+    TOKENS,
     Alphabet,
     BatchConverter,
-    tokens,
 )
 
 
@@ -103,7 +103,7 @@ def tokenize_sequences(
     """
     batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
 
-    alphabet = Alphabet(tokens)
+    alphabet = Alphabet(TOKENS)
     batch_converter = BatchConverter(alphabet)
 
     _, tokenized = batch_converter.process_batch(batch)
@@ -184,7 +184,7 @@ def process_file_pair(mztab_path: str, mgf_path: str):
             mgf_sequences, mgf_mods, mgf_mod_sites
         )
 
-        alphabet = Alphabet(tokens)
+        alphabet = Alphabet(TOKENS)
         metrics = calculate_metrics(mztab_tokenized, mgf_tokenized, alphabet)
     except Exception as e:
         print(f"Error calculating metrics: {e}")
