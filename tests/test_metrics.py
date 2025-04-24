@@ -14,7 +14,6 @@ from alphapeptseq.tokenizers import TOKENS, Alphabet
 from alphapeptseq.utils.metrics import (
     AbstractPeptideMetric,
     AminoAcidMetric,
-    MassMetrics,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -477,17 +476,3 @@ def test_metric_reset(request, metric_class):
     assert result1 != result2
     assert result1 == result3
     assert result2 == result4
-
-
-@pytest.mark.parametrize(
-    "peptides_fixture, result",
-    [
-        ("equivalent_peptides_masses", 1.0),
-    ],
-)
-def test_mass_metrics(request, peptides_fixture, result):
-    """Test that mass metrics give correct results."""
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
-    mass_metrics = MassMetrics(alphabet=alphabet)
-    matches, delta_mass_ppm = mass_metrics.matches_precursor(truth, 1000, 1)
-    assert matches == result
