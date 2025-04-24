@@ -1,3 +1,13 @@
+"""tokenizers.py
+
+This module contains the Alphabet class, which is used to tokenize and encode
+peptide sequences.
+
+Some notes on the tokenization:
+- Deamidated@N and D have the same mass and the same SMILES.
+- Deamidated@Q and E have the same mass and the same SMILES.
+"""
+
 from typing import List
 
 import torch
@@ -22,6 +32,11 @@ allowed = {
     "Phospho@S",
     "Phospho@T",
     "Amidated@Any_C-term",
+}
+
+equivalences = {
+    "[Deamidated@N]": "D",
+    "[Deamidated@Q]": "E",
 }
 
 mod_df = mod_df[mod_df["mod_name"].isin(allowed)]
@@ -98,10 +113,11 @@ class Alphabet:
     A class for tokenizing and encoding peptide sequences.
     """
 
-    def __init__(self, tokens, reverse: bool = False):
+    def __init__(
+        self, tokens=tokens, equivalences=equivalences, reverse: bool = False
+    ):
         self.tokens = tokens
-        self.tok_to_idx = {tok: i for i, tok in enumerate(tokens)}
-        self.idx_to_tok = {i: tok for i, tok in enumerate(tokens)}
+        self.tok_to_idx = self._create_token_mapping(tokens, equivalences)
         self.padding_idx = self.tok_to_idx["<pad>"]
         self.cls_idx = self.tok_to_idx["<cls>"]
         self.eos_idx = self.tok_to_idx["<eos>"]
@@ -109,10 +125,50 @@ class Alphabet:
         self.unk_idx = self.tok_to_idx["<unk>"]
         self.reverse = reverse
         self.masses = masses_dict
-        num_tokens = len(self.idx_to_tok)
+        num_tokens = len(self.tok_to_idx)
+        self.idx_to_tok = self._create_idx_to_tok_mapping(self.tok_to_idx)
         self.token_masses = torch.zeros(num_tokens, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
+
+    def _create_token_mapping(self, tokens, equivalences):
+        """
+        Create a mapping from tokens to indices, handling token equivalences.
+        This returns a contiguously mapping from tokens to indices.
+
+        Args:
+            tokens: List of tokens to be indexed.
+            equivalences: Dictionary mapping equivalent tokens to their target tokens.
+
+        Returns:
+            Dictionary mapping from tokens to their indices.
+        """
+        tok_to_idx = {}
+        next_idx = 0
+        for tok in tokens:
+            tok_to_idx[tok] = next_idx
+            next_idx += 1
+
+        for equiv_tok, target_tok in equivalences.items():
+            tok_to_idx[equiv_tok] = tok_to_idx[target_tok]
+
+        return tok_to_idx
+
+    def _create_idx_to_tok_mapping(self, tok_to_idx):
+        """
+        Create a mapping from indices to tokens.
+
+        Args:
+            tok_to_idx: Dictionary mapping tokens to indices.
+
+        Returns:
+            Dictionary mapping indices to tokens.
+        """
+        idx_to_tok = {}
+        for tok, i in tok_to_idx.items():
+            if i not in idx_to_tok:
+                idx_to_tok[i] = tok
+        return idx_to_tok
 
     def apply_modifications(
         self, sequence: str, mods: str, positions: str
