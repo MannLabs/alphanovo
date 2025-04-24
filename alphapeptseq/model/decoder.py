@@ -17,7 +17,7 @@ from transformers.models.llama.modeling_llama import (
 
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
-from alphapeptseq.tokenizers import Alphabet, tokens
+from alphapeptseq.tokenizers import Alphabet
 
 
 class SpectrumDecoder(pl.LightningModule):
@@ -41,6 +41,7 @@ class SpectrumDecoder(pl.LightningModule):
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
         full_validation_inference: bool = True,
+        alphabet: Alphabet = None,
         **kwargs: Dict,
     ):
         super().__init__()
@@ -51,7 +52,7 @@ class SpectrumDecoder(pl.LightningModule):
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
         self.min_peptide_len = min_peptide_len
-        self.alphabet = Alphabet(tokens=tokens)
+        self.alphabet = alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
         self.opt_kwargs = kwargs
