@@ -103,7 +103,7 @@ class Casanovo(pl.LightningModule):
         **kwargs: Dict,
     ):
         super().__init__()
-        self.save_hyperparameters()
+        self.save_hyperparameters(ignore=["alphabet"])
         self.alphabet = alphabet
         # Build the model.
         self.encoder = SpectrumEncoder(
@@ -166,9 +166,8 @@ class Casanovo(pl.LightningModule):
             device=self.device,
             dtype=torch.long,
         )
-
-        self.val_metrics = get_metrics("val", self.alphabet)
-        self.test_metrics = get_metrics("test", self.alphabet)
+        self.val_metrics = get_metrics("val", self.alphabet, self.max_length)
+        self.test_metrics = get_metrics("test", self.alphabet, self.max_length)
 
     def forward(
         self,
@@ -653,16 +652,19 @@ class Casanovo(pl.LightningModule):
 
     def _log_inference_metrics(
         self,
-        metric_dict: Dict[str, Any],
+        metrics: Dict[str, Any],
         peptides_pred: torch.Tensor,
         peptide_truth: torch.Tensor,
+        prec_mz: torch.Tensor,
+        prec_charge: torch.Tensor,
+        conf: Optional[torch.Tensor] = None,
     ) -> None:
         """
-        Log metrics by updating each metric in metric_dict with the predicted peptides and ground truth.
+        Log metrics by updating each metric in metrics with the predicted peptides and ground truth.
 
         Parameters
         ----------
-        metric_dict : Dict[str, Any]
+        metrics : Dict[str, Any]
             Dictionary of metrics to update (e.g. self.val_metrics or self.test_metrics).
         peptides_pred : torch.Tensor
             Predicted peptides tensor of shape (batch, sequence_length).
@@ -673,17 +675,63 @@ class Casanovo(pl.LightningModule):
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({peptides_pred.shape[0]}) peptide counts"
             )
-        for k, m in metric_dict.items():
-            m.update(peptides_pred.cpu(), peptide_truth.cpu())
-            step_value = m.compute()
-            self.log(
-                k,
-                step_value,
-                on_step=True,
-                on_epoch=True,
-                sync_dist=True,
-                prog_bar=False,
-            )
+        for name, metric in metrics.items():
+            if "mass_metrics" in name:
+                metric.update(
+                    peptides_pred.cpu(),
+                    peptide_truth.cpu(),
+                    prec_mz.cpu(),
+                    prec_charge.cpu(),
+                    conf.cpu() if conf is not None else None,
+                )
+
+                (
+                    matches_truth,
+                    delta_mass_ppm_truth,
+                    matches_preds,
+                    delta_mass_ppm_preds,
+                    aa_er,
+                    aa_prec,
+                    aa_recall,
+                    pep_recall,
+                    pep_precision,
+                    auc,
+                    recall,
+                    threshold,
+                ) = metric.compute()
+                mass_metrics_dict = {
+                    f"{name}_matches_truth": matches_truth,
+                    f"{name}_delta_mass_ppm_truth": delta_mass_ppm_truth,
+                    f"{name}_matches_preds": matches_preds,
+                    f"{name}_delta_mass_ppm_preds": delta_mass_ppm_preds,
+                    f"{name}_aa_er": aa_er,
+                    f"{name}_aa_prec": aa_prec,
+                    f"{name}_aa_recall": aa_recall,
+                    f"{name}_pep_recall": pep_recall,
+                    f"{name}_pep_precision": pep_precision,
+                    f"{name}_auc": auc,
+                    f"{name}_recall": recall,
+                    f"{name}_threshold": threshold,
+                }
+                self.log_dict(
+                    mass_metrics_dict,
+                    on_step=True,
+                    on_epoch=True,
+                    sync_dist=True,
+                    prog_bar=False,
+                )
+
+            else:
+                metric.update(peptides_pred.cpu(), peptide_truth.cpu())
+                value = metric.compute()
+                self.log(
+                    name,
+                    value,
+                    on_step=True,
+                    on_epoch=True,
+                    sync_dist=True,
+                    prog_bar=False,
+                )
 
     def _post_process_training_predictions(self, pred, truth):
         """Convert raw model predictions to token indices and handle
@@ -715,24 +763,19 @@ class Casanovo(pl.LightningModule):
         pred_tokens = torch.argmax(
             pred.reshape(batch_size, -1, self.alphabet.vocab_size), dim=-1
         )
-
         if self.decoder.reverse:
             pred_tokens = pred_tokens.flip(dims=[1])
             truth = truth.flip(dims=[1])
-
         eos_positions = (
             pred_tokens == self.stop_token
         )  # Shape: (batch_size, sequence_length)
-
         eos_found = eos_positions.any(dim=1)  # Shape: (batch_size,)
-
         sequence_length = pred_tokens.size(1)
         eos_indices = torch.where(
             eos_found,
             eos_positions.float().argmax(dim=1),
             torch.full_like(eos_found, sequence_length),
         )  # Shape: (batch_size,)
-
         indices = (
             torch.arange(sequence_length)
             .unsqueeze(0)
@@ -742,7 +785,6 @@ class Casanovo(pl.LightningModule):
         mask = indices > eos_indices.unsqueeze(
             1
         )  # Shape: (batch_size, sequence_length)
-
         pred_tokens_modified = pred_tokens.clone()
         pred_tokens_modified[mask] = self.padding_idx
         return pred_tokens_modified, truth
@@ -797,10 +839,8 @@ class Casanovo(pl.LightningModule):
         peptide_predictions = self(
             spectra, precursors, as_tokens=True, return_logits=return_logits
         )
-
         precursor_charges = precursors[:, 1].cpu().detach().numpy()
         precursor_mzs = precursors[:, 2].cpu().detach().numpy()
-
         for precursor_charge, precursor_mz, spectrum_i, peptide_preds_i in zip(
             precursor_charges,
             precursor_mzs,
@@ -848,10 +888,7 @@ class Casanovo(pl.LightningModule):
         assert (
             len(predictions[0]) >= 7
         ), "Prediction tuples must have at least 7 elements"
-
         logits_list = [p[6] for p in predictions]
-
-        # Handle empty tensors by creating a minimal tensor with the correct vocab size
         logits_type_device = logits_list[0].device
         vocab_size = self.alphabet.vocab_size
         for i, logit in enumerate(logits_list):
@@ -871,7 +908,6 @@ class Casanovo(pl.LightningModule):
                     value=0,
                 ).to(logits_type_device)
             )
-
         logits = torch.stack(padded_logits_list)
         truth = truth.cpu()
         max_seq_len = max(logits.shape[1], truth.shape[1])
@@ -911,7 +947,6 @@ class Casanovo(pl.LightningModule):
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
         loss = self.train_loss(pred, truth.flatten())
-
         self.log(
             "train_loss",
             loss.detach(),
@@ -954,7 +989,16 @@ class Casanovo(pl.LightningModule):
         )
         peptides_probs = self.softmax(pred_logits)
         peptides_pred = torch.argmax(peptides_probs, dim=-1)
-        self._log_inference_metrics(self.val_metrics, peptides_pred, truth)
+        prec_mz = precursors[:, 2]
+        prec_charge = precursors[:, 1]
+        self._log_inference_metrics(
+            self.val_metrics,
+            peptides_pred,
+            truth,
+            prec_mz,
+            prec_charge,
+            conf=None,
+        )
         valid_loss = self.valid_loss(
             einops.rearrange(pred_logits, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
@@ -979,7 +1023,16 @@ class Casanovo(pl.LightningModule):
         )
         peptides_probs = self.softmax(pred_logits)
         peptides_pred = torch.argmax(peptides_probs, dim=-1)
-        self._log_inference_metrics(self.test_metrics, peptides_pred, truth)
+        prec_mz = precursors[:, 2]
+        prec_charge = precursors[:, 1]
+        self._log_inference_metrics(
+            self.test_metrics,
+            peptides_pred,
+            truth,
+            prec_mz,
+            prec_charge,
+            conf=None,
+        )
         loss = self.test_loss(
             einops.rearrange(pred_logits, "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
@@ -990,6 +1043,7 @@ class Casanovo(pl.LightningModule):
             on_step=True,
             on_epoch=True,
             sync_dist=True,
+            prog_bar=False,
         )
         return loss
 

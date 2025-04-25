@@ -45,7 +45,7 @@ class SpectrumDecoder(pl.LightningModule):
         **kwargs: Dict,
     ):
         super().__init__()
-        self.save_hyperparameters()
+        self.save_hyperparameters(ignore=["alphabet"])
 
         # Data properties.
         self.max_length = max_length
@@ -293,7 +293,9 @@ class SpectrumDecoder(pl.LightningModule):
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
 
-    def _log_metrics(self, peptides_pred, peptide_truth, metrics):
+    def _log_metrics(
+        self, peptides_pred, peptide_truth, prec_mz, prec_charge, conf, metrics
+    ):
         if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and "
@@ -326,16 +328,62 @@ class SpectrumDecoder(pl.LightningModule):
             )
 
         for name, metric in metrics.items():
-            metric.update(peptides_pred.cpu(), peptide_truth.cpu())
-            value = metric.compute()
-            self.log(
-                name,
-                value,
-                on_step=True,
-                on_epoch=True,
-                sync_dist=True,
-                prog_bar=False,
-            )
+            if "mass_metrics" in name:
+                metric.update(
+                    peptides_pred.cpu(),
+                    peptide_truth.cpu(),
+                    prec_mz.cpu(),
+                    prec_charge.cpu(),
+                    conf.cpu(),
+                )
+
+                (
+                    matches_truth,
+                    delta_mass_ppm_truth,
+                    matches_preds,
+                    delta_mass_ppm_preds,
+                    aa_er,
+                    aa_prec,
+                    aa_recall,
+                    pep_recall,
+                    pep_precision,
+                    auc,
+                    recall,
+                    threshold,
+                ) = metric.compute()
+                mass_metrics_dict = {
+                    f"{name}_matches_truth": matches_truth,
+                    f"{name}_delta_mass_ppm_truth": delta_mass_ppm_truth,
+                    f"{name}_matches_preds": matches_preds,
+                    f"{name}_delta_mass_ppm_preds": delta_mass_ppm_preds,
+                    f"{name}_aa_er": aa_er,
+                    f"{name}_aa_prec": aa_prec,
+                    f"{name}_aa_recall": aa_recall,
+                    f"{name}_pep_recall": pep_recall,
+                    f"{name}_pep_precision": pep_precision,
+                    f"{name}_auc": auc,
+                    f"{name}_recall": recall,
+                    f"{name}_threshold": threshold,
+                }
+                self.log_dict(
+                    mass_metrics_dict,
+                    on_step=True,
+                    on_epoch=True,
+                    sync_dist=True,
+                    prog_bar=False,
+                )
+
+            else:
+                metric.update(peptides_pred.cpu(), peptide_truth.cpu())
+                value = metric.compute()
+                self.log(
+                    name,
+                    value,
+                    on_step=True,
+                    on_epoch=True,
+                    sync_dist=True,
+                    prog_bar=False,
+                )
 
     def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
         spectra, precursors, peptides = batch

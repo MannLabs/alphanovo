@@ -316,9 +316,7 @@ class Alphabet:
             indices = self._remove_special_tokens(indices)
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
-        return "".join(
-            [self.tokens[i] for i in indices if i < len(self.tokens)]
-        )
+        return "".join([self.idx_to_tok[i.item()] for i in indices])
 
     def _decode_to_mass_equivalent(self, indices: torch.Tensor) -> torch.Tensor:
         """

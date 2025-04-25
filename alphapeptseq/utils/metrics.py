@@ -388,7 +388,6 @@ class AminoAcidMetric(AbstractPeptideMetric):
                     break
 
                 seq_tokens.append(token)
-
             cleaned_sequences.append(torch.tensor(seq_tokens, dtype=row.dtype))
 
         if not cleaned_sequences:
@@ -461,8 +460,11 @@ class MassMetrics(torchmetrics.Metric):
         isotope_error_range: list[int] = [0, 1],
         cum_mass_threshold: float = 0.5,
         ind_mass_threshold: float = 0.1,
+        max_len: int = 100,
     ) -> None:
+        super().__init__()
         self.alphabet = alphabet
+        self.max_len = max_len
         self.isotope_error_range = isotope_error_range
         self.cum_mass_threshold = cum_mass_threshold
         self.ind_mass_threshold = ind_mass_threshold
@@ -476,12 +478,28 @@ class MassMetrics(torchmetrics.Metric):
         )
         self.add_state("conf", default=torch.tensor([]), dist_reduce_fx="cat")
 
-    def update(self, truths, preds, prec_mz, prec_charge, conf):
-        self.truths = torch.cat([self.truths, truths])
-        self.preds = torch.cat([self.preds, preds])
-        self.prec_mz = torch.cat([self.prec_mz, prec_mz])
-        self.prec_charge = torch.cat([self.prec_charge, prec_charge])
-        self.conf = torch.cat([self.conf, conf])
+    def pad_sequences(self, truths, preds):
+        truths = torch.nn.functional.pad(
+            truths,
+            (0, self.max_len - truths.shape[1]),
+            value=self.alphabet.padding_idx,
+        )
+        preds = torch.nn.functional.pad(
+            preds,
+            (0, self.max_len - preds.shape[1]),
+            value=self.alphabet.padding_idx,
+        )
+        return truths, preds
+
+    def update(self, truths, preds, prec_mz, prec_charge, conf=None):
+        truths, preds = self.pad_sequences(truths, preds)
+        self.truths = torch.cat([self.truths, truths.cpu()])
+        self.preds = torch.cat([self.preds, preds.cpu()])
+        self.prec_mz = torch.cat([self.prec_mz, prec_mz.cpu()])
+        self.prec_charge = torch.cat([self.prec_charge, prec_charge.cpu()])
+        self.conf = (
+            torch.cat([self.conf, conf.cpu()]) if conf is not None else None
+        )
 
     def compute(self):
         (
@@ -502,8 +520,13 @@ class MassMetrics(torchmetrics.Metric):
             self.preds,
             self.prec_mz,
             self.prec_charge,
-            self.conf,
+            self.conf if self.conf is not None else None,
         )
+        matches_truth = matches_truth.float().mean()
+        delta_mass_ppm_truth = delta_mass_ppm_truth.float().mean()
+        matches_preds = matches_preds.float().mean()
+        delta_mass_ppm_preds = delta_mass_ppm_preds.float().mean()
+        aa_er = aa_er.float().mean()
         return (
             matches_truth,
             delta_mass_ppm_truth,
@@ -520,12 +543,12 @@ class MassMetrics(torchmetrics.Metric):
         )
 
     def reset(self):
-        super().reset()
         self.truths = torch.tensor([])
         self.preds = torch.tensor([])
         self.prec_mz = torch.tensor([])
         self.prec_charge = torch.tensor([])
         self.conf = torch.tensor([])
+        super().reset()
 
     def matches_precursor(
         self,
@@ -842,14 +865,14 @@ class MassMetrics(torchmetrics.Metric):
             )
         else:
             if tokenized_truth.shape[0] <= 2:
-                logger.warning(
+                logger.trace(
                     "Confidence is not supported for batch sizes less than 2"
                 )
             if not conf:
-                logger.warning("Confidence vector is not provided")
-            auc = np.nan
-            recall = np.nan
-            threshold = np.nan
+                logger.trace("Confidence vector is not provided")
+            auc = torch.nan
+            recall = torch.nan
+            threshold = torch.nan
 
         return (
             matches_truth,

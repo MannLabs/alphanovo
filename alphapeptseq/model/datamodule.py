@@ -149,20 +149,12 @@ class DeNovoDataModule(pl.LightningDataModule):
                 min_sequence_coverage=self.min_sequence_coverage,
             )
             if self.train_paths is not None:
-                logger.info(f"Setting up training data from {self.train_paths}")
                 self.train_dataset = make_dataset(
                     self.train_paths,
                     random_state=self.rng,
                 )
-                logger.info(f"Training dataset size: {len(self.train_dataset)}")
             if self.valid_paths is not None:
-                logger.info(
-                    f"Setting up validation data from {self.valid_paths}"
-                )
                 self.valid_dataset = make_dataset(self.valid_paths)
-                logger.info(
-                    f"Validation dataset size: {len(self.valid_dataset)}"
-                )
 
         if stage in (None, "test"):
             make_dataset = functools.partial(
@@ -177,7 +169,6 @@ class DeNovoDataModule(pl.LightningDataModule):
                 min_sequence_coverage=self.min_sequence_coverage,
             )
             if self.test_paths is not None:
-                logger.info(f"Setting up test data from {self.test_paths}")
                 self.test_dataset = make_dataset(self.test_paths)
 
     def _make_loader(

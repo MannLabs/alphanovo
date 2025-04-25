@@ -13,6 +13,7 @@ from torchmetrics.classification import (
 from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
+    MassMetrics,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -21,7 +22,7 @@ from alphapeptseq.utils.metrics import (
 
 
 def get_metrics(
-    prefix: str, alphabet: Alphabet
+    prefix: str, alphabet: Alphabet, max_len: int = 100
 ) -> Dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
@@ -78,4 +79,5 @@ def get_metrics(
         f"{prefix}_editdist": PeptideLevenshtein(alphabet=alphabet),
         f"{prefix}_jaccard": PeptideJaccard(alphabet=alphabet),
         f"{prefix}_jaccardcount": PeptideJaccardCount(alphabet=alphabet),
+        f"{prefix}_mass_metrics": MassMetrics(alphabet=alphabet, max_len=max_len),
     }

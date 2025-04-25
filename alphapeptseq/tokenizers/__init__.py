@@ -1,4 +1,7 @@
 from alphapeptseq.tokenizers.tokenizers import (
+    MASS_EQUIVALENCES,
+    SMILES_EQUIVALENCES,
+    TOKENS,
     Alphabet,
     BatchConverter,
 )
@@ -6,7 +9,7 @@ from alphapeptseq.tokenizers.tokenizers import (
 __all__ = [
     "Alphabet",
     "BatchConverter",
-    "tokens",
-    "smiles_equivalences",
-    "mass_equivalences",
+    "TOKENS",
+    "MASS_EQUIVALENCES",
+    "SMILES_EQUIVALENCES",
 ]
