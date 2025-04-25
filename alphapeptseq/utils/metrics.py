@@ -700,9 +700,6 @@ class MassMetrics(torchmetrics.Metric):
             confidence: Optional model confidence.
             threshold: Optional confidence threshold.
         """
-        targets = self._split_sequences(targets)
-        predictions = self._split_sequences(predictions)
-
         n_targ_aa, n_pred_aa, n_match_aa = 0, 0, 0
         n_pred_pep, n_match_pep = 0, 0
 
@@ -711,8 +708,12 @@ class MassMetrics(torchmetrics.Metric):
             confidence = np.ones(len(predictions))  # type: ignore
 
         for i in range(len(targets)):
-            targ = self._split_peptide(targets[i])
-            pred = self._split_peptide(predictions[i])
+            targ = targets[i]
+            pred = (
+                predictions[i].unsqueeze(0)
+                if predictions[i].dim() == 0
+                else predictions[i]
+            )
             conf = confidence[i]  # type: ignore
 
             # Legacy for old regex, may be removed
@@ -752,7 +753,7 @@ class MassMetrics(torchmetrics.Metric):
         assert targs.dim() == 2
         assert preds.dim() == 2
         assert conf.dim() == 1
-        assert targs.size(0) == preds.size(0) == conf.size(0)
+        assert targs.size(0) == preds.size(0)
         assert (
             targs.shape[0] > 2
         ), f"targs must have at least 2 samples, is instead: {targs.shape[0]}"
@@ -791,18 +792,6 @@ class MassMetrics(torchmetrics.Metric):
         # bisect requires ascending order
         idx = len(precision) - bisect.bisect_right(precision[::-1], 1 - fdr) - 1
         return recall[idx], conf[idx]
-
-    def _split_sequences(
-        self, seq: list[str] | list[list[str]]
-    ) -> list[list[str]]:
-        return [
-            self.alphabet.tokenize(x) if isinstance(x, str) else x for x in seq
-        ]
-
-    def _split_peptide(self, peptide: str | list[str]) -> list[str]:
-        if not isinstance(peptide, str):
-            return peptide
-        return self.alphabet.tokenize(peptide)  # type: ignore
 
     def _get_pr_curve(
         self,
@@ -873,13 +862,13 @@ class MassMetrics(torchmetrics.Metric):
 
     def _get_peptide_matches(
         self,
-        targets: list[str] | list[list[str]],
-        predictions: list[str] | list[list[str]],
+        targets: torch.Tensor,
+        predictions: torch.Tensor,
     ) -> list[bool]:
         matches: list[bool] = []
-        for i in range(len(targets)):
-            targ = self._split_peptide(targets[i])
-            pred = self._split_peptide(predictions[i])
+        for i in range(targets.shape[0]):
+            targ = targets[i]
+            pred = predictions[i]
             if len(pred) > 0 and pred[0] == "":
                 pred = []
             n_match = self._novor_match(targ, pred)
