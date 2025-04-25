@@ -1006,6 +1006,12 @@ class Casanovo(pl.LightningModule):
         )
         peptides_probs = self.softmax(pred_logits)
         peptides_pred = torch.argmax(peptides_probs, dim=-1)
+
+        mask = truth != self.padding_idx
+        max_probs = torch.max(peptides_probs, dim=-1).values
+        masked_probs = max_probs * mask.float()
+        conf = masked_probs.sum(dim=1) / mask.float().sum(dim=1)
+
         prec_mz = precursors[:, 2]
         prec_charge = precursors[:, 1]
         self._log_inference_metrics(
@@ -1014,7 +1020,7 @@ class Casanovo(pl.LightningModule):
             truth,
             prec_mz,
             prec_charge,
-            conf=None,
+            conf=conf,
         )
         valid_loss = self.valid_loss(
             einops.rearrange(pred_logits, "b s v -> (b s) v"),
