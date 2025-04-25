@@ -302,6 +302,23 @@ class SpectrumDecoder(pl.LightningModule):
                 f"predicted ({len(peptides_pred)}) peptide counts"
             )
 
+        if peptides_pred is None or peptide_truth is None:
+            raise ValueError("Predictions or truth is None")
+
+        if peptides_pred.numel() == 0 or peptide_truth.numel() == 0:
+            raise ValueError(
+                "Skipping metrics calculation: predictions or truth is empty"
+            )
+            return
+
+        if (peptides_pred == self.alphabet.padding_idx).all() or (
+            peptide_truth == self.alphabet.padding_idx
+        ).all():
+            raise ValueError(
+                "Skipping metrics calculation: predictions or truth contains only padding tokens"
+            )
+            return
+
         peptide_truth_list = [seq for seq in peptide_truth]
 
         peptide_truth = pad_sequence(

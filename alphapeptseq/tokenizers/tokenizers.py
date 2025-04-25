@@ -43,12 +43,32 @@ def generate_modifications():
 def update_masses_dict(masses_dict, modifications):
     """
     Update the masses dictionary with the masses of the modifications.
+
+    Args:
+        masses_dict (dict): Dictionary mapping amino acids to their masses
+        modifications (dict): Dictionary mapping modifications to their mass deltas
+
+    Returns:
+        dict: Updated masses dictionary with modification masses
+
+    Raises:
+        ValueError: If AMINO_ACIDS is empty or not properly initialized
+        ValueError: If a modification references an amino acid that doesn't exist in masses_dict
     """
+    if not AMINO_ACIDS:
+        raise ValueError(
+            "AMINO_ACIDS global constant is empty or not properly initialized"
+        )
+
     for mod, mass in modifications.items():
         _mod_name, location = mod[1:-1].split("@")
         if location in AMINO_ACIDS or "^" in location:
             # For AA modifications or special cases like 'Q^Any_N-term'
             base_aa = location.split("^")[0] if "^" in location else location
+            if base_aa not in masses_dict:
+                raise ValueError(
+                    f"Modification {mod} references unknown amino acid {base_aa}"
+                )
             masses_dict[mod] = masses_dict[base_aa] + mass
         else:
             # For terminal modifications
@@ -156,6 +176,10 @@ class Alphabet:
         self.mask_idx = self.tok_to_idx["<mask>"]
         self.unk_idx = self.tok_to_idx["<unk>"]
         self.mass_equivalences = mass_equivalences
+        self.mass_equivalences_idx = {
+            self.tok_to_idx[orig]: self.tok_to_idx[equiv]
+            for orig, equiv in mass_equivalences.items()
+        }
         self.smiles_equivalences = smiles_equivalences
         self.reverse = reverse
         self.masses = masses
@@ -176,6 +200,9 @@ class Alphabet:
 
         Returns:
             Dictionary mapping from tokens to their indices.
+
+        Raises:
+            ValueError: If a target token is not found in the tokens list.
         """
         tok_to_idx = {}
         next_idx = 0
@@ -184,6 +211,10 @@ class Alphabet:
             next_idx += 1
 
         for equiv_tok, target_tok in smiles_equivalences.items():
+            if target_tok not in tok_to_idx:
+                raise ValueError(
+                    f"Target token {target_tok} not found in tokens"
+                )
             tok_to_idx[equiv_tok] = tok_to_idx[target_tok]
 
         return tok_to_idx
@@ -295,23 +326,26 @@ class Alphabet:
 
     def decode(
         self,
-        indices: torch.Tensor,
+        indices: torch.Tensor | list[int],
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
     ):
         """
         Decode token indices back to a peptide sequence.
 
-        Parameters
-        ----------
-        indices : list
-            A list of token indices.
+        Args:
+            indices: A list of token indices or a torch.Tensor.
+            to_mass_equivalent: Whether to convert tokens to their mass-equivalent
+                representatives. Defaults to False.
+            remove_special_tokens: Whether to remove special tokens from the decoded
+                sequence. Defaults to False.
 
-        Returns
-        -------
-        str
-            The decoded peptide sequence.
+        Returns:
+            The decoded peptide sequence as a string.
         """
+        if not isinstance(indices, torch.Tensor):
+            indices = torch.tensor(indices, dtype=torch.long)
+
         if remove_special_tokens:
             indices = self._remove_special_tokens(indices)
         if to_mass_equivalent:
@@ -320,21 +354,17 @@ class Alphabet:
 
     def _decode_to_mass_equivalent(self, indices: torch.Tensor) -> torch.Tensor:
         """
-        Given a tensor of token indices, replace the tokens with the token
-        corresponding to the mass equivalent.
+        Given a tensor of token indices, replace the tokens with their mass equivalent indices.
 
         Args:
-            indices: torch.Tensor
+            indices: torch.Tensor of token indices
 
         Returns:
-            torch.Tensor: The decoded peptide sequence.
+            torch.Tensor: The tensor with mass-equivalent token indices
         """
-        for (
-            original_token_idx,
-            equivalent_token_idx,
-        ) in self.mass_equivalences.items():
-            mask = indices == self.tok_to_idx[original_token_idx]
-            indices[mask] = self.tok_to_idx[equivalent_token_idx]
+        for original_idx, equivalent_idx in self.mass_equivalences_idx.items():
+            mask = indices == original_idx
+            indices[mask] = equivalent_idx
 
         return indices
 

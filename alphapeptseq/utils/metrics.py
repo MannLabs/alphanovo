@@ -413,35 +413,82 @@ class AminoAcidMetric(AbstractPeptideMetric):
         return torch.stack(padded)
 
     def _compute_sequence_metric(self, pred, tgt):
-        """Compute metric for a single sequence pair after masking padding tokens."""
+        """Compute metric for a single sequence pair after masking padding tokens.
+
+        Args:
+            pred: Predicted sequence tensor
+            tgt: Target sequence tensor
+
+        Returns:
+            torch.Tensor: Computed metric value, or 0.0 if either sequence is empty
+
+        Raises:
+            ValueError: If either sequence is empty
+        """
+        if pred.numel() == 0 or tgt.numel() == 0:
+            raise ValueError("Empty sequences")
 
         self.metric = self.metric.cpu()
         return self.metric(pred, tgt)
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
-        """Update state after removing special tokens."""
+        """Update state after removing special tokens.
+
+        Args:
+            preds: Predicted sequence tensor
+            target: Target sequence tensor
+
+        Returns:
+            None
+
+        Raises:
+            ValueError: If input tensors are empty or invalid
+        """
+        if preds.numel() == 0 or target.numel() == 0:
+            raise ValueError("Input tensors cannot be empty")
+
         clean_preds = self._remove_special_tokens(preds)
         clean_target = self._remove_special_tokens(target)
+
+        # Handle case where cleaning results in empty tensors
+        if clean_preds.numel() == 0 or clean_target.numel() == 0:
+            raise ValueError(
+                "Cleaning resulted in empty tensors - skipping batch"
+            )
+
+        if clean_preds.size(0) == 0 or clean_target.size(0) == 0:
+            raise ValueError(
+                "No valid sequences after cleaning - skipping batch"
+            )
 
         max_len = max(clean_preds.size(1), clean_target.size(1))
         clean_preds = self._pad_to_length(clean_preds, max_len)
         clean_target = self._pad_to_length(clean_target, max_len)
 
         # Calculate metric for each pair
-        metric_values = torch.stack(
-            [
-                self._compute_sequence_metric(pred, tgt)
-                for pred, tgt in zip(clean_preds, clean_target)
-            ]
-        )
+        metric_values = []
+        for pred, tgt in zip(clean_preds, clean_target):
+            if pred.numel() == 0 or tgt.numel() == 0:
+                raise ValueError("Skipping sequence pair due to empty tensors")
 
+            metric_value = self._compute_sequence_metric(pred, tgt)
+            if not torch.isnan(metric_value) and not torch.isinf(metric_value):
+                metric_values.append(metric_value)
+            else:
+                raise ValueError(
+                    "Invalid metric value - skipping sequence pair"
+                )
+
+        if not metric_values:
+            raise ValueError("No valid metric values computed - skipping batch")
+
+        metric_values_tensor = torch.stack(metric_values)
         self.sequence_metrics = torch.cat(
-            [self.sequence_metrics, metric_values]
+            [self.sequence_metrics, metric_values_tensor]
         )
 
     def compute(self):
         """Compute the wrapped metric."""
-
         return self.sequence_metrics.mean()
 
     def reset(self):
