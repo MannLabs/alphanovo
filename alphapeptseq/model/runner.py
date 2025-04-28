@@ -508,6 +508,7 @@ class ModelRunner:
             is_preprocessed=self.config.loaders.is_preprocessed,
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
             alphabet=self.alphabet,
+            n_peaks=self.config.preprocessing.n_peaks,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
