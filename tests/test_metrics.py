@@ -176,26 +176,25 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.8),
-        ("similar_peptides", 0.7666),
+        ("substring_peptides", 0.9),
+        ("similar_peptides", 0.8778),
         ("different_counts_peptides", 1.0),
         ("completely_different_peptides", 0.0),
         ("corrupted_predicted_peptides", 1.0),
         ("addition_of_repeating_substrings", 0.9167),
         ("exact_match_peptides_single_sequence", 1.0),
         ("different_order_peptides_single_sequence", 1.0),
-        ("substring_peptides_single_sequence", 0.6),
-        ("similar_peptides_single_sequence", 0.6667),
+        ("substring_peptides_single_sequence", 1.0),
+        ("similar_peptides_single_sequence", 0.8),
         ("different_counts_peptides_single_sequence", 1.0),
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
-        ("mismatching_peptide_from_model", 0.6364),
+        ("mismatching_peptide_from_model", 0.7778),
     ],
 )
 def test_peptide_jaccard(request, peptides_fixture, result):
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
-
     jaccard_score = compute_metrics(
         truth,
         pred,

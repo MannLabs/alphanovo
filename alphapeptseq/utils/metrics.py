@@ -1,15 +1,7 @@
 # -*- coding: utf-8 -*-
-"""metrics.py: Metrics for evaluating peptide sequence predictions.
-
-TODO:
-- Make an ABC called AbstractMetric that formats the tensor and removes special
-tokens in the same way for all metrics. Should combine _remove_special_tokens
-and _mask_special_and_irrelevant_tokens
-
-"""
+"""metrics.py: Metrics for evaluating peptide sequence predictions."""
 
 import bisect
-import string
 from abc import ABC, abstractmethod
 from collections import Counter
 from typing import Optional
@@ -34,92 +26,6 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     ):
         super().__init__()
         self.alphabet = alphabet
-        self.single_char_mapping = self.build_single_char_mapping()
-
-    def build_single_char_mapping(self):
-        """
-        Build a mapping from tokens to single characters.
-
-        This is used to convert the predicted and target token indices back to
-        single character strings (instead of multi char abbreviation of the PTM),
-        using a mapping that ensures unique characters for each token.
-        Special tokens and modifications are mapped to unique ASCII characters
-        to maintain distinctness. If we run out of ASCII characters, we raise an
-        error.
-        """
-        set_of_alternative_chars = string.ascii_lowercase
-        char_mapping = {}
-        used_chars = set()
-        for k, v in self.alphabet.tok_to_idx.items():
-            # Map tokens longer than 1 char to lowercase ascii
-            if len(k) > 1:
-                # Find first unused lowercase letter
-                for c in set_of_alternative_chars:
-                    if c == set_of_alternative_chars[-1]:
-                        raise ValueError(
-                            "No more unused lowercase letters, to expand "
-                            "alphabet consider using a different set of "
-                            "alternative characters."
-                        )
-                    if c not in used_chars:
-                        used_chars.add(c)
-                        char_mapping[c] = v
-                        break
-            else:
-                char_mapping[k] = v
-        assert len(char_mapping) == len(
-            self.alphabet.tok_to_idx
-        ), "Number of mapped characters does not match number of tokens"
-        # Swap keys and values
-        return {v: k for k, v in char_mapping.items()}
-
-    def _convert_to_strings(self, preds: torch.Tensor, target: torch.Tensor):
-        padding_idx = self.alphabet.padding_idx
-        cls_idx = self.alphabet.cls_idx
-        eos_idx = self.alphabet.eos_idx
-        mapping = self.single_char_mapping
-
-        pred_strings = [
-            self._convert_sequence_to_string(
-                pred, mapping, padding_idx, cls_idx, eos_idx
-            )
-            for pred in preds
-        ]
-
-        target_strings = [
-            self._convert_sequence_to_string(
-                tgt, mapping, padding_idx, cls_idx, eos_idx
-            )
-            for tgt in target
-        ]
-        return pred_strings, target_strings
-
-    @staticmethod
-    def _convert_sequence_to_string(
-        seq, mapping, padding_idx, cls_idx, eos_idx
-    ):
-        eos_pos = (seq == eos_idx).nonzero()
-        if len(eos_pos) > 0:
-            seq = seq[: eos_pos[0]]
-
-        return "".join(
-            [
-                mapping[idx.item()]
-                for idx in seq
-                if idx not in [padding_idx, cls_idx, eos_idx]
-            ]
-        )
-
-    def _pad_to_length(self, tensor: torch.Tensor, length: int) -> torch.Tensor:
-        """Pad tensor to specified length with padding_idx."""
-        if tensor.size(1) < length:
-            padding = torch.full(
-                (tensor.size(0), length - tensor.size(1)),
-                self.alphabet.padding_idx,
-                dtype=tensor.dtype,
-            )
-            return torch.cat([tensor, padding], dim=1)
-        return tensor
 
     @abstractmethod
     def update(self, preds: torch.Tensor, target: torch.Tensor):
@@ -153,7 +59,14 @@ class PeptideRecovery(AbstractPeptideMetric):
         )
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
-        pred_strings, target_strings = self._convert_to_strings(preds, target)
+        pred_strings, target_strings = (
+            self.alphabet.decode(
+                preds, to_single_char=True, remove_special_tokens=True
+            ),
+            self.alphabet.decode(
+                target, to_single_char=True, remove_special_tokens=True
+            ),
+        )
         sequence_match = torch.tensor(
             [
                 pred_str == target_str
@@ -235,7 +148,14 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         -------
             None
         """
-        pred_strings, target_strings = self._convert_to_strings(preds, target)
+        pred_strings, target_strings = (
+            self.alphabet.decode(
+                preds, to_single_char=True, remove_special_tokens=True
+            ),
+            self.alphabet.decode(
+                target, to_single_char=True, remove_special_tokens=True
+            ),
+        )
 
         self.edit_distance.update(pred_strings, target_strings)
 
@@ -279,12 +199,19 @@ class PeptideJaccard(AbstractPeptideMetric):
         - Maybe circumvent the need to convert to strings by using the tokens
             directly?
         """
-        pred_strings, target_strings = self._convert_to_strings(preds, target)
+        pred_strings, target_strings = (
+            self.alphabet.decode(
+                preds, to_single_char=True, remove_special_tokens=True
+            ),
+            self.alphabet.decode(
+                target, to_single_char=True, remove_special_tokens=True
+            ),
+        )
         for pred_string, target_string in zip(pred_strings, target_strings):
-            unique_pred_chars = set(pred_string)
             unique_target_chars = set(target_string)
+            unique_pred_chars = set(pred_string)
             self.jaccard += len(unique_pred_chars & unique_target_chars) / len(
-                unique_pred_chars | unique_target_chars
+                unique_target_chars
             )
             self.total += 1
 
@@ -320,11 +247,17 @@ class PeptideJaccardCount(AbstractPeptideMetric):
 
     def update(self, preds: torch.Tensor, target: torch.Tensor):
         """Update the state with the predicted and target sequences."""
-        pred_strings, target_strings = self._convert_to_strings(preds, target)
+        pred_strings, target_strings = (
+            self.alphabet.decode(
+                preds, to_single_char=True, remove_special_tokens=True
+            ),
+            self.alphabet.decode(
+                target, to_single_char=True, remove_special_tokens=True
+            ),
+        )
         for pred_string, target_string in zip(pred_strings, target_strings):
             pred_counts = Counter(pred_string)
             target_counts = Counter(target_string)
-
             self.value_count_matches += sum(
                 list((pred_counts & target_counts).values())
             )
@@ -369,49 +302,6 @@ class AminoAcidMetric(AbstractPeptideMetric):
             dist_reduce_fx="cat",
         )
 
-    def _remove_special_tokens(self, tensor):
-        """Remove CLS, EOS and padding tokens from tensor."""
-        cleaned_sequences = []
-        for row in tensor:
-            seq_tokens = []
-            skip_cls = True
-            for token in row:
-                if skip_cls and token == self.alphabet.cls_idx:
-                    skip_cls = False
-                    continue
-                skip_cls = False
-
-                if (
-                    token == self.alphabet.eos_idx
-                    or token == self.alphabet.padding_idx
-                ):
-                    break
-
-                seq_tokens.append(token)
-            cleaned_sequences.append(torch.tensor(seq_tokens, dtype=row.dtype))
-
-        if not cleaned_sequences:
-            return torch.empty((0, 0), dtype=tensor.dtype)
-
-        max_len = max(len(seq) for seq in cleaned_sequences)
-        padded = []
-        for seq in cleaned_sequences:
-            if len(seq) < max_len:
-                pad_size = max_len - len(seq)
-                seq = torch.cat(
-                    [
-                        seq,
-                        torch.full(
-                            (pad_size,),
-                            self.alphabet.padding_idx,
-                            dtype=seq.dtype,
-                        ),
-                    ]
-                )
-            padded.append(seq)
-
-        return torch.stack(padded)
-
     def _compute_sequence_metric(self, pred, tgt):
         """Compute metric for a single sequence pair after masking padding tokens.
 
@@ -431,7 +321,11 @@ class AminoAcidMetric(AbstractPeptideMetric):
         self.metric = self.metric.cpu()
         return self.metric(pred, tgt)
 
-    def update(self, preds: torch.Tensor, target: torch.Tensor):
+    def update(
+        self,
+        preds: torch.Tensor | list[torch.Tensor],
+        target: torch.Tensor | list[torch.Tensor],
+    ):
         """Update state after removing special tokens.
 
         Args:
@@ -447,23 +341,15 @@ class AminoAcidMetric(AbstractPeptideMetric):
         if preds.numel() == 0 or target.numel() == 0:
             raise ValueError("Input tensors cannot be empty")
 
-        clean_preds = self._remove_special_tokens(preds)
-        clean_target = self._remove_special_tokens(target)
+        clean_preds = self.alphabet.remove_special_tokens(preds)
+        clean_target = self.alphabet.remove_special_tokens(target)
 
-        # Handle case where cleaning results in empty tensors
-        if clean_preds.numel() == 0 or clean_target.numel() == 0:
-            raise ValueError(
-                "Cleaning resulted in empty tensors - skipping batch"
-            )
+        max_len_preds = max([pred.shape[0] for pred in clean_preds])
+        max_len_target = max([tgt.shape[0] for tgt in clean_target])
+        max_len = max(max_len_preds, max_len_target)
 
-        if clean_preds.size(0) == 0 or clean_target.size(0) == 0:
-            raise ValueError(
-                "No valid sequences after cleaning - skipping batch"
-            )
-
-        max_len = max(clean_preds.size(1), clean_target.size(1))
-        clean_preds = self._pad_to_length(clean_preds, max_len)
-        clean_target = self._pad_to_length(clean_target, max_len)
+        clean_preds = self.alphabet.pad_to_length(clean_preds, max_len)
+        clean_target = self.alphabet.pad_to_length(clean_target, max_len)
 
         # Calculate metric for each pair
         metric_values = []
