@@ -491,11 +491,10 @@ class MassMetrics(torchmetrics.Metric):
         prec_tol: float = 50,
     ) -> tuple[bool, list[float]]:
         """Check if a sequence matches the precursor mass within some tolerance."""
+        if seq.numel() == 0:
+            return False, []
         assert isinstance(seq, torch.Tensor)
         assert seq.dim() == 1
-        assert seq.size(0) > 0
-        if seq is torch.empty(0):
-            return False, []
 
         seq_mz = self._mass(seq, charge=prec_charge)
         delta_mass_ppm = [
@@ -549,24 +548,26 @@ class MassMetrics(torchmetrics.Metric):
         assert (
             peptides_predicted.dim() == 1
         ), f"peptides_predicted must be a 1D tensor, is instead: {peptides_predicted.dim()}"
-        assert (
-            peptides_truth.numel() > 0
-        ), f"peptides_truth must not be empty, is instead: {peptides_truth}"
-        assert (
-            peptides_predicted.numel() > 0
-        ), f"peptides_predicted must not be empty, is instead: {peptides_predicted}"
+        if peptides_truth.numel() == 0:
+            logger.warning(f"compute_aa_er: empty truth tensor: {peptides_truth}")
+        if peptides_predicted.numel() == 0:
+            logger.warning(f"compute_aa_er: empty predicted tensor: {peptides_predicted}")
+        decoded_ref = self.alphabet.decode(
+            peptides_truth,
+            to_mass_equivalent=True,
+            remove_special_tokens=True,
+        )
+        decoded_hyp = self.alphabet.decode(
+            peptides_predicted,
+            to_mass_equivalent=True,
+            remove_special_tokens=True,
+        )
+        if not decoded_ref:
+            return 0.0 if not decoded_hyp else 1.0
         return float(
             jiwer.wer(
-                reference=self.alphabet.decode(
-                    peptides_truth,
-                    to_mass_equivalent=True,
-                    remove_special_tokens=True,
-                ),
-                hypothesis=self.alphabet.decode(
-                    peptides_predicted,
-                    to_mass_equivalent=True,
-                    remove_special_tokens=True,
-                ),
+                reference=decoded_ref,
+                hypothesis=decoded_hyp,
             )
         )
 
