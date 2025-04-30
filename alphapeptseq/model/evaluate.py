@@ -13,7 +13,11 @@ from torchmetrics.classification import (
 from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.metrics import (
     AminoAcidMetric,
-    MassMetrics,
+    MassAUC,
+    MassER,
+    MassMatchesPrecursor,
+    MassPrecisionRecall,
+    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -79,5 +83,15 @@ def get_metrics(
         f"{prefix}_editdist": PeptideLevenshtein(alphabet=alphabet),
         f"{prefix}_jaccard": PeptideJaccard(alphabet=alphabet),
         f"{prefix}_jaccardcount": PeptideJaccardCount(alphabet=alphabet),
-        f"{prefix}_mass_metrics": MassMetrics(alphabet=alphabet, max_len=max_len),
+        f"{prefix}_mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
+        f"{prefix}_mass_er": MassER(alphabet=alphabet, max_len=max_len),
+        f"{prefix}_mass_precision_recall": MassPrecisionRecall(
+            alphabet=alphabet, max_len=max_len
+        ),
+        f"{prefix}_mass_recall_at_fdr": MassRecallAtFDR(
+            alphabet=alphabet, max_len=max_len
+        ),
+        f"{prefix}_mass_matches_precursor": MassMatchesPrecursor(
+            alphabet=alphabet, max_len=max_len
+        ),
     }
