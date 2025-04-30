@@ -10,13 +10,14 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from alphapeptseq.model.denovo import DeNovoModel
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.model.transformers import PeptideDecoder, SpectrumEncoder
 from alphapeptseq.tokenizers import Alphabet
 
 
-class Casanovo(pl.LightningModule):
+class Casanovo(pl.LightningModule, DeNovoModel):
     """
     A Transformer model for de novo peptide sequencing.
 
@@ -103,8 +104,8 @@ class Casanovo(pl.LightningModule):
         **kwargs: Dict,
     ):
         super().__init__()
-        self.save_hyperparameters(ignore=["alphabet"])
         self.alphabet = alphabet
+        self.save_hyperparameters(ignore=["alphabet"])
         # Build the model.
         self.encoder = SpectrumEncoder(
             dim_model=dim_model,
@@ -650,106 +651,6 @@ class Casanovo(pl.LightningModule):
                 for pep_score, _, aa_scores, pred_tokens, raw_logits in top_peptides
             ]
 
-    def _log_inference_metrics(
-        self,
-        metrics: Dict[str, Any],
-        peptides_pred: torch.Tensor,
-        peptide_truth: torch.Tensor,
-        prec_mz: torch.Tensor,
-        prec_charge: torch.Tensor,
-        conf: Optional[torch.Tensor] = None,
-    ) -> None:
-        """
-        Log metrics by updating each metric in metrics with the predicted peptides and ground truth.
-
-        Parameters
-        ----------
-        metrics : Dict[str, Any]
-            Dictionary of metrics to update (e.g. self.val_metrics or self.test_metrics).
-        peptides_pred : torch.Tensor
-            Predicted peptides tensor of shape (batch, sequence_length).
-        peptide_truth : torch.Tensor
-            Ground truth peptides tensor of shape (batch, sequence_length).
-        """
-        if peptide_truth.shape[0] != peptides_pred.shape[0]:
-            raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({peptides_pred.shape[0]}) peptide counts"
-            )
-        if peptides_pred is None or peptide_truth is None:
-            raise ValueError("Predictions or truth is None")
-
-        if peptides_pred.numel() == 0 or peptide_truth.numel() == 0:
-            raise ValueError(
-                "Skipping metrics calculation: predictions or truth is empty"
-            )
-            return
-
-        if (peptides_pred == self.alphabet.padding_idx).all() or (
-            peptide_truth == self.alphabet.padding_idx
-        ).all():
-            raise ValueError(
-                "Skipping metrics calculation: predictions or truth contains only padding tokens"
-            )
-            return
-
-        for name, metric in metrics.items():
-            if "mass_metrics" in name:
-                metric.update(
-                    peptides_pred.cpu(),
-                    peptide_truth.cpu(),
-                    prec_mz.cpu(),
-                    prec_charge.cpu(),
-                    conf.cpu() if conf is not None else None,
-                )
-
-                (
-                    matches_truth,
-                    delta_mass_ppm_truth,
-                    matches_preds,
-                    delta_mass_ppm_preds,
-                    aa_er,
-                    aa_prec,
-                    aa_recall,
-                    pep_recall,
-                    pep_precision,
-                    auc,
-                    recall,
-                    threshold,
-                ) = metric.compute()
-                mass_metrics_dict = {
-                    f"{name}_matches_truth": matches_truth,
-                    f"{name}_delta_mass_ppm_truth": delta_mass_ppm_truth,
-                    f"{name}_matches_preds": matches_preds,
-                    f"{name}_delta_mass_ppm_preds": delta_mass_ppm_preds,
-                    f"{name}_aa_er": aa_er,
-                    f"{name}_aa_prec": aa_prec,
-                    f"{name}_aa_recall": aa_recall,
-                    f"{name}_pep_recall": pep_recall,
-                    f"{name}_pep_precision": pep_precision,
-                    f"{name}_auc": auc,
-                    f"{name}_recall": recall,
-                    f"{name}_threshold": threshold,
-                }
-                self.log_dict(
-                    mass_metrics_dict,
-                    on_step=True,
-                    on_epoch=True,
-                    sync_dist=True,
-                    prog_bar=False,
-                )
-
-            else:
-                metric.update(peptides_pred.cpu(), peptide_truth.cpu())
-                value = metric.compute()
-                self.log(
-                    name,
-                    value,
-                    on_step=True,
-                    on_epoch=True,
-                    sync_dist=True,
-                    prog_bar=False,
-                )
-
     def _post_process_training_predictions(self, pred, truth):
         """Convert raw model predictions to token indices and handle
         end-of-sequence padding.
@@ -1014,7 +915,7 @@ class Casanovo(pl.LightningModule):
 
         prec_mz = precursors[:, 2]
         prec_charge = precursors[:, 1]
-        self._log_inference_metrics(
+        self._log_metrics(
             self.val_metrics,
             peptides_pred,
             truth,
@@ -1048,7 +949,7 @@ class Casanovo(pl.LightningModule):
         peptides_pred = torch.argmax(peptides_probs, dim=-1)
         prec_mz = precursors[:, 2]
         prec_charge = precursors[:, 1]
-        self._log_inference_metrics(
+        self._log_metrics(
             self.test_metrics,
             peptides_pred,
             truth,

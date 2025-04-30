@@ -5,22 +5,21 @@ from typing import Any, Dict, List, Optional, Tuple
 import lightning.pytorch as pl
 import numpy as np
 import torch
-import torch.nn.functional as F
 import transformers
 from depthcharge.components.encoders import FloatEncoder, PeakEncoder
-from torch.nn.utils.rnn import pad_sequence
 from transformers.models.gpt2.modeling_gpt2 import GPT2LMHeadModel
 from transformers.models.llama.modeling_llama import (
     LlamaForCausalLM,
     LlamaModel,
 )
 
+from alphapeptseq.model.denovo import DeNovoModel
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.model.schedulers import CosineWarmupScheduler
 from alphapeptseq.tokenizers import Alphabet
 
 
-class SpectrumDecoder(pl.LightningModule):
+class SpectrumDecoder(pl.LightningModule, DeNovoModel):
     """
     Decoder only transformer based on Llama
     """
@@ -45,6 +44,7 @@ class SpectrumDecoder(pl.LightningModule):
         **kwargs: Dict,
     ):
         super().__init__()
+        self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
 
         # Data properties.
@@ -52,7 +52,6 @@ class SpectrumDecoder(pl.LightningModule):
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
         self.min_peptide_len = min_peptide_len
-        self.alphabet = alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
         self.opt_kwargs = kwargs
@@ -232,7 +231,7 @@ class SpectrumDecoder(pl.LightningModule):
             sync_dist=True,
             prog_bar=True,
         )
-        self._log_metrics(pred, truth, self.val_metrics)
+        self._log_metrics(self.val_metrics, pred, truth)
         return {"loss": outputs.loss, "pred": pred}
 
     def test_step(
@@ -247,7 +246,7 @@ class SpectrumDecoder(pl.LightningModule):
             -100,
             truth,
         )
-        self._log_metrics(pred, truth, self.test_metrics)
+        self._log_metrics(self.test_metrics, pred, truth)
         self.log(
             "test_loss",
             outputs.loss.detach(),
@@ -292,115 +291,6 @@ class SpectrumDecoder(pl.LightningModule):
             self.cosine_schedule_period_iters,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
-
-    def _log_metrics(
-        self, peptides_pred, peptide_truth, prec_mz, prec_charge, conf, metrics
-    ):
-        if peptide_truth.shape[0] != len(peptides_pred):
-            raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and "
-                f"predicted ({len(peptides_pred)}) peptide counts"
-            )
-
-        if peptides_pred is None or peptide_truth is None:
-            raise ValueError("Predictions or truth is None")
-
-        if peptides_pred.numel() == 0 or peptide_truth.numel() == 0:
-            raise ValueError(
-                "Skipping metrics calculation: predictions or truth is empty"
-            )
-            return
-
-        if (peptides_pred == self.alphabet.padding_idx).all() or (
-            peptide_truth == self.alphabet.padding_idx
-        ).all():
-            raise ValueError(
-                "Skipping metrics calculation: predictions or truth contains only padding tokens"
-            )
-            return
-
-        peptide_truth_list = [seq for seq in peptide_truth]
-
-        peptide_truth = pad_sequence(
-            peptide_truth_list, batch_first=True, padding_value=self.padding_idx
-        )
-
-        peptides_pred = pad_sequence(
-            peptides_pred, batch_first=True, padding_value=self.padding_idx
-        )
-
-        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
-
-        for name, metric in metrics.items():
-            if "mass_metrics" in name:
-                metric.update(
-                    peptides_pred.cpu(),
-                    peptide_truth.cpu(),
-                    prec_mz.cpu(),
-                    prec_charge.cpu(),
-                    conf.cpu(),
-                )
-
-                (
-                    matches_truth,
-                    delta_mass_ppm_truth,
-                    matches_preds,
-                    delta_mass_ppm_preds,
-                    aa_er,
-                    aa_prec,
-                    aa_recall,
-                    pep_recall,
-                    pep_precision,
-                    auc,
-                    recall,
-                    threshold,
-                ) = metric.compute()
-                mass_metrics_dict = {
-                    f"{name}_matches_truth": matches_truth,
-                    f"{name}_delta_mass_ppm_truth": delta_mass_ppm_truth,
-                    f"{name}_matches_preds": matches_preds,
-                    f"{name}_delta_mass_ppm_preds": delta_mass_ppm_preds,
-                    f"{name}_aa_er": aa_er,
-                    f"{name}_aa_prec": aa_prec,
-                    f"{name}_aa_recall": aa_recall,
-                    f"{name}_pep_recall": pep_recall,
-                    f"{name}_pep_precision": pep_precision,
-                    f"{name}_auc": auc,
-                    f"{name}_recall": recall,
-                    f"{name}_threshold": threshold,
-                }
-                self.log_dict(
-                    mass_metrics_dict,
-                    on_step=True,
-                    on_epoch=True,
-                    sync_dist=True,
-                    prog_bar=False,
-                )
-
-            else:
-                metric.update(peptides_pred.cpu(), peptide_truth.cpu())
-                value = metric.compute()
-                self.log(
-                    name,
-                    value,
-                    on_step=True,
-                    on_epoch=True,
-                    sync_dist=True,
-                    prog_bar=False,
-                )
 
     def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
         spectra, precursors, peptides = batch
