@@ -121,7 +121,7 @@ class PeptideRecovery(AbstractPeptideMetric):
             torch.Tensor: The final performance metric.
         """
         assert len(self.matches) > 0, "Matches tensor is empty"
-        return self.matches.sum() / len(self.matches)
+        return (self.matches.sum() / len(self.matches)).item()
 
     def reset(self):
         """Reset the state of the metric."""
@@ -241,12 +241,14 @@ class PeptideJaccard(AbstractPeptideMetric):
     def __init__(
         self,
         alphabet: Alphabet = None,
+        eps: float = 1e-10,
     ):
         super().__init__(alphabet=alphabet)
         self.add_state(
             "jaccard", default=torch.tensor(0.0), dist_reduce_fx="sum"
         )
         self.add_state("total", default=torch.tensor(0.0), dist_reduce_fx="sum")
+        self.eps = eps
 
     @property
     def conf_required(self):
@@ -285,8 +287,8 @@ class PeptideJaccard(AbstractPeptideMetric):
         for pred_string, target_string in zip(pred_strings, target_strings):
             unique_target_chars = set(target_string)
             unique_pred_chars = set(pred_string)
-            self.jaccard += len(unique_pred_chars & unique_target_chars) / len(
-                unique_target_chars
+            self.jaccard += len(unique_pred_chars & unique_target_chars) / (
+                len(unique_target_chars) + self.eps
             )
             self.total += 1
 
