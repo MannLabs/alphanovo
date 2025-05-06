@@ -153,8 +153,10 @@ class DeNovoDataModule(pl.LightningDataModule):
                     self.train_paths,
                     random_state=self.rng,
                 )
+                logger.info(f"Training dataset: {len(self.train_dataset)}")
             if self.valid_paths is not None:
                 self.valid_dataset = make_dataset(self.valid_paths)
+                logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
         if stage in (None, "test"):
             make_dataset = functools.partial(
