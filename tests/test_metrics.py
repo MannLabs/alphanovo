@@ -116,6 +116,8 @@ def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.0),
+        ("equivalent_peptides_masses", 0.0),
+        ("empty_peptides", 0.3333),
     ],
 )
 def test_peptide_recovery(request, peptides_fixture, result):
@@ -132,7 +134,7 @@ def test_peptide_recovery(request, peptides_fixture, result):
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Recovery score: {recovery_score}")
 
-    assert recovery_score == result
+    assert recovery_score == pytest.approx(result, abs=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -153,6 +155,8 @@ def test_peptide_recovery(request, peptides_fixture, result):
         ("different_counts_peptides_single_sequence", 1.0),
         ("completely_different_peptides_single_sequence", 7.0),
         ("corrupted_predicted_peptides_single_sequence", 0.0),
+        ("equivalent_peptides_masses", 11.2),
+        ("empty_peptides", 4.6667),
     ],
 )
 def test_peptide_levenshtein(request, peptides_fixture, result):
@@ -169,7 +173,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
     logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
     logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
     logger.info(f"Levenshtein score: {levenshtein_score}")
-    assert levenshtein_score == result
+    assert levenshtein_score == pytest.approx(result, abs=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -191,6 +195,8 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.7778),
+        ("equivalent_peptides_masses", 0.92),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_jaccard(request, peptides_fixture, result):
@@ -228,6 +234,8 @@ def test_peptide_jaccard(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.6923),
+        ("equivalent_peptides_masses", 0.8857),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_jaccard_count(request, peptides_fixture, result):
@@ -268,6 +276,8 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8000),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_f1_score(request, peptides_fixture, result):
@@ -310,6 +320,8 @@ def test_peptide_f1_score(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8000),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_accuracy_score(request, peptides_fixture, result):
@@ -354,6 +366,8 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8000),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_precision_score(request, peptides_fixture, result):
@@ -397,6 +411,8 @@ def test_peptide_precision_score(request, peptides_fixture, result):
         ("completely_different_peptides_single_sequence", 0.0),
         ("corrupted_predicted_peptides_single_sequence", 1.0),
         ("mismatching_peptide_from_model", 0.5385),
+        ("equivalent_peptides_masses", 0.8),
+        ("empty_peptides", 0.0),
     ],
 )
 def test_peptide_recall_score(request, peptides_fixture, result):

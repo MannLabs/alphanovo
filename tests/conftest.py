@@ -362,6 +362,16 @@ def equivalent_peptides_masses():
     ]
 
 
+@pytest.fixture(scope="session")
+def empty_peptides():
+    """Empty peptide to check if this breaks the metrics logic"""
+    return [
+        ("", ""),
+        ("", "PEPTIDE"),
+        ("PEPTIDE", ""),
+    ]
+
+
 @pytest.fixture
 def load_test_predictions():
     predictions_path = here() / "tests/test_data/peptide_predictions.csv"
