@@ -291,15 +291,3 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
             self.cosine_schedule_period_iters,
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
-
-    def _post_process_predictions(self, batch, outputs, spectra_embeds_mask):
-        spectra, precursors, peptides = batch
-        tokens = outputs.logits[:, spectra_embeds_mask.shape[1] :, :].argmax(
-            dim=-1
-        )
-        # Create logits and set all spectral logits to -100
-        logits = torch.full_like(
-            outputs.logits[:, spectra_embeds_mask.shape[1] :, :], -100
-        )
-        logits = outputs.logits[:, spectra_embeds_mask.shape[1] :, :]
-        return tokens, peptides, logits
