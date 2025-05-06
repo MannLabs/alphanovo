@@ -15,9 +15,9 @@ import torch
 from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 
+from alphapeptseq.constants import TOKENS
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.tokenizers import (
-    TOKENS,
     Alphabet,
     BatchConverter,
 )

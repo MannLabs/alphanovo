@@ -14,8 +14,8 @@ from torchmetrics.classification import (
     MulticlassRecall,
 )
 
+from alphapeptseq.constants import TOKENS
 from alphapeptseq.tokenizers import (
-    TOKENS,
     Alphabet,
     BatchConverter,
 )

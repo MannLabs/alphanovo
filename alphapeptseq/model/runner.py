@@ -23,13 +23,15 @@ from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
 from omegaconf import DictConfig
 
+from alphapeptseq.constants import (
+    MASS_EQUIVALENCES,
+    SMILES_EQUIVALENCES,
+    TOKENS,
+)
 from alphapeptseq.model.casanovo import Casanovo
 from alphapeptseq.model.datamodule import DeNovoDataModule
 from alphapeptseq.model.decoder import SpectrumDecoder
 from alphapeptseq.tokenizers import (
-    MASS_EQUIVALENCES,
-    SMILES_EQUIVALENCES,
-    TOKENS,
     Alphabet,
 )
 from alphapeptseq.utils.callbacks import (

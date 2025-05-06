@@ -16,8 +16,9 @@ from pyprojroot import here
 from scipy.stats import spearmanr
 from tqdm import tqdm
 
+from alphapeptseq.constants import TOKENS
 from alphapeptseq.model.datamodule import DeNovoDataModule
-from alphapeptseq.tokenizers import TOKENS, Alphabet
+from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.data import (
     distribute_function,
     flatten_lists,
