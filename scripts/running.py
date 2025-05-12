@@ -44,10 +44,11 @@ def main(config: DictConfig) -> None:
         f"Running with the following config:\n {OmegaConf.to_yaml(config)}"
     )
     tic = time.time()
-    model_runner = ModelRunner(config)
+    model_runner = ModelRunner(config, model_filename=config.training.resume_from_checkpoint)
     model_runner.train(
         config.data.training_data_path,
         config.data.validation_data_path,
+        resume_from_checkpoint=config.training.resume_from_checkpoint,
     )
     logger.info(f"Training completed in {time.time() - tic:.2f} seconds")
 

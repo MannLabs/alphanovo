@@ -158,13 +158,12 @@ class ModelRunner:
             if (
                 hasattr(device_properties, "major")
                 and device_properties.major >= 7
-                and self.config.training.precision == "16-mixed"
+                and (self.config.training.precision == "16-mixed" or self.config.training.precision == 32)
             ):
                 logger.info(
                     "Tensor cores detected, setting float32 precision to 'medium'"
                 )
-                if self.config.training.precision == 32:
-                    torch.set_float32_matmul_precision("medium")
+                torch.set_float32_matmul_precision("medium")
 
     def _get_full_config(self) -> Dict[str, Any]:
         """
@@ -202,6 +201,7 @@ class ModelRunner:
         self,
         train_peak_path: Iterable[str],
         valid_peak_path: Iterable[str],
+        resume_from_checkpoint: Optional[str] = None,
     ) -> None:
         """Train the model with WandB logging enabled."""
         self.initialize_trainer()
@@ -216,7 +216,7 @@ class ModelRunner:
         self.initialize_model()
         if self.config.training.validate_before_training:
             logger.info(
-                "Running validation loop first to check random weight init "
+                "Running validation loop first to check the weight initialization "
                 "performance."
             )
             self.trainer.validate(self.model, val_loader)
@@ -226,6 +226,7 @@ class ModelRunner:
             self.model,
             train_loader,
             val_loader,
+            ckpt_path=resume_from_checkpoint,
         )
         logger.info(
             "Wrapped up training loop. Running validation loop again to check trained model performance."
@@ -413,6 +414,7 @@ class ModelRunner:
                 cosine_schedule_period_iters=self.config.training.cosine_schedule_period_iters,
                 lr=self.config.training.learning_rate,
                 weight_decay=self.config.training.weight_decay,
+                alphabet=self.alphabet,
             )
             model_class = Casanovo
         elif self.config.model.name in ["llama", "gpt2"]:
@@ -542,6 +544,7 @@ class ModelRunner:
         loaded_model_params: Dict[str, Any],
     ) -> None:
         """Preprocess the weights to be loaded into the model."""
+        is_compiled_checkpoint = False
         try:
             self.model = model_class.load_from_checkpoint(
                 self.model_filename, **loaded_model_params
@@ -551,6 +554,7 @@ class ModelRunner:
                 f"{self.model_filename}."
             )
         except RuntimeError:
+            is_compiled_checkpoint = True
             logger.warning(
                 "Model weights are not in the correct format. Attempting to "
                 "preprocess compiled weights into the correct layout..."
@@ -572,6 +576,14 @@ class ModelRunner:
                     "Model weights preprocessed successfully and loaded into "
                     "the model."
                 )
+
+        if is_compiled_checkpoint and self.config.compute.compile:
+             logger.info("Checkpoint originated from a compiled model. Compiling the loaded model...")
+             if hasattr(self.model, "model"):
+                 self.model.model = torch.compile(self.model.model)
+             elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+                 self.model.encoder = torch.compile(self.model.encoder)
+                 self.model.decoder = torch.compile(self.model.decoder)
 
 
 def _get_peak_filenames(
