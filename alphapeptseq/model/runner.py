@@ -577,13 +577,14 @@ class ModelRunner:
                     "the model."
                 )
 
-        if is_compiled_checkpoint and self.config.compute.compile:
-             logger.info("Checkpoint originated from a compiled model. Compiling the loaded model...")
-             if hasattr(self.model, "model"):
-                 self.model.model = torch.compile(self.model.model)
-             elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
-                 self.model.encoder = torch.compile(self.model.encoder)
-                 self.model.decoder = torch.compile(self.model.decoder)
+        if is_compiled_checkpoint:
+            if not self.config.compute.compile:
+                logger.warning("Checkpoint originated from a compiled model. Compiling the loaded model...")
+            if hasattr(self.model, "model"):
+                self.model.model = torch.compile(self.model.model)
+            elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+                self.model.encoder = torch.compile(self.model.encoder)
+                self.model.decoder = torch.compile(self.model.decoder)
 
 
 def _get_peak_filenames(
