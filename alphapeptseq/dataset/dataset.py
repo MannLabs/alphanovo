@@ -385,7 +385,7 @@ class LibLoader:
     ):
         self._root_dir = root
         if os.path.isdir(root):
-            self._files = [f for f in Path(root).glob("*.hdf")]
+            self._files = sorted([f for f in Path(root).glob("*.hdf")])
         elif os.path.isfile(root):
             self._files = [root]
         else:
