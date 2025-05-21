@@ -2,12 +2,14 @@
 
 import functools
 import os
+import random
 from typing import Optional
 
 import lightning.pytorch as pl
 import numpy as np
 import torch
 from loguru import logger
+from torch.utils.data import DataLoader
 
 from alphapeptseq.dataset.collate import custom_collate
 from alphapeptseq.dataset.dataset import (
@@ -16,6 +18,32 @@ from alphapeptseq.dataset.dataset import (
     UniformSpectraDataset,
 )
 from alphapeptseq.tokenizers import Alphabet
+
+
+class ResumableRandomSampler(torch.utils.data.Sampler):
+    def __init__(
+        self,
+        data_source,
+        seed=42,
+        batch_size: int = 1,
+        num_batches_to_skip: int = 0,
+    ):
+        self.data_source = data_source
+        self.num_samples = len(self.data_source)
+
+        g = torch.Generator()
+        g.manual_seed(seed)
+        all_indices = torch.randperm(self.num_samples, generator=g).tolist()
+
+        samples_to_skip = num_batches_to_skip * batch_size
+        samples_to_skip = min(samples_to_skip, self.num_samples)
+        self.indices = all_indices[samples_to_skip:]
+
+    def __iter__(self):
+        return iter(self.indices)
+
+    def __len__(self):
+        return len(self.indices)
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -58,6 +86,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         Whether the data is preprocessed.
     min_sequence_coverage : float
         The minimum sequence coverage to include, ranges from 0 to 1.
+    seed : int
+        The seed to use for the random number generator.
     """
 
     def __init__(
@@ -81,6 +111,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet = None,
+        seed: int = 42,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -107,6 +138,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
+        self.seed = seed
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -173,74 +205,138 @@ class DeNovoDataModule(pl.LightningDataModule):
             if self.test_paths is not None:
                 self.test_dataset = make_dataset(self.test_paths)
 
-    def _make_loader(
-        self,
-        dataset: torch.utils.data.Dataset,
-        batch_size: int,
-        shuffle: bool,
-    ) -> torch.utils.data.DataLoader:
-        """
-        Create a PyTorch DataLoader.
+    def train_dataloader(self) -> torch.utils.data.DataLoader:
+        """Get the training DataLoader."""
+        if self.train_dataset is None:
+            raise RuntimeError(
+                "The train_dataset is not initialized. Please call setup() before "
+                "accessing the dataloader."
+            )
 
-        Parameters
-        ----------
-        dataset : torch.utils.data.Dataset
-            A PyTorch Dataset.
-        batch_size : int
-            The batch size to use.
-        shuffle : bool
-            Option to shuffle the batches.
-
-        Returns
-        -------
-        torch.utils.data.DataLoader
-            A PyTorch DataLoader.
-        """
-        if isinstance(dataset, torch.utils.data.IterableDataset):
-            if shuffle:
-                shuffle = False
+        sampler = None
+        if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
+            if self.shuffle_train:
                 logger.warning(
-                    "Shuffling is not supported for IterableDatasets, "
-                    "although it implemented internally. "
-                    "Shuffling flag is switched to False."
+                    "For IterableDatasets, shuffling is typically handled within the "
+                    "dataset's __iter__ method. The `shuffle_train` flag of the "
+                    "DataModule indicates intent but doesn't directly map to "
+                    "DataLoader's shuffle parameter for IterableDatasets."
                 )
             if self.n_workers > 4:
                 logger.warning(
                     "Large number of workers degrades the performance of "
-                    "IterableDatasets. Number of workers is set to 4."
+                    "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
-                self.n_workers = 4
-        return torch.utils.data.DataLoader(
-            dataset,
-            batch_size=batch_size,
+            # For IterableDatasets, sampler must be None, shuffle is handled by dataset.
+        else:  # For map-style datasets
+            num_batches_to_skip_train = 0  # Default to 0 for the first run or if trainer state is not available
+            if (
+                self.trainer
+                and hasattr(self.trainer, "fit_loop")
+                and self.trainer.fit_loop.batch_idx > 0
+            ):
+                num_batches_to_skip_train = self.trainer.fit_loop.batch_idx
+                logger.info(
+                    f"Resuming. Trainer batch_idx (num_batches_to_skip): {num_batches_to_skip_train}"
+                )
+            elif (
+                self.trainer
+                and hasattr(self.trainer, "fit_loop")
+                and self.trainer.fit_loop.batch_idx == 0
+            ):
+                logger.info(
+                    "Starting training from the beginning of the epoch (batch_idx is 0)."
+                )
+
+            if self.shuffle_train:
+                sampler = ResumableRandomSampler(
+                    data_source=self.train_dataset,
+                    seed=self.seed
+                    + (self.trainer.current_epoch if self.trainer else 0),
+                    batch_size=self.train_batch_size,
+                    num_batches_to_skip=num_batches_to_skip_train,
+                )
+            else:
+                # SequentialSampler does not support skipping batches/samples directly.
+                # If resuming a non-shuffled DataLoader is needed, a custom sequential sampler
+                # that can handle a start_sample_index or skip N elements would be required.
+                if num_batches_to_skip_train * self.train_batch_size > 0:
+                    logger.warning(
+                        "Resuming a non-shuffled DataLoader: SequentialSampler will restart from the "
+                        "beginning of the dataset. For resumable sequential loading, a custom sampler is needed."
+                    )
+                sampler = torch.utils.data.SequentialSampler(self.train_dataset)
+
+            # shuffle_for_dataloader is False because we are providing a sampler
+
+        return DataLoader(
+            self.train_dataset,
+            sampler=sampler,
+            batch_size=self.train_batch_size,
             collate_fn=self.collate_fn,
             pin_memory=True,
             num_workers=self.n_workers,
-            shuffle=shuffle,
+            persistent_workers=True if self.n_workers > 0 else False,
+            worker_init_fn=seed_worker,
+            shuffle=False,  # This will be False if sampler is not None
         )
 
-    def train_dataloader(self, shuffle: bool) -> torch.utils.data.DataLoader:
-        """Get the training DataLoader."""
-        return self._make_loader(
-            self.train_dataset, self.train_batch_size, shuffle=shuffle
-        )
-
-    def val_dataloader(self, shuffle: bool) -> torch.utils.data.DataLoader:
+    def val_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
-        return self._make_loader(
-            self.valid_dataset, self.eval_batch_size, shuffle=shuffle
+        return DataLoader(
+            self.valid_dataset,
+            batch_size=self.eval_batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            persistent_workers=True,
+            worker_init_fn=seed_worker,
+            shuffle=False,
         )
 
-    def test_dataloader(
-        self, shuffle: bool = False
-    ) -> torch.utils.data.DataLoader:
+    def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
-        return self._make_loader(
-            self.test_dataset, self.eval_batch_size, shuffle=shuffle
+        return DataLoader(
+            self.test_dataset,
+            batch_size=self.eval_batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            persistent_workers=True,
+            worker_init_fn=seed_worker,
+            shuffle=False,
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader."""
-        return self._make_loader(
-            self.test_dataset, self.eval_batch_size, shuffle=False
+        return DataLoader(
+            self.test_dataset,
+            batch_size=self.eval_batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=self.n_workers,
+            persistent_workers=True if self.n_workers > 0 else False,
+            worker_init_fn=seed_worker,
+            shuffle=False,
         )
+
+    def state_dict(self) -> dict:
+        logger.info(
+            "DeNovoDataModule.state_dict() called, no specific state to save for sampler."
+        )
+        return {}
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        logger.info(
+            f"DeNovoDataModule.load_state_dict() called with state: {state_dict}. No specific state to load for sampler."
+        )
+        pass
+
+
+def seed_worker(worker_id: int):
+    """Seed each DataLoader worker for full reproducibility."""
+    worker_seed = (
+        torch.initial_seed() % 2**32
+    )  # get seed set by pl.seed_everything
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)

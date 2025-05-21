@@ -145,7 +145,7 @@ class ModelRunner:
                 monitor="valid_loss",
                 mode="min",
                 save_top_k=self.config.checkpoint.save_top_k,
-                filename="model-{epoch:02d}-{val_acc:.4f}",
+                filename="model-{epoch:02d}-{valid_loss:.4f}",
                 save_last=True,
             )
             self.callbacks.append(checkpoint_callback)
@@ -158,7 +158,10 @@ class ModelRunner:
             if (
                 hasattr(device_properties, "major")
                 and device_properties.major >= 7
-                and (self.config.training.precision == "16-mixed" or self.config.training.precision == 32)
+                and (
+                    self.config.training.precision == "16-mixed"
+                    or self.config.training.precision == 32
+                )
             ):
                 logger.info(
                     "Tensor cores detected, setting float32 precision to 'medium'"
@@ -207,31 +210,24 @@ class ModelRunner:
         self.initialize_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.loaders.setup()
-        val_loader = self.loaders.val_dataloader(
-            shuffle=self.config.loaders.val.shuffle
-        )
-        train_loader = self.loaders.train_dataloader(
-            shuffle=self.config.loaders.train.shuffle
-        )
         self.initialize_model()
         if self.config.training.validate_before_training:
             logger.info(
                 "Running validation loop first to check the weight initialization "
                 "performance."
             )
-            self.trainer.validate(self.model, val_loader)
+            self.trainer.validate(self.model, datamodule=self.loaders)
         logger.info("Starting training loop.")
 
         self.trainer.fit(
             self.model,
-            train_loader,
-            val_loader,
+            datamodule=self.loaders,
             ckpt_path=resume_from_checkpoint,
         )
         logger.info(
             "Wrapped up training loop. Running validation loop again to check trained model performance."
         )
-        self.trainer.validate(self.model, val_loader)
+        self.trainer.validate(self.model, datamodule=self.loaders)
 
     def evaluate(self, peak_path: Iterable[str]) -> Dict[str, float]:
         """Evaluate peptide sequence predictions from a trained model.
@@ -513,6 +509,7 @@ class ModelRunner:
             min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
             alphabet=self.alphabet,
             n_peaks=self.config.preprocessing.n_peaks,
+            seed=self.config.training.seed.random_seed,
         )
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
@@ -579,12 +576,17 @@ class ModelRunner:
 
         if is_compiled_checkpoint:
             if not self.config.compute.compile:
-                logger.warning("Checkpoint originated from a compiled model. Compiling the loaded model...")
+                logger.warning(
+                    "Checkpoint originated from a compiled model. Compiling the loaded model..."
+                )
             if hasattr(self.model, "model"):
                 self.model.model = torch.compile(self.model.model)
-            elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+            elif hasattr(self.model, "encoder") and hasattr(
+                self.model, "decoder"
+            ):
                 self.model.encoder = torch.compile(self.model.encoder)
                 self.model.decoder = torch.compile(self.model.decoder)
+        logger.info("Loaded model", self.model)
 
 
 def _get_peak_filenames(
