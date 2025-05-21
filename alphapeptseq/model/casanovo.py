@@ -864,9 +864,9 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             The loss of the training step.
         """
 
-        logger.info(f"Training step {batch_idx}")
-        logger.info(f"Batch: {hash(batch[2])}")
-        logger.info(f"Batch[2][0]: {batch[2][0]}")
+        logger.debug(f"Training step {batch_idx}")
+        logger.debug(f"Batch: {hash(str(batch[2]))}")
+        logger.debug(f"Batch[2][0]: {batch[2][0]}")
         pred, truth = self._forward_step(*batch)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.

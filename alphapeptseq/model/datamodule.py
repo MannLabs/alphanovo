@@ -146,19 +146,19 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         Parameters
         ----------
-        stage : str {"fit", "validate", "test"}
+        stage : str {"fit", "validate", "test", "predict"}
             The stage indicating which Datasets to prepare. All are prepared by
-            default.
+            default if stage is None (manual call).
         annotated: bool
             True if peptide sequence annotations are available for the test
             data.
         """
         if self.dataset_type == "uniform":
-            dataset = UniformSpectraDataset
+            dataset_class = UniformSpectraDataset
         elif self.dataset_type == "spectra":
-            dataset = SpectraDataset
+            dataset_class = SpectraDataset
         elif self.dataset_type == "spectra_iterable":
-            dataset = SpectraIterableDataset
+            dataset_class = SpectraIterableDataset
         else:
             raise ValueError(
                 f"Unknown dataset type: {self.dataset_type}, "
@@ -166,44 +166,41 @@ class DeNovoDataModule(pl.LightningDataModule):
                 "'spectra_iterable']"
             )
 
-        if stage in (None, "fit", "validate"):
-            logger.trace("Creating training and validation datasets")
+        make_dataset_fn = functools.partial(
+            dataset_class,
+            limit_loaded_files=self.limit_loaded_files,
+            n_peaks=self.n_peaks,
+            min_mz=self.min_mz,
+            max_mz=self.max_mz,
+            min_intensity=self.min_intensity,
+            remove_precursor_tol=self.remove_precursor_tol,
+            is_preprocessed=self.is_preprocessed,
+            min_sequence_coverage=self.min_sequence_coverage,
+        )
 
-            make_dataset = functools.partial(
-                dataset,
-                limit_loaded_files=self.limit_loaded_files,
-                n_peaks=self.n_peaks,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                is_preprocessed=self.is_preprocessed,
-                min_sequence_coverage=self.min_sequence_coverage,
-            )
-            if self.train_paths is not None:
-                self.train_dataset = make_dataset(
+        if stage == "fit" or stage is None:
+            if self.train_paths is not None and self.train_dataset is None:
+                logger.trace("Creating training dataset")
+                self.train_dataset = make_dataset_fn(
                     self.train_paths,
                     random_state=self.rng,
                 )
                 logger.info(f"Training dataset: {len(self.train_dataset)}")
-            if self.valid_paths is not None:
-                self.valid_dataset = make_dataset(self.valid_paths)
+
+        if stage in ("fit", "validate") or stage is None:
+            if self.valid_paths is not None and self.valid_dataset is None:
+                logger.trace("Creating validation dataset")
+                self.valid_dataset = make_dataset_fn(self.valid_paths)
                 logger.info(f"Validation dataset: {len(self.valid_dataset)}")
 
-        if stage in (None, "test"):
-            make_dataset = functools.partial(
-                dataset,
-                limit_loaded_files=self.limit_loaded_files,
-                n_peaks=self.n_peaks,
-                min_mz=self.min_mz,
-                max_mz=self.max_mz,
-                min_intensity=self.min_intensity,
-                remove_precursor_tol=self.remove_precursor_tol,
-                is_preprocessed=self.is_preprocessed,
-                min_sequence_coverage=self.min_sequence_coverage,
-            )
-            if self.test_paths is not None:
-                self.test_dataset = make_dataset(self.test_paths)
+        if stage in ("test", "predict") or stage is None:
+            if self.test_paths is not None and self.test_dataset is None:
+                logger.trace("Creating test/predict dataset")
+                self.test_dataset = make_dataset_fn(self.test_paths)
+                if hasattr(self.test_dataset, '__len__'): # Iterable datasets might not have len immediately
+                    logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
+                else:
+                    logger.info("Test/Predict dataset (Iterable) created.")
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
@@ -227,25 +224,28 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "Large number of workers degrades the performance of "
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
-            # For IterableDatasets, sampler must be None, shuffle is handled by dataset.
         else:  # For map-style datasets
-            num_batches_to_skip_train = 0  # Default to 0 for the first run or if trainer state is not available
+            num_batches_to_skip_train = 0
             if (
                 self.trainer
                 and hasattr(self.trainer, "fit_loop")
-                and self.trainer.fit_loop.batch_idx > 0
+                and hasattr(self.trainer.fit_loop, "epoch_loop")
+                and hasattr(self.trainer.fit_loop.epoch_loop, "batch_progress")
+                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed > 0
             ):
-                num_batches_to_skip_train = self.trainer.fit_loop.batch_idx
+                num_batches_to_skip_train = self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
                 logger.info(
-                    f"Resuming. Trainer batch_idx (num_batches_to_skip): {num_batches_to_skip_train}"
+                    f"Resuming. Trainer epoch_loop.batch_progress.current.processed (num_batches_to_skip): {num_batches_to_skip_train}"
                 )
             elif (
                 self.trainer
                 and hasattr(self.trainer, "fit_loop")
-                and self.trainer.fit_loop.batch_idx == 0
+                and hasattr(self.trainer.fit_loop, "epoch_loop")
+                and hasattr(self.trainer.fit_loop.epoch_loop, "batch_progress")
+                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed == 0
             ):
                 logger.info(
-                    "Starting training from the beginning of the epoch (batch_idx is 0)."
+                    "Starting training from the beginning of the epoch (epoch_loop.batch_progress.current.processed is 0)."
                 )
 
             if self.shuffle_train:
@@ -257,17 +257,12 @@ class DeNovoDataModule(pl.LightningDataModule):
                     num_batches_to_skip=num_batches_to_skip_train,
                 )
             else:
-                # SequentialSampler does not support skipping batches/samples directly.
-                # If resuming a non-shuffled DataLoader is needed, a custom sequential sampler
-                # that can handle a start_sample_index or skip N elements would be required.
                 if num_batches_to_skip_train * self.train_batch_size > 0:
                     logger.warning(
                         "Resuming a non-shuffled DataLoader: SequentialSampler will restart from the "
                         "beginning of the dataset. For resumable sequential loading, a custom sampler is needed."
                     )
                 sampler = torch.utils.data.SequentialSampler(self.train_dataset)
-
-            # shuffle_for_dataloader is False because we are providing a sampler
 
         return DataLoader(
             self.train_dataset,
@@ -278,7 +273,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             num_workers=self.n_workers,
             persistent_workers=True if self.n_workers > 0 else False,
             worker_init_fn=seed_worker,
-            shuffle=False,  # This will be False if sampler is not None
+            shuffle=False,
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
