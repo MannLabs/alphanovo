@@ -16,7 +16,6 @@ from lightning.pytorch.callbacks import (
     LearningRateMonitor,
     ModelCheckpoint,
     RichModelSummary,
-    RichProgressBar,
 )
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
@@ -128,9 +127,9 @@ class ModelRunner:
         if self.config.logs.system_resource_logger:
             self.callbacks.append(SystemResourceLogger())
 
-        if not config.debug.enable:
-            # * Note: RichProgressBar is not playing nice with ipython's embed function.n
-            self.callbacks.append(RichProgressBar())
+        # if not config.debug.enable:
+        # * Note: RichProgressBar is not playing nice with ipython's embed function.
+        # self.callbacks.append(RichProgressBar())
 
         if self.config.logs.model_summary.enable:
             self.callbacks.append(
@@ -145,8 +144,9 @@ class ModelRunner:
                 monitor="valid_loss",
                 mode="min",
                 save_top_k=self.config.checkpoint.save_top_k,
-                filename="model-{epoch:02d}-{valid_loss:.4f}",
+                filename="model-epoch{epoch:02d}-step{step:06d}-vloss{valid_loss:.4f}",
                 save_last=True,
+                auto_insert_metric_name=False,
             )
             self.callbacks.append(checkpoint_callback)
 

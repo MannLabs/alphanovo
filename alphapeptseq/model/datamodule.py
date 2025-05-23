@@ -21,29 +21,61 @@ from alphapeptseq.tokenizers import Alphabet
 
 
 class ResumableRandomSampler(torch.utils.data.Sampler):
+    """A sampler that resumes from the last epoch. It skips the first
+    `initial_num_batches_to_skip` batches of the dataset and proceeds to create
+    indices for the rest of the dataset. For the subsequent epoch, all indices
+    are used."""
+
     def __init__(
         self,
-        data_source,
-        seed=42,
+        data_source: torch.utils.data.Dataset,
+        trainer: pl.Trainer,
+        seed: int,
         batch_size: int = 1,
-        num_batches_to_skip: int = 0,
+        initial_num_batches_to_skip: int = 0,
+        epoch_to_resume_from: int = 0,
     ):
         self.data_source = data_source
         self.num_samples = len(self.data_source)
+        self.trainer = trainer
+        self.seed = seed
+        self.batch_size = batch_size
+        self.initial_num_batches_to_skip = initial_num_batches_to_skip
+        self.epoch_to_resume_from = epoch_to_resume_from
 
+        self._indices = []
+        self._update_indices_for_epoch(self.epoch_to_resume_from, is_init=True)
+
+    def _update_indices_for_epoch(
+        self, current_epoch: int, is_init: bool = False
+    ):
+        if not is_init:
+            return
+
+        current_epoch_seed = self.seed + current_epoch
         g = torch.Generator()
-        g.manual_seed(seed)
+        g.manual_seed(current_epoch_seed)
         all_indices = torch.randperm(self.num_samples, generator=g).tolist()
 
-        samples_to_skip = num_batches_to_skip * batch_size
-        samples_to_skip = min(samples_to_skip, self.num_samples)
-        self.indices = all_indices[samples_to_skip:]
+        samples_to_skip_count = 0
+        if (
+            current_epoch == self.epoch_to_resume_from
+            and self.initial_num_batches_to_skip > 0
+        ):
+            samples_to_skip_count = (
+                self.initial_num_batches_to_skip * self.batch_size
+            )
+            samples_to_skip_count = min(samples_to_skip_count, self.num_samples)
+
+        self._indices = all_indices[samples_to_skip_count:]
 
     def __iter__(self):
-        return iter(self.indices)
+        self._update_indices_for_epoch(self.trainer.current_epoch)
+        return iter(self._indices)
 
     def __len__(self):
-        return len(self.indices)
+        self._update_indices_for_epoch(self.trainer.current_epoch)
+        return len(self._indices)
 
 
 class DeNovoDataModule(pl.LightningDataModule):
@@ -228,7 +260,7 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "Large number of workers degrades the performance of "
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
-        else:  # For map-style datasets
+        else:
             num_batches_to_skip_train = 0
             if (
                 self.trainer
@@ -239,28 +271,20 @@ class DeNovoDataModule(pl.LightningDataModule):
                 > 0
             ):
                 num_batches_to_skip_train = self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
-                logger.info(
-                    f"Resuming. Trainer epoch_loop.batch_progress.current.processed (num_batches_to_skip): {num_batches_to_skip_train}"
-                )
-            elif (
-                self.trainer
-                and hasattr(self.trainer, "fit_loop")
-                and hasattr(self.trainer.fit_loop, "epoch_loop")
-                and hasattr(self.trainer.fit_loop.epoch_loop, "batch_progress")
-                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
-                == 0
-            ):
-                logger.info(
-                    "Starting training from the beginning of the epoch (epoch_loop.batch_progress.current.processed is 0)."
-                )
+                logger.info(f"Resuming. Skipping: {num_batches_to_skip_train}")
 
             if self.shuffle_train:
+                epoch_for_sampler_init = 0
+                if self.trainer and hasattr(self.trainer, "current_epoch"):
+                    epoch_for_sampler_init = self.trainer.current_epoch
+
                 sampler = ResumableRandomSampler(
                     data_source=self.train_dataset,
-                    seed=self.seed
-                    + (self.trainer.current_epoch if self.trainer else 0),
+                    trainer=self.trainer,
+                    seed=self.seed,
                     batch_size=self.train_batch_size,
-                    num_batches_to_skip=num_batches_to_skip_train,
+                    initial_num_batches_to_skip=num_batches_to_skip_train,
+                    epoch_to_resume_from=epoch_for_sampler_init,
                 )
             else:
                 if num_batches_to_skip_train * self.train_batch_size > 0:
