@@ -2,7 +2,6 @@
 
 import functools
 import os
-import random
 from typing import Optional
 
 import lightning.pytorch as pl
@@ -302,7 +301,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True if self.n_workers > 0 else False,
-            worker_init_fn=seed_worker,
             shuffle=False,
         )
 
@@ -315,7 +313,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True,
-            worker_init_fn=seed_worker,
             shuffle=False,
         )
 
@@ -328,7 +325,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True,
-            worker_init_fn=seed_worker,
             shuffle=False,
         )
 
@@ -341,15 +337,5 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True if self.n_workers > 0 else False,
-            worker_init_fn=seed_worker,
             shuffle=False,
         )
-
-
-def seed_worker(worker_id: int):
-    """Seed each DataLoader worker for full reproducibility."""
-    worker_seed = (
-        torch.initial_seed() % 2**32
-    )  # get seed set by pl.seed_everything
-    np.random.seed(worker_seed)
-    random.seed(worker_seed)
