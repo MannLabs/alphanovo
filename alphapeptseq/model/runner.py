@@ -246,7 +246,7 @@ class ModelRunner:
         self.initialize_model()
         self.initialize_data_module(test_paths=peak_path)
         self.loaders.setup(stage="test", annotated=True)
-        test_loader = self.loaders.test_dataloader(shuffle=False)
+        test_loader = self.loaders.test_dataloader()
         results = self.trainer.test(self.model, test_loader)
         return results[0] if results else {}
 
