@@ -9,7 +9,6 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 import torch.nn.functional as F
-from loguru import logger
 
 from alphapeptseq.model.denovo import DeNovoModel
 from alphapeptseq.model.evaluate import get_metrics
@@ -864,9 +863,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
             The loss of the training step.
         """
 
-        logger.debug(f"Training step {batch_idx}")
-        logger.debug(f"Batch: {hash(str(batch[2]))}")
-        logger.debug(f"Batch[2][0]: {batch[2][0]}")
         pred, truth = self._forward_step(*batch)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
