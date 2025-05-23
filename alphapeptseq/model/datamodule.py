@@ -197,8 +197,12 @@ class DeNovoDataModule(pl.LightningDataModule):
             if self.test_paths is not None and self.test_dataset is None:
                 logger.trace("Creating test/predict dataset")
                 self.test_dataset = make_dataset_fn(self.test_paths)
-                if hasattr(self.test_dataset, '__len__'): # Iterable datasets might not have len immediately
-                    logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
+                if hasattr(
+                    self.test_dataset, "__len__"
+                ):  # Iterable datasets might not have len immediately
+                    logger.info(
+                        f"Test/Predict dataset: {len(self.test_dataset)}"
+                    )
                 else:
                     logger.info("Test/Predict dataset (Iterable) created.")
 
@@ -231,7 +235,8 @@ class DeNovoDataModule(pl.LightningDataModule):
                 and hasattr(self.trainer, "fit_loop")
                 and hasattr(self.trainer.fit_loop, "epoch_loop")
                 and hasattr(self.trainer.fit_loop.epoch_loop, "batch_progress")
-                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed > 0
+                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
+                > 0
             ):
                 num_batches_to_skip_train = self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
                 logger.info(
@@ -242,7 +247,8 @@ class DeNovoDataModule(pl.LightningDataModule):
                 and hasattr(self.trainer, "fit_loop")
                 and hasattr(self.trainer.fit_loop, "epoch_loop")
                 and hasattr(self.trainer.fit_loop.epoch_loop, "batch_progress")
-                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed == 0
+                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
+                == 0
             ):
                 logger.info(
                     "Starting training from the beginning of the epoch (epoch_loop.batch_progress.current.processed is 0)."
@@ -314,18 +320,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             worker_init_fn=seed_worker,
             shuffle=False,
         )
-
-    def state_dict(self) -> dict:
-        logger.info(
-            "DeNovoDataModule.state_dict() called, no specific state to save for sampler."
-        )
-        return {}
-
-    def load_state_dict(self, state_dict: dict) -> None:
-        logger.info(
-            f"DeNovoDataModule.load_state_dict() called with state: {state_dict}. No specific state to load for sampler."
-        )
-        pass
 
 
 def seed_worker(worker_id: int):
