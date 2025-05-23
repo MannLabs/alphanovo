@@ -37,7 +37,4 @@ N_PEAKS="${N_PEAKS_EXPERIMENTS[$EXPERIMENT_ID]}"
 echo "Running experiment with n_peaks=${N_PEAKS} loading checkpoint from ${CHECKPOINT_PATHS[$EXPERIMENT_ID]}"
 
 # Run the experiment with the specified parameters
-/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py \
-    preprocessing.n_peaks=${N_PEAKS} \
-    training.resume_from_checkpoint=${CHECKPOINT_PATHS[$EXPERIMENT_ID]} \
-    training.max_epochs=10
+/fs/pool/pool-hartout/.conda/envs/alphapeptseq/bin/python scripts/running.py preprocessing.n_peaks=${N_PEAKS} training.resume_from_checkpoint=${CHECKPOINT_PATHS[$EXPERIMENT_ID]} training.max_epochs=10 logs.prefix=/fs/pool/pool-hartout/Documents/Git/alphapeptseq/logs/n_peaks_exp/n_peaks_${N_PEAKS}
