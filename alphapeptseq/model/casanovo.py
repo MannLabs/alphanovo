@@ -845,7 +845,6 @@ class Casanovo(pl.LightningModule, DeNovoModel):
     def training_step(
         self,
         batch: Tuple[torch.Tensor, torch.Tensor, List[str]],
-        batch_idx: int,
         *args,
     ) -> torch.Tensor:
         """
