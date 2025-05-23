@@ -535,32 +535,48 @@ class ModelRunner:
         else:
             return "auto"
 
+    @staticmethod
+    def _is_compiled_checkpoint(weights: Dict[str, Any]) -> bool:
+        """Check if the weights are compiled."""
+        if "state_dict" in weights:
+            state_dict = weights["state_dict"]
+            has_orig_mod = any("_orig_mod." in k for k in state_dict.keys())
+            return has_orig_mod
+        return False
+
+    def _compile_model(self, model: pl.LightningModule) -> None:
+        if hasattr(self.model, "model"):
+            self.model.model = torch.compile(self.model.model)
+        elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
+            self.model.encoder = torch.compile(self.model.encoder)
+            self.model.decoder = torch.compile(self.model.decoder)
+
     def _load_weights(
         self,
         model_class: Type[pl.LightningModule],
         loaded_model_params: Dict[str, Any],
     ) -> None:
         """Preprocess the weights to be loaded into the model."""
-        is_compiled_checkpoint = False
-        try:
+
+        weights = torch.load(self.model_filename, weights_only=False)
+
+        is_compiled_checkpoint = self._is_compiled_checkpoint(weights)
+        success_msg = (
+            "Model weights loaded successfully from checkpoint "
+            f"{self.model_filename}."
+        )
+
+        if not is_compiled_checkpoint:
             self.model = model_class.load_from_checkpoint(
                 self.model_filename, **loaded_model_params
             )
-            logger.success(
-                "Model weights loaded successfully from checkpoint "
-                f"{self.model_filename}."
-            )
-        except RuntimeError:
-            is_compiled_checkpoint = True
-            logger.warning(
-                "Model weights are not in the correct format. Attempting to "
-                "preprocess compiled weights into the correct layout..."
-            )
-            weights = torch.load(self.model_filename)
+            logger.success(success_msg)
+        else:
             weights["state_dict"] = {
                 k.replace("_orig_mod.", ""): v
                 for k, v in weights["state_dict"].items()
             }
+            # TODO: see if we can make this a bit more elegant down the road.
             with tempfile.NamedTemporaryFile(
                 suffix=".pt", delete=True
             ) as tmp_file:
@@ -569,23 +585,11 @@ class ModelRunner:
                 self.model = model_class.load_from_checkpoint(
                     tmp_weights_path, **loaded_model_params
                 )
-                logger.success(
-                    "Model weights preprocessed successfully and loaded into "
-                    "the model."
-                )
+                logger.success(success_msg)
 
-        if is_compiled_checkpoint:
-            if not self.config.compute.compile:
-                logger.warning(
-                    "Checkpoint originated from a compiled model. Compiling the loaded model..."
-                )
-            if hasattr(self.model, "model"):
-                self.model.model = torch.compile(self.model.model)
-            elif hasattr(self.model, "encoder") and hasattr(
-                self.model, "decoder"
-            ):
-                self.model.encoder = torch.compile(self.model.encoder)
-                self.model.decoder = torch.compile(self.model.decoder)
+        if self.config.compute.compile:
+            self._compile_model(self.model)
+
         logger.info("Loaded model", self.model)
 
 
