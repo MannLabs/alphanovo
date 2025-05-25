@@ -31,49 +31,41 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         trainer: pl.Trainer,
         seed: int,
         batch_size: int = 1,
-        initial_num_batches_to_skip: int = 0,
+        skip_batches: int = 0,
         epoch_to_resume_from: int = 0,
     ):
-        self.data_source = data_source
-        self.num_samples = len(self.data_source)
-        self.trainer = trainer
-        self.seed = seed
-        self.batch_size = batch_size
-        self.initial_num_batches_to_skip = initial_num_batches_to_skip
-        self.epoch_to_resume_from = epoch_to_resume_from
-
+        self._data_source = data_source
+        self._num_samples = len(self._data_source)
+        self._trainer = trainer
+        self._seed = seed
+        self._batch_size = batch_size
+        self._skip_batches = skip_batches
+        self._epoch_to_resume_from = epoch_to_resume_from
         self._indices = []
-        self._update_indices_for_epoch(self.epoch_to_resume_from, is_init=True)
+        self._update_indices_for_epoch()
 
-    def _update_indices_for_epoch(
-        self, current_epoch: int, is_init: bool = False
-    ):
-        if not is_init:
-            return
-
-        current_epoch_seed = self.seed + current_epoch
+    def _update_indices_for_epoch(self):
         g = torch.Generator()
-        g.manual_seed(current_epoch_seed)
-        all_indices = torch.randperm(self.num_samples, generator=g).tolist()
+        g.manual_seed(
+            self._seed + self._trainer.current_epoch
+        )  # We want to see the order of the samples differently for each epoch
+        all_indices = torch.randperm(self._num_samples, generator=g).tolist()
 
         samples_to_skip_count = 0
         if (
-            current_epoch == self.epoch_to_resume_from
-            and self.initial_num_batches_to_skip > 0
+            self._trainer.current_epoch == self._epoch_to_resume_from
+            and self._skip_batches > 0
         ):
-            samples_to_skip_count = (
-                self.initial_num_batches_to_skip * self.batch_size
+            samples_to_skip_count = self._skip_batches * self._batch_size
+            samples_to_skip_count = min(
+                samples_to_skip_count, self._num_samples
             )
-            samples_to_skip_count = min(samples_to_skip_count, self.num_samples)
-
         self._indices = all_indices[samples_to_skip_count:]
 
     def __iter__(self):
-        self._update_indices_for_epoch(self.trainer.current_epoch)
         return iter(self._indices)
 
     def __len__(self):
-        self._update_indices_for_epoch(self.trainer.current_epoch)
         return len(self._indices)
 
 
@@ -119,6 +111,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         The minimum sequence coverage to include, ranges from 0 to 1.
     seed : int
         The seed to use for the random number generator.
+    fit_epoch_progress : int
+        The epoch to resume from.
+    fit_step_progress : int
+        The step to resume from.
     """
 
     def __init__(
@@ -143,6 +139,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         min_sequence_coverage: float = 0.0,
         alphabet: Alphabet = None,
         seed: int = 42,
+        fit_epoch_progress: int = 0,
+        fit_step_progress: int = 0,
     ):
         super().__init__()
         self.train_paths = train_paths
@@ -170,6 +168,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
+        self.fit_epoch_progress = fit_epoch_progress
+        self.fit_step_progress = fit_step_progress
 
     def setup(self, stage: str = None, annotated: bool = True) -> None:
         """
@@ -239,16 +239,11 @@ class DeNovoDataModule(pl.LightningDataModule):
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
-        if self.train_dataset is None:
-            raise RuntimeError(
-                "The train_dataset is not initialized. Please call setup() before "
-                "accessing the dataloader."
-            )
 
         sampler = None
         if isinstance(self.train_dataset, torch.utils.data.IterableDataset):
             if self.shuffle_train:
-                logger.warning(
+                raise logger.warning(
                     "For IterableDatasets, shuffling is typically handled within the "
                     "dataset's __iter__ method. The `shuffle_train` flag of the "
                     "DataModule indicates intent but doesn't directly map to "
@@ -260,38 +255,25 @@ class DeNovoDataModule(pl.LightningDataModule):
                     "IterableDatasets. Number of workers is set to 4. Consider reducing."
                 )
         else:
-            num_batches_to_skip_train = 0
-            if (
-                self.trainer
-                and hasattr(self.trainer, "fit_loop")
-                and hasattr(self.trainer.fit_loop, "epoch_loop")
-                and hasattr(self.trainer.fit_loop.epoch_loop, "batch_progress")
-                and self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
-                > 0
-            ):
-                num_batches_to_skip_train = self.trainer.fit_loop.epoch_loop.batch_progress.current.processed
-                logger.info(f"Resuming. Skipping: {num_batches_to_skip_train}")
-
             if self.shuffle_train:
-                epoch_for_sampler_init = 0
-                if self.trainer and hasattr(self.trainer, "current_epoch"):
-                    epoch_for_sampler_init = self.trainer.current_epoch
-
                 sampler = ResumableRandomSampler(
                     data_source=self.train_dataset,
                     trainer=self.trainer,
                     seed=self.seed,
                     batch_size=self.train_batch_size,
-                    initial_num_batches_to_skip=num_batches_to_skip_train,
-                    epoch_to_resume_from=epoch_for_sampler_init,
+                    skip_batches=self.fit_step_progress,
+                    epoch_to_resume_from=self.fit_epoch_progress,
                 )
             else:
-                if num_batches_to_skip_train * self.train_batch_size > 0:
-                    logger.warning(
-                        "Resuming a non-shuffled DataLoader: SequentialSampler will restart from the "
-                        "beginning of the dataset. For resumable sequential loading, a custom sampler is needed."
+                if self.fit_step_progress > 0 or self.fit_epoch_progress > 0:
+                    raise ValueError(
+                        "Shuffling is not supported when resuming from a "
+                        "checkpoint. Please shuffle the dataset or implement a "
+                        "custom resumable sequential sampler."
                     )
-                sampler = torch.utils.data.SequentialSampler(self.train_dataset)
+                sampler = torch.utils.data.SequentialSampler(
+                    data_source=self.train_dataset,
+                )
 
         return DataLoader(
             self.train_dataset,
@@ -301,7 +283,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             pin_memory=True,
             num_workers=self.n_workers,
             persistent_workers=True if self.n_workers > 0 else False,
-            shuffle=False,
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:

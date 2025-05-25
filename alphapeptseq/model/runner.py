@@ -5,9 +5,8 @@ model.
 import glob
 import math
 import os
-import tempfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Type, Union
+from typing import Any, Dict, Iterable, List, Optional, Union
 
 import lightning.pytorch as pl
 import omegaconf
@@ -72,7 +71,7 @@ class ModelRunner:
         self.tmp_dir = None
         self.trainer = None
         self.model = None
-        self.loaders = None
+        self.datamodule = None
         self.writer = None
 
         # Configure loggers
@@ -209,25 +208,26 @@ class ModelRunner:
         """Train the model with WandB logging enabled."""
         self.initialize_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
-        self.loaders.setup()
+        self.datamodule.setup()
         self.initialize_model()
         if self.config.training.validate_before_training:
             logger.info(
                 "Running validation loop first to check the weight initialization "
                 "performance."
             )
-            self.trainer.validate(self.model, datamodule=self.loaders)
+            self.trainer.validate(self.model, datamodule=self.datamodule)
+
         logger.info("Starting training loop.")
 
         self.trainer.fit(
             self.model,
-            datamodule=self.loaders,
+            datamodule=self.datamodule,
             ckpt_path=resume_from_checkpoint,
         )
         logger.info(
             "Wrapped up training loop. Running validation loop again to check trained model performance."
         )
-        self.trainer.validate(self.model, datamodule=self.loaders)
+        self.trainer.validate(self.model, datamodule=self.datamodule)
 
     def evaluate(self, peak_path: Iterable[str]) -> Dict[str, float]:
         """Evaluate peptide sequence predictions from a trained model.
@@ -245,8 +245,8 @@ class ModelRunner:
         self.initialize_trainer()
         self.initialize_model()
         self.initialize_data_module(test_paths=peak_path)
-        self.loaders.setup(stage="test", annotated=True)
-        test_loader = self.loaders.test_dataloader()
+        self.datamodule.setup(stage="test", annotated=True)
+        test_loader = self.datamodule.test_dataloader()
         results = self.trainer.test(self.model, test_loader)
         return results[0] if results else {}
 
@@ -268,8 +268,8 @@ class ModelRunner:
         self.initialize_model()
 
         self.initialize_data_module(test_paths=peak_path)
-        self.loaders.setup(stage="test", annotated=False)
-        self.trainer.predict(self.model, self.loaders.test_dataloader())
+        self.datamodule.setup(stage="test", annotated=False)
+        self.trainer.predict(self.model, self.datamodule.test_dataloader())
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
@@ -309,6 +309,7 @@ class ModelRunner:
             gradient_clip_val=self.config.training.gradient_clip_val,
             gradient_clip_algorithm=self.config.training.gradient_clip_algorithm,
             accumulate_grad_batches=self.config.training.accumulate_grad_batches,
+            reload_dataloaders_every_n_epochs=self.config.training.reload_dataloaders_every_n_epochs,
         )
         trainer_cfg.update(additional_cfg)
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
@@ -341,10 +342,13 @@ class ModelRunner:
         # calculate the total number of training iters and update the warmup_iters
         # parameter.
         n_devices = self._get_n_devices()
-        if self.loaders is not None and self.loaders.train_dataset is not None:
+        if (
+            self.datamodule is not None
+            and self.datamodule.train_dataset is not None
+        ):
             total_iters = math.ceil(
                 (
-                    len(self.loaders.train_dataset)
+                    len(self.datamodule.train_dataset)
                     * self.config.training.max_epochs
                     / (
                         (
@@ -412,6 +416,7 @@ class ModelRunner:
                 weight_decay=self.config.training.weight_decay,
                 alphabet=self.alphabet,
             )
+            model_params.update(loaded_model_params)
             model_class = Casanovo
         elif self.config.model.name in ["llama", "gpt2"]:
             # TODO: add llama logic here
@@ -433,43 +438,20 @@ class ModelRunner:
                 alphabet=self.alphabet,
             )
             loaded_model_params = dict()
+            model_params.update(loaded_model_params)
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
-        if self.model_filename is None:
-            self.model = model_class(**model_params)
-            if self.config.compute.compile and hasattr(self.model, "model"):
-                self.model.model = torch.compile(self.model.model)
-            elif (
-                self.config.compute.compile
-                and hasattr(self.model, "encoder")
-                and hasattr(self.model, "decoder")
-            ):
-                self.model.encoder = torch.compile(self.model.encoder)
-                self.model.decoder = torch.compile(self.model.decoder)
-            logger.info("Initialized a new Spec2Pep model from scratch.")
-            return
-
-        if not Path(self.model_filename).exists():
-            msg = f"Could not find the model weights at file {self.model_filename}"
-            logger.error(msg)
-            raise FileNotFoundError(msg)
-        else:
-            logger.info(f"Loading model from {self.model_filename}")
-
-        self._load_weights(model_class, loaded_model_params)
-
-        architecture_params = set(model_params.keys()) - set(
-            loaded_model_params.keys()
-        )
-        for param in architecture_params:
-            if model_params[param] != self.model.hparams[param]:
-                logger.warning(
-                    f"Mismatching {param} parameter in "
-                    f"model checkpoint ({self.model.hparams[param]}) "
-                    f"vs config file ({model_params[param]}); "
-                    "using the checkpoint."
-                )
+        self.model = model_class(**model_params)
+        if self.config.compute.compile and hasattr(self.model, "model"):
+            self.model.model = torch.compile(self.model.model)
+        elif (
+            self.config.compute.compile
+            and hasattr(self.model, "encoder")
+            and hasattr(self.model, "decoder")
+        ):
+            self.model.encoder = torch.compile(self.model.encoder)
+            self.model.decoder = torch.compile(self.model.decoder)
 
     def initialize_data_module(
         self,
@@ -492,7 +474,9 @@ class ModelRunner:
         train_bs = self.config.loaders.train.batch_size // n_devices
         eval_bs = self.config.loaders.val.batch_size // n_devices
 
-        self.loaders = DeNovoDataModule(
+        self._get_loader_state_from_ckpt()
+
+        self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
             test_paths=test_paths,
@@ -510,7 +494,23 @@ class ModelRunner:
             alphabet=self.alphabet,
             n_peaks=self.config.preprocessing.n_peaks,
             seed=self.config.training.seed.random_seed,
+            fit_epoch_progress=self.fit_epoch_progress,
+            fit_step_progress=self.fit_step_progress,
         )
+
+    def _get_loader_state_from_ckpt(self) -> None:
+        """Get the state of the dataloader."""
+        if self.config.training.resume_from_checkpoint is None:
+            self.fit_epoch_progress = 0
+            self.fit_step_progress = 0
+        else:
+            checkpoint = torch.load(
+                self.config.training.resume_from_checkpoint, weights_only=False
+            )
+            self.fit_epoch_progress = checkpoint["epoch"]
+            self.fit_step_progress = checkpoint["loops"]["fit_loop"][
+                "epoch_loop.batch_progress"
+            ]["current"]["processed"]
 
     def _get_strategy(self) -> Union[str, DDPStrategy]:
         """Get the strategy for the Trainer.
@@ -550,47 +550,10 @@ class ModelRunner:
         elif hasattr(self.model, "encoder") and hasattr(self.model, "decoder"):
             self.model.encoder = torch.compile(self.model.encoder)
             self.model.decoder = torch.compile(self.model.decoder)
-
-    def _load_weights(
-        self,
-        model_class: Type[pl.LightningModule],
-        loaded_model_params: Dict[str, Any],
-    ) -> None:
-        """Preprocess the weights to be loaded into the model."""
-
-        weights = torch.load(self.model_filename, weights_only=False)
-
-        is_compiled_checkpoint = self._is_compiled_checkpoint(weights)
-        success_msg = (
-            "Model weights loaded successfully from checkpoint "
-            f"{self.model_filename}."
-        )
-
-        if not is_compiled_checkpoint:
-            self.model = model_class.load_from_checkpoint(
-                self.model_filename, **loaded_model_params
-            )
-            logger.success(success_msg)
         else:
-            weights["state_dict"] = {
-                k.replace("_orig_mod.", ""): v
-                for k, v in weights["state_dict"].items()
-            }
-            # TODO: see if we can make this a bit more elegant down the road.
-            with tempfile.NamedTemporaryFile(
-                suffix=".pt", delete=True
-            ) as tmp_file:
-                tmp_weights_path = tmp_file.name
-                torch.save(weights, tmp_weights_path)
-                self.model = model_class.load_from_checkpoint(
-                    tmp_weights_path, **loaded_model_params
-                )
-                logger.success(success_msg)
-
-        if self.config.compute.compile:
-            self._compile_model(self.model)
-
-        logger.info("Loaded model", self.model)
+            raise ValueError(
+                "Model has no model or encoder/decoder attributes."
+            )
 
 
 def _get_peak_filenames(
