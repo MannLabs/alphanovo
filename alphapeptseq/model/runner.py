@@ -46,7 +46,6 @@ class ModelRunner:
     def __init__(
         self,
         config: DictConfig,
-        model_filename: Optional[str] = None,
     ) -> None:
         """Initialize a ModelRunner with WandB support
 
@@ -59,7 +58,6 @@ class ModelRunner:
             but not for training a model from scratch.
         """
         self.config = config
-        self.model_filename = model_filename
         self.alphabet = Alphabet(
             tokens=TOKENS,
             reverse=self.config.preprocessing.reverse,
