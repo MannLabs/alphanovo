@@ -244,8 +244,7 @@ class ModelRunner:
         self.initialize_model()
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test", annotated=True)
-        test_loader = self.datamodule.test_dataloader()
-        results = self.trainer.test(self.model, test_loader)
+        results = self.trainer.test(self.model, self.datamodule)
         return results[0] if results else {}
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:
