@@ -22,6 +22,10 @@ min_peptide_len: 6
 
 species_data_root: /fs/pool/pool-mann-borgwardt/alphapeptseq/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf/
 
+results:
+  path: /fs/pool/pool-mann-borgwardt/alphapeptseq/inference/nine_species_filtered
+  filename: nine_sp_filtered_metaptcm_massive_hdf_results.csv
+
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 species:
   Mus_musculus:

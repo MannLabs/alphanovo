@@ -27,10 +27,6 @@ debug:
   limit_val_batches: 5
   limit_test_batches: 5
 
-nine_species_results:
-  path: nine_species_results/
-  filename: species_benchmark_results.csv
-
 hydra:
   run:
     dir: ${logs.path}
