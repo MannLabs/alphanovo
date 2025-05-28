@@ -135,12 +135,12 @@ class ModelRunner:
                 )
             )
 
-        if self.config.checkpoint.save_top_k is not None:
+        if self.config.training.checkpoint.save_top_k is not None:
             checkpoint_callback = ModelCheckpoint(
-                dirpath=self.config.checkpoint.model_save_folder_path,
+                dirpath=self.config.training.checkpoint.model_save_folder_path,
                 monitor="valid_loss",
                 mode="min",
-                save_top_k=self.config.checkpoint.save_top_k,
+                save_top_k=self.config.training.checkpoint.save_top_k,
                 filename="model-epoch{epoch:02d}-step{step:06d}-vloss{valid_loss:.4f}",
                 save_last=True,
                 auto_insert_metric_name=False,
@@ -296,7 +296,8 @@ class ModelRunner:
             limit_test_batches=self.config.debug.limit_test_batches
             if self.config.debug.enable
             else None,
-            enable_checkpointing=self.config.checkpoint.save_top_k is not None,
+            enable_checkpointing=self.config.training.checkpoint.save_top_k
+            is not None,
             max_epochs=self.config.training.max_epochs,
             num_sanity_val_steps=self.config.training.num_sanity_val_steps,
             strategy=self._get_strategy(),
