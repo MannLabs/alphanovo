@@ -207,7 +207,7 @@ class ModelRunner:
         self.initialize_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
-        self.initialize_model()
+        self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
             logger.info(
                 "Running validation loop first to check the weight initialization "
@@ -241,7 +241,7 @@ class ModelRunner:
             Dictionary containing the evaluation metrics
         """
         self.initialize_trainer()
-        self.initialize_model()
+        self.initialize_model(load_weights=True)
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test", annotated=True)
         results = self.trainer.test(self.model, self.datamodule)
@@ -262,7 +262,7 @@ class ModelRunner:
         self
         """
         self.initialize_trainer()
-        self.initialize_model()
+        self.initialize_model(load_weights=True)
 
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test", annotated=False)
@@ -329,7 +329,14 @@ class ModelRunner:
 
         return n_devices
 
-    def initialize_model(self) -> None:
+    def _load_model(self) -> None:
+        """Load the model from the checkpoint."""
+        checkpoint = torch.load(
+            self.config.inference.model.checkpoint, weights_only=False
+        )
+        self.model.load_state_dict(checkpoint["state_dict"])
+
+    def initialize_model(self, load_weights: bool = False) -> None:
         """Initialize the Casanovo model."""
         pl.seed_everything(
             self.config.training.seed.random_seed,
@@ -450,6 +457,9 @@ class ModelRunner:
         ):
             self.model.encoder = torch.compile(self.model.encoder)
             self.model.decoder = torch.compile(self.model.decoder)
+
+        if load_weights:
+            self._load_model()
 
     def initialize_data_module(
         self,
