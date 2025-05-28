@@ -828,6 +828,22 @@ class MassPrecisionRecall(MassMetrics):
 class MassMatchesPrecursor(MassMetrics):
     def __init__(self, alphabet: Alphabet, **kwargs):
         super().__init__(alphabet, **kwargs)
+        self.add_state(
+            "matches_truth", default=torch.tensor([]), dist_reduce_fx="cat"
+        )
+        self.add_state(
+            "delta_mass_ppm_truth",
+            default=torch.tensor([]),
+            dist_reduce_fx="cat",
+        )
+        self.add_state(
+            "matches_preds", default=torch.tensor([]), dist_reduce_fx="cat"
+        )
+        self.add_state(
+            "delta_mass_ppm_preds",
+            default=torch.tensor([]),
+            dist_reduce_fx="cat",
+        )
 
     @property
     def conf_required(self):
@@ -841,23 +857,33 @@ class MassMatchesPrecursor(MassMetrics):
     def prec_charge_required(self):
         return True
 
-    def compute(self):
+    def update(self, truths, preds, prec_mz, prec_charge, conf):
         matches_truth, delta_mass_ppm_truth = self.batched_matches_precursor(
-            self.truths, self.prec_mz, self.prec_charge
+            truths, prec_mz, prec_charge
         )
         matches_preds, delta_mass_ppm_preds = self.batched_matches_precursor(
-            self.preds, self.prec_mz, self.prec_charge
+            preds, prec_mz, prec_charge
         )
+        self.matches_truth = torch.cat([self.matches_truth, matches_truth])
+        self.delta_mass_ppm_truth = torch.cat(
+            [self.delta_mass_ppm_truth, delta_mass_ppm_truth]
+        )
+        self.matches_preds = torch.cat([self.matches_preds, matches_preds])
+        self.delta_mass_ppm_preds = torch.cat(
+            [self.delta_mass_ppm_preds, delta_mass_ppm_preds]
+        )
+
+    def compute(self):
         # TODO: return a dict.
         return {
-            "matches_truth": matches_truth.float().mean(),
-            "delta_mass_ppm_truth": delta_mass_ppm_truth.float().mean(),
-            "matches_preds": matches_preds.float().mean(),
-            "delta_mass_ppm_preds": delta_mass_ppm_preds.float().mean(),
-            "delta_mass_ppm_truth_std": delta_mass_ppm_truth.float().std(),
-            "delta_mass_ppm_preds_std": delta_mass_ppm_preds.float().std(),
-            "delta_mass_ppm_truth_median": delta_mass_ppm_truth.float().median(),
-            "delta_mass_ppm_preds_median": delta_mass_ppm_preds.float().median(),
+            "matches_truth": self.matches_truth.float().mean(),
+            "delta_mass_ppm_truth": self.delta_mass_ppm_truth.float().mean(),
+            "matches_preds": self.matches_preds.float().mean(),
+            "delta_mass_ppm_preds": self.delta_mass_ppm_preds.float().mean(),
+            "delta_mass_ppm_truth_std": self.delta_mass_ppm_truth.float().std(),
+            "delta_mass_ppm_preds_std": self.delta_mass_ppm_preds.float().std(),
+            "delta_mass_ppm_truth_median": self.delta_mass_ppm_truth.float().median(),
+            "delta_mass_ppm_preds_median": self.delta_mass_ppm_preds.float().median(),
         }
 
     def matches_precursor(
