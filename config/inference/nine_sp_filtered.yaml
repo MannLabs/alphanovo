@@ -2,12 +2,12 @@ compute:
   submitit:
     array_parallelism: 9
     cpus_per_task: 10
-    mem_gb: 50
+    mem_gb: 250
     timeout_min: 1_440
     partition: "p.hpcl91,p.hpcl94g"
     job_name: "inference"
     folder: "logs/inference/submitit"
-
+    gres: "gpu:h100:1"
 
 model:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphapeptseq/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last.ckpt

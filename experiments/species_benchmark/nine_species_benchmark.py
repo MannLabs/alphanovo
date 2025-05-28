@@ -22,10 +22,11 @@ def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
     executor.update_parameters(
         slurm_array_parallelism=config.inference.compute.submitit.array_parallelism,
         cpus_per_task=config.inference.compute.submitit.cpus_per_task,
-        slurm_mem_per_cpu=config.inference.compute.submitit.mem_gb,
+        mem_gb=config.inference.compute.submitit.mem_gb,
         timeout_min=config.inference.compute.submitit.timeout_min,
         slurm_job_name=config.inference.compute.submitit.job_name,
         slurm_partition=config.inference.compute.submitit.partition,
+        slurm_gres=config.inference.compute.submitit.gres,
     )
     return executor
 
