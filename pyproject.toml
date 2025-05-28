@@ -27,6 +27,7 @@ dependencies = [
     "loguru",
     "typer",
     "transformers",
+    "submitit",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
