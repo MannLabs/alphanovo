@@ -5,27 +5,10 @@ defaults:
   - training: default
   - inference: nine_sp_filtered
   - logs: default
+  - loaders: h100
+  - compute: default
+  - debug: default
 
-loaders:
-  is_preprocessed: false
-  train:
-    shuffle: true
-    batch_size: 128
-  val:
-    shuffle: false
-    batch_size: 4_096
-
-compute:
-  devices: auto
-  accelerator: auto
-  n_workers: 18
-  compile: true
-
-debug:
-  enable: false
-  limit_train_batches: 10
-  limit_val_batches: 5
-  limit_test_batches: 5
 
 hydra:
   run:
