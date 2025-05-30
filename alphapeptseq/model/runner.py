@@ -144,6 +144,7 @@ class ModelRunner:
                 filename="model-epoch{epoch:02d}-step{step:06d}-vloss{valid_loss:.4f}",
                 save_last=True,
                 auto_insert_metric_name=False,
+                enable_version_counter=False,
             )
             self.callbacks.append(checkpoint_callback)
 
