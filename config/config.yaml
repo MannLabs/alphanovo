@@ -13,7 +13,7 @@ loaders:
     batch_size: 128
   val:
     shuffle: false
-    batch_size: 1024
+    batch_size: 4_096
 
 compute:
   devices: auto

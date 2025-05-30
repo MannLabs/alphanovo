@@ -3,7 +3,7 @@ compute:
     array_parallelism: 9
     cpus_per_task: 10
     mem_gb: 250
-    timeout_min: 1_440
+    timeout_min: 11_520
     partition: "p.hpcl91,p.hpcl94g"
     job_name: "inference"
     folder: "logs/inference/submitit"
