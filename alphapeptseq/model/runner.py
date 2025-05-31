@@ -330,11 +330,51 @@ class ModelRunner:
 
         return n_devices
 
+    @staticmethod
+    def _get_latest_checkpoint(checkpoint_path: Union[str, Path]) -> str:
+        """
+        Sometimes the checkpoint dir looks like this:
+        .
+        ├── last.ckpt
+        ├── last-v1.ckpt
+        ├── model-epoch06-step186750-vloss1.3842.ckpt
+        ├── model-epoch06-step194531-vloss1.3738.ckpt
+        ├── model-epoch06-step202312-vloss1.3541.ckpt
+        ├── ...
+        └── model-epoch09-step295687-vloss1.2790.ckpt
+
+        This function essentially returns the real last checkpoint.
+
+        ["last.ckpt", "last-v1.ckpt", "last-v2.ckpt", "last-v3.ckpt"]
+        gets sorted to
+        ["last.ckpt", "last-v3.ckpt", "last-v2.ckpt", "last-v1.ckpt"]
+
+        So we need to return the second last checkpoint when there are more
+        than 1.
+        """
+        checkpoint_path = Path(checkpoint_path)
+
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"Checkpoint file not found: {checkpoint_path}"
+            )
+
+        other_lasts = sorted(
+            list(checkpoint_path.parent.glob("last*.ckpt")), reverse=True
+        )
+        if len(other_lasts) == 0:
+            return checkpoint_path
+        elif len(other_lasts) == 1:
+            return other_lasts[0]
+        else:
+            return other_lasts[1]
+
     def _load_model(self) -> None:
         """Load the model from the checkpoint."""
-        checkpoint = torch.load(
-            self.config.inference.model.checkpoint, weights_only=False
+        check_point_path = self._get_latest_checkpoint(
+            self.config.inference.model.checkpoint
         )
+        checkpoint = torch.load(check_point_path, weights_only=False)
         self.model.load_state_dict(checkpoint["state_dict"])
 
     def initialize_model(self, load_weights: bool = False) -> None:
