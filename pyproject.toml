@@ -40,7 +40,8 @@ dev = [
     "pytest",
     "pytest-xdist",
     "hydra-submitit-launcher",
-    "commitizen"
+    "commitizen",
+    "scalene"
 ]
 figures = [
     "matplotlib",
