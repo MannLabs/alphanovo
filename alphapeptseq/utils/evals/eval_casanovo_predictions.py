@@ -11,7 +11,10 @@ from typing import Optional
 import pandas as pd
 from loguru import logger
 
-from alphapeptseq.utils.evals.shared_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
+from alphapeptseq.utils.evals.external_model_helpers import (
+    extract_aa_sequence_and_mod_details,
+    process_prediction_folder,
+)
 
 
 def load_casanovo_predictions(mztab_path: str) -> list[str]:

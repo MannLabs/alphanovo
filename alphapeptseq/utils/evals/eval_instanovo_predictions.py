@@ -14,7 +14,10 @@ import pandas as pd
 import torch
 from loguru import logger
 
-from alphapeptseq.utils.evals.shared_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
+from alphapeptseq.utils.evals.external_model_helpers import (
+    extract_aa_sequence_and_mod_details,
+    process_prediction_folder,
+)
 
 
 def _extract_nterm_modifications(seq: str, ptm_map: dict) -> tuple[str, str]:
