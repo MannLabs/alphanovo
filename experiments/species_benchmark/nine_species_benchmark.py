@@ -1,6 +1,5 @@
 """Benchmark the model's performance across nine species datasets."""
 
-import time
 from pathlib import Path
 
 import hydra
@@ -12,6 +11,7 @@ from pyprojroot import here
 from tqdm import tqdm
 
 from alphapeptseq.model.runner import ModelRunner
+from alphapeptseq.utils.data import Results
 
 
 def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
@@ -32,7 +32,6 @@ def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
 
 
 def evaluate_species(species_name, config, model_runner, results_by_species):
-    tic = time.time()
     logger.info(f"Evaluating species: {species_name}")
     species_data_path = Path(config.inference.species_data_root) / (
         species_name.replace("_", "-") + ".hdf"
@@ -44,34 +43,29 @@ def evaluate_species(species_name, config, model_runner, results_by_species):
         )
         return {"path_not_found": species_data_path}
 
-    metrics = model_runner.evaluate(species_data_path)
+    results = model_runner.evaluate(species_data_path, name=species_name)
+    results.log_results()
 
-    metrics["species"] = species_name
-    metrics["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    results.save(Path(config.inference.results.path) / species_name)
 
-    results_by_species[species_name] = metrics
-
-    logger.info(f"Metrics for {species_name}:")
-    for metric_name, value in metrics.items():
-        logger.info(f"  {metric_name}: {value}")
-
-    toc = time.time()
-    time_taken = toc - tic
-    logger.info(f"Time taken: {time_taken} seconds")
-    metrics["time_taken"] = time_taken
-
-    return metrics
+    return results
 
 
-def save_results(results_by_species: dict, config: DictConfig) -> None:
-    results_df = pd.DataFrame.from_dict(results_by_species, orient="index")
+def save_results(results_by_species: list[Results], config: DictConfig) -> None:
+    df_all = pd.DataFrame()
+    for result in results_by_species:
+        df = result.metrics.reset_index()
+        df["name"] = result.name
+        df["runtime"] = result.runtime
+        df["timestamp"] = result.timestamp
+        df_all = pd.concat([df_all, df])
 
     output_path = Path(config.inference.results.path) / Path(
         config.inference.results.filename
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    results_df.to_csv(output_path)
-    logger.info(f"Results saved to: {output_path}")
+    df_all.to_csv(output_path)
+    logger.info(f"Results from all species saved to: {output_path}")
 
 
 @hydra.main(
