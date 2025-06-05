@@ -202,7 +202,7 @@ class Results:
 
     def save(self, path: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
-        if not path.is_file() or path.exists():
+        if not path.is_file():
             filename = f"{self.name}_{self.timestamp}_metrics.csv"
         self.metrics.to_csv(path / filename)
         self.predictions.to_csv(
