@@ -591,9 +591,6 @@ class LibLoader:
         }
         for col in self._precursor_columns:
             if col not in precursor_df_current:
-                # logger.warning(
-                #     f"Column {col} not found in precursor data, skipping"
-                # )
                 missing_columns["missing_columns"].append(col)
                 continue
 
