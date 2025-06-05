@@ -11,12 +11,12 @@ from typing import Any, Callable, Dict, Optional
 import pandas as pd
 import torch
 from loguru import logger
-from mgf_to_speclib import ModificationParser
 from pyteomics import mgf
 
 from alphapeptseq.constants import TOKENS
 from alphapeptseq.model.evaluate import get_metrics
 from alphapeptseq.tokenizers import Alphabet, BatchConverter
+from alphapeptseq.utils.converters.mgf_to_speclib import ModificationParser
 
 
 def _extract_precursor_mz(params: dict) -> float:
@@ -74,7 +74,7 @@ def extract_spectrum_info(
     return sequences, prec_mz, prec_charge
 
 
-def process_sequences(
+def extract_aa_sequence_and_mod_details(
     sequences: list[str],
 ) -> tuple[list[str], list[str], list[str]]:
     """Process raw peptide sequences using ModificationParser.
@@ -177,13 +177,8 @@ def _update_metrics(
 
     for name, metric in metrics.items():
         logger.debug(f"Updating {name}...")
-
-        try:
-            metric.update(preds, targets, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
-            updated_metrics[name] = metric
-
-        except Exception as e:
-            logger.error(f"Error updating {name}: {e}")
+        metric.update(preds, targets, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
+        updated_metrics[name] = metric
 
     return updated_metrics
 
@@ -193,13 +188,8 @@ def _compute_metric_results(metrics: Dict[str, Any]) -> Dict[str, Any]:
     results = {}
 
     for name, metric in metrics.items():
-        try:
-            results[name] = metric.compute()
-            logger.info(f"Metric {name}: {results[name]}")
-
-        except Exception as e:
-            logger.error(f"Error computing {name}: {e}")
-            results[name] = 0
+        results[name] = metric.compute()
+        logger.info(f"Metric {name}: {results[name]}")
 
     logger.debug(f"Calculated metrics: {results}")
     return results
@@ -248,26 +238,21 @@ def _load_ground_truth(
     mgf_path: str,
 ) -> Optional[tuple[list[str], list[str], list[str], Optional[torch.Tensor], Optional[torch.Tensor]]]:
     """Load and process ground truth from MGF file."""
-    try:
-        raw_sequences, prec_mz, prec_charge = extract_spectrum_info(mgf_path)
+    raw_sequences, prec_mz, prec_charge = extract_spectrum_info(mgf_path)
 
-        logger.info("Processing ground truth sequences...")
-        sequences, mods, mod_sites = process_sequences(raw_sequences)
+    logger.info("Processing ground truth sequences...")
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_sequences)
 
-        prec_mz_tensor = None
-        prec_charge_tensor = None
+    prec_mz_tensor = None
+    prec_charge_tensor = None
 
-        if prec_mz and len(prec_mz) == len(sequences):
-            prec_mz_tensor = torch.tensor(prec_mz, dtype=torch.float32)
+    if prec_mz and len(prec_mz) == len(sequences):
+        prec_mz_tensor = torch.tensor(prec_mz, dtype=torch.float32)
 
-        if prec_charge and len(prec_charge) == len(sequences):
-            prec_charge_tensor = torch.tensor(prec_charge, dtype=torch.int32)
+    if prec_charge and len(prec_charge) == len(sequences):
+        prec_charge_tensor = torch.tensor(prec_charge, dtype=torch.int32)
 
-        return sequences, mods, mod_sites, prec_mz_tensor, prec_charge_tensor
-
-    except Exception as e:
-        logger.error(f"Error loading ground truth from {mgf_path}: {e}")
-        return None
+    return sequences, mods, mod_sites, prec_mz_tensor, prec_charge_tensor
 
 
 def _tokenize_and_calculate_metrics(
@@ -284,24 +269,19 @@ def _tokenize_and_calculate_metrics(
     """Tokenize sequences and calculate metrics."""
     logger.info("Tokenizing sequences...")
 
-    try:
-        pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
-        mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
+    pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
+    mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
 
-        alphabet = Alphabet(TOKENS)
+    alphabet = Alphabet(TOKENS)
 
-        return calculate_metrics(
-            pred_tokenized,
-            mgf_tokenized,
-            alphabet,
-            prec_mz_tensor,
-            prec_charge_tensor,
-            conf=conf_tensor,
-        )
-
-    except Exception as e:
-        logger.error(f"Error calculating metrics: {e}")
-        return None
+    return calculate_metrics(
+        pred_tokenized,
+        mgf_tokenized,
+        alphabet,
+        prec_mz_tensor,
+        prec_charge_tensor,
+        conf=conf_tensor,
+    )
 
 
 def process_file_pair(

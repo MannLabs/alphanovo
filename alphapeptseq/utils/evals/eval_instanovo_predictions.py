@@ -13,7 +13,8 @@ from typing import Any, Optional
 import pandas as pd
 import torch
 from loguru import logger
-from shared_helpers import process_prediction_folder, process_sequences
+
+from alphapeptseq.utils.evals.shared_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
 
 
 def _extract_nterm_modifications(seq: str, ptm_map: dict) -> tuple[str, str]:
@@ -240,7 +241,7 @@ def _load_instanovo_predictions_helper(
         return None
 
     converted_predictions = convert_instanovo_to_casanovo_format(raw_predictions)
-    sequences, mods, mod_sites = process_sequences(converted_predictions)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(converted_predictions)
 
     conf_tensor = _calculate_instanovo_confidence(pred_path, len(sequences))
 

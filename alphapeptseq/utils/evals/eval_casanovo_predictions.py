@@ -10,7 +10,8 @@ from typing import Optional
 
 import pandas as pd
 from loguru import logger
-from shared_helpers import process_prediction_folder, process_sequences
+
+from alphapeptseq.utils.evals.shared_helpers import extract_aa_sequence_and_mod_details, process_prediction_folder
 
 
 def load_casanovo_predictions(mztab_path: str) -> list[str]:
@@ -49,7 +50,7 @@ def _load_casanovo_predictions_helper(
     if not raw_predictions:
         return None
 
-    sequences, mods, mod_sites = process_sequences(raw_predictions)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions)
     return sequences, mods, mod_sites, None
 
 
