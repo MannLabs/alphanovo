@@ -6,6 +6,7 @@ import glob
 import math
 import os
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Union
 
@@ -236,11 +237,13 @@ class ModelRunner:
                 metrics=metrics,
                 predictions=predictions_df,
                 name=name,
-                runtime=toc - tic,
+                runtime=timedelta(seconds=toc - tic),
             )
         else:
             return Results(
-                predictions=predictions_df, name=name, runtime=toc - tic
+                predictions=predictions_df,
+                name=name,
+                runtime=timedelta(seconds=toc - tic),
             )
 
     def predict(self, peak_path: Iterable[str], output: str) -> None:

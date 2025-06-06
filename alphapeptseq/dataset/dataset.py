@@ -716,8 +716,8 @@ class LibLoader:
                     fragment_idx = self._load_fragments(
                         f, fragment_idx, fragment_data
                     )
-        missing_columns = pd.DataFrame(missing_columns)
-        logger.warning(f"Missing columns: \n {missing_columns}")
+        missing_columns_report = pd.DataFrame(missing_columns)
+        logger.warning(f"Missing columns: \n {missing_columns_report}")
         if precursor_idx < total_precursor_rows:
             for col in self._precursor_columns:
                 precursor_data[col] = precursor_data[col][:precursor_idx]
