@@ -13,6 +13,7 @@ from torchmetrics.classification import (
 from alphapeptseq.constants import TOKENS
 from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.metrics import (
+    UNBATCHABLE_METRICS,
     AbstractPeptideMetric,
     AminoAcidMetric,
     MassAUC,
@@ -571,15 +572,29 @@ def compute_mass_metrics(
     precursor_charges=None,
     **metric_kwargs,
 ):
+    """Unified function to compute mass metrics based on whether they're batchable or not."""
     metric = metric_class(alphabet=alphabet, **metric_kwargs)
-    metric.update(
-        truth,
-        pred,
-        prec_mz=precursor_mzs,
-        prec_charge=precursor_charges,
-        conf=confidences,
-    )
-    return metric.compute()
+
+    # Check if metric is unbatchable by comparing class name to UNBATCHABLE_METRICS
+    if metric_class.__name__ in UNBATCHABLE_METRICS:
+        # Use direct compute method for unbatchable metrics
+        return metric.compute(
+            truth,
+            pred,
+            prec_mz=precursor_mzs,
+            prec_charge=precursor_charges,
+            conf=confidences,
+        )
+    else:
+        # Use update/compute pattern for batchable metrics
+        metric.update(
+            truth,
+            pred,
+            prec_mz=precursor_mzs,
+            prec_charge=precursor_charges,
+            conf=confidences,
+        )
+        return metric.compute()
 
 
 @pytest.mark.parametrize(
@@ -782,13 +797,11 @@ class TestMassMatchesPrecursor:
         assert isinstance(result, dict)
         expected_keys = [
             "matches_truth",
-            "delta_mass_ppm_truth",
             "matches_preds",
-            "delta_mass_ppm_preds",
-            "delta_mass_ppm_truth_std",
-            "delta_mass_ppm_preds_std",
-            "delta_mass_ppm_truth_median",
-            "delta_mass_ppm_preds_median",
+            "delta_mass_ppm_truth_isotope_0",
+            "delta_mass_ppm_truth_isotope_1",
+            "delta_mass_ppm_preds_isotope_0",
+            "delta_mass_ppm_preds_isotope_1",
         ]
 
         for key in expected_keys:
@@ -855,25 +868,39 @@ class TestMassMetricsReset:
         # Create metric instance
         metric = metric_class(alphabet=alphabet)
 
-        # First computation
-        metric.update(
-            truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
-        )
-        result1 = metric.compute()
+        # Check if metric is unbatchable and handle accordingly
+        if metric_class.__name__ in UNBATCHABLE_METRICS:
+            # For unbatchable metrics, call compute directly
+            result1 = metric.compute(
+                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
+            )
+            result2 = metric.compute(
+                truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2
+            )
+            result3 = metric.compute(
+                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
+            )
+        else:
+            # For batchable metrics, use update/compute pattern
+            # First computation
+            metric.update(
+                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
+            )
+            result1 = metric.compute()
 
-        # Reset and second computation
-        metric.reset()
-        metric.update(
-            truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2
-        )
-        result2 = metric.compute()
+            # Reset and second computation
+            metric.reset()
+            metric.update(
+                truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2
+            )
+            result2 = metric.compute()
 
-        # Reset and repeat first computation
-        metric.reset()
-        metric.update(
-            truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
-        )
-        result3 = metric.compute()
+            # Reset and repeat first computation
+            metric.reset()
+            metric.update(
+                truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
+            )
+            result3 = metric.compute()
 
         logger.info(f"Metric class: {metric_class.__name__}")
         logger.info(f"Result 1: {result1}")
