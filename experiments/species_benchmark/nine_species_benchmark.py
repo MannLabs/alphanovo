@@ -101,6 +101,7 @@ def main(config: DictConfig) -> None:
             jobs.append(job)
 
     results_by_species = [job.result() for job in jobs]
+
     save_results(results_by_species, config)
 
 
