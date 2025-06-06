@@ -620,19 +620,29 @@ class MassMetrics(AbstractPeptideMetric):
             )
             conf = confidence[i]  # type: ignore
 
-            # Legacy for old regex, may be removed
-            if len(pred) > 0 and pred[0] == "":
-                pred = []
+            masses_targ = [
+                self.alphabet.idx_to_mass[x.item()]
+                for x in targ
+                if x.item() not in self.alphabet.special_indices
+            ]
+            masses_pred = [
+                self.alphabet.idx_to_mass[x.item()]
+                for x in pred
+                if x.item() not in self.alphabet.special_indices
+            ]
 
-            n_targ_aa += len(targ)
-            if conf >= threshold and len(pred) > 0:
-                n_pred_aa += len(pred)
+            n_targ_aa += len(masses_targ)
+            if conf >= threshold and len(masses_pred) > 0:
+                n_pred_aa += len(masses_pred)
                 n_pred_pep += 1
 
-                n_match = self._novor_match(targ, pred)
+                n_match = self._novor_match(masses_targ, masses_pred)
                 n_match_aa += n_match
 
-                if len(pred) == len(targ) and len(targ) == n_match:
+                if (
+                    len(masses_pred) == len(masses_targ)
+                    and len(masses_targ) == n_match
+                ):
                     n_match_pep += 1
 
         pep_recall = n_match_pep / len(targets)
@@ -649,23 +659,28 @@ class MassMetrics(AbstractPeptideMetric):
 
     def _novor_match(
         self,
-        a: list[str],
-        b: list[str],
+        masses_targ: list[float],
+        masses_pred: list[float],
     ) -> int:
         """Number of AA matches with novor method."""
         n = 0
-        mass_a: list[float] = [self.alphabet.idx_to_mass[x.item()] for x in a]
-        mass_b: list[float] = [self.alphabet.idx_to_mass[x.item()] for x in b]
-        cum_mass_a = np.cumsum(mass_a)
-        cum_mass_b = np.cumsum(mass_b)
+
+        cum_mass_targ = np.cumsum(masses_targ)
+        cum_mass_pred = np.cumsum(masses_pred)
 
         i, j = 0, 0
-        while i < len(a) and j < len(b):
-            if abs(cum_mass_a[i] - cum_mass_b[j]) < self.cum_mass_threshold:
-                n += int(abs(mass_a[i] - mass_b[j]) < self.ind_mass_threshold)
+        while i < len(masses_targ) and j < len(masses_pred):
+            if (
+                abs(cum_mass_targ[i] - cum_mass_pred[j])
+                < self.cum_mass_threshold
+            ):
+                n += int(
+                    abs(masses_targ[i] - masses_pred[j])
+                    < self.ind_mass_threshold
+                )
                 i += 1
                 j += 1
-            elif cum_mass_b[j] > cum_mass_a[i]:
+            elif cum_mass_pred[j] > cum_mass_targ[i]:
                 i += 1
             else:
                 j += 1
