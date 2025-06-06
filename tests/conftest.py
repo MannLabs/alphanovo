@@ -493,3 +493,105 @@ def metrics():
             average="micro",
         ),
     }
+
+
+@pytest.fixture(scope="session")
+def peptides_with_confidence():
+    """Peptide pairs with confidence scores for mass-based metrics"""
+    return [
+        (("PEPTIDE", "PEPTIDE"), 0.9),  # exact match, high confidence
+        (("PEPTIDE", "PEPIDE"), 0.7),  # similar, medium confidence
+        (("PEPTIDE", "QRSVVWX"), 0.3),  # completely different, low confidence
+        (("AAAA", "AAAA"), 0.95),  # exact match, very high confidence
+        (("AAAA", "BBBB"), 0.1),  # completely different, very low confidence
+    ]
+
+
+@pytest.fixture(scope="session")
+def peptides_with_confidence_single():
+    """Single peptide pair with confidence for mass-based metrics"""
+    return [
+        (("PEPTIDE", "PEPTIDE"), 0.9),
+    ]
+
+
+@pytest.fixture(scope="session")
+def peptides_with_confidence_masses():
+    """Peptide pairs with confidence and mass equivalences"""
+    return [
+        (("PEPTIDE", "PEPTLDE"), 0.8),  # mass equivalent
+        (("PEPTI[Deamidated@N]E", "PEPTIDE"), 0.7),  # deamidated
+        (("PEPTIDE", "QRSVVWX"), 0.2),  # different
+    ]
+
+
+@pytest.fixture(scope="session")
+def peptides_with_precursor_info():
+    """Peptide pairs with precursor m/z and charge information"""
+    import numpy as np
+
+    peptides = [
+        ("PEPTIDE", "PEPTIDE"),
+        ("PEPTIDE", "PEPIDE"),
+        ("AAAA", "AAAA"),
+        ("AAAA", "BBBB"),
+    ]
+
+    # Create realistic precursor data
+    precursor_info = []
+    for i, (truth, pred) in enumerate(peptides):
+        charge = 2
+        base_mz = 400.0 + i * 50.0
+        measured_mz = base_mz + np.random.normal(0, 0.001)
+
+        precursor_info.append(
+            {
+                "truth": truth,
+                "pred": pred,
+                "precursor_mz": measured_mz,
+                "precursor_charge": charge,
+            }
+        )
+
+    return precursor_info
+
+
+@pytest.fixture(scope="session")
+def peptides_with_precursor_info_single():
+    """Single peptide pair with precursor information"""
+    return [
+        {
+            "truth": "PEPTIDE",
+            "pred": "PEPTIDE",
+            "precursor_mz": 400.123,
+            "precursor_charge": 2,
+        }
+    ]
+
+
+@pytest.fixture(scope="session")
+def empty_peptides_with_mass_data():
+    """Empty peptide cases with mock mass data"""
+    return [
+        {
+            "truth": "",
+            "pred": "",
+            "confidence": 0.0,
+            "precursor_mz": 500.0,
+            "precursor_charge": 2,
+        },
+        {
+            "truth": "",
+            "pred": "PEPTIDE",
+            "confidence": 0.2,
+            "precursor_mz": 400.0,
+            "precursor_charge": 2,
+        },
+        {
+            "truth": "PEPTIDE",
+            "pred": "",
+            "confidence": 0.1,
+            "precursor_mz": 600.0,
+            "precursor_charge": 2,
+        },
+    ]
