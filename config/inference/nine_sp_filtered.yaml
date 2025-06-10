@@ -1,6 +1,6 @@
 compute:
   submitit:
-    array_parallelism: 9
+    array_parallelism: 2
     cpus_per_task: 10
     mem_gb: 250
     timeout_min: 11_520
