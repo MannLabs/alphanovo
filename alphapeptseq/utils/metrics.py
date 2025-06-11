@@ -43,6 +43,10 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     @abstractmethod
     def prec_charge_required(self): ...
 
+    @property
+    @abstractmethod
+    def is_batchable(self): ...
+
     @abstractmethod
     def update(
         self,
@@ -146,6 +150,10 @@ class PeptideRecovery(AbstractPeptideMetric):
     def prec_charge_required(self):
         return False
 
+    @property
+    def is_batchable(self):
+        return True
+
     def update(
         self,
         preds: torch.Tensor,
@@ -244,6 +252,10 @@ class PeptideLevenshtein(AbstractPeptideMetric):
     def prec_charge_required(self):
         return False
 
+    @property
+    def is_batchable(self):
+        return True
+
     def update(
         self,
         preds: torch.Tensor,
@@ -323,6 +335,10 @@ class PeptideJaccard(AbstractPeptideMetric):
     def prec_charge_required(self):
         return False
 
+    @property
+    def is_batchable(self):
+        return True
+
     def update(
         self,
         preds: torch.Tensor,
@@ -395,6 +411,10 @@ class PeptideJaccardCount(AbstractPeptideMetric):
     @property
     def prec_charge_required(self):
         return False
+
+    @property
+    def is_batchable(self):
+        return True
 
     def update(
         self,
@@ -472,6 +492,10 @@ class AminoAcidMetric(AbstractPeptideMetric):
     @property
     def prec_charge_required(self):
         return False
+
+    @property
+    def is_batchable(self):
+        return True
 
     def _compute_sequence_metric(self, pred, tgt):
         """Compute metric for a single sequence pair after masking padding tokens.
@@ -576,6 +600,10 @@ class MassMetrics(AbstractPeptideMetric):
         self.isotope_error_range = isotope_error_range
         self.cum_mass_threshold = cum_mass_threshold
         self.ind_mass_threshold = ind_mass_threshold
+
+    @property
+    def is_batchable(self):
+        return True
 
     def update(
         self,
@@ -703,6 +731,10 @@ class MassAUC(MassMetrics):
     def prec_charge_required(self):
         return False
 
+    @property
+    def is_batchable(self):
+        return False
+
     def calc_auc(
         self,
         targs: torch.Tensor,
@@ -797,6 +829,10 @@ class MassRecallAtFDR(MassMetrics):
     def prec_charge_required(self):
         return False
 
+    @property
+    def is_batchable(self):
+        return False
+
     def find_recall_at_fdr(
         self,
         targs: torch.Tensor | list[torch.Tensor],
@@ -872,6 +908,10 @@ class MassPrecisionRecall(MassMetrics):
     def prec_charge_required(self):
         return False
 
+    @property
+    def is_batchable(self):
+        return False
+
     def update(self, preds, targets, prec_mz=None, prec_charge=None, conf=None):
         raise NotImplementedError(
             "MassPrecisionRecall cannot be computed in batches via the .update() method."
@@ -935,6 +975,10 @@ class MassPrecisionRecallBatched(MassMetrics):
     @property
     def prec_charge_required(self):
         return False
+
+    @property
+    def is_batchable(self):
+        return True
 
     def update(
         self,
@@ -1063,6 +1107,10 @@ class MassMatchesPrecursor(MassMetrics):
 
     @property
     def prec_charge_required(self):
+        return True
+
+    @property
+    def is_batchable(self):
         return True
 
     def update(self, preds, targets, prec_mz, prec_charge, conf=None):
@@ -1247,6 +1295,10 @@ class MassER(MassMetrics):
     @property
     def prec_charge_required(self):
         return False
+
+    @property
+    def is_batchable(self):
+        return True
 
     def update(self, preds, targets, prec_mz=None, prec_charge=None, conf=None):
         preds, targets = self.pad_and_stack_sequences(preds, targets)

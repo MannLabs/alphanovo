@@ -13,7 +13,6 @@ from torchmetrics.classification import (
 from alphapeptseq.constants import TOKENS
 from alphapeptseq.tokenizers import Alphabet
 from alphapeptseq.utils.metrics import (
-    UNBATCHABLE_METRICS,
     AbstractPeptideMetric,
     AminoAcidMetric,
     MassAUC,
@@ -576,9 +575,9 @@ def compute_mass_metrics(
     """Unified function to compute mass metrics based on whether they're batchable or not."""
     metric = metric_class(alphabet=alphabet, **metric_kwargs)
 
-    # Check if metric is unbatchable by comparing class name to UNBATCHABLE_METRICS
-    if metric_class.__name__ in UNBATCHABLE_METRICS:
-        # Use direct compute method for unbatchable metrics
+    # Check if metric is batchable and handle accordingly
+    if not metric.is_batchable:
+        # For non-batchable metrics, call compute directly
         return metric.compute(
             truth,
             pred,
@@ -869,9 +868,9 @@ class TestMassMetricsReset:
         # Create metric instance
         metric = metric_class(alphabet=alphabet)
 
-        # Check if metric is unbatchable and handle accordingly
-        if metric_class.__name__ in UNBATCHABLE_METRICS:
-            # For unbatchable metrics, call compute directly
+        # Check if metric is batchable and handle accordingly
+        if not metric.is_batchable:
+            # For non-batchable metrics, call compute directly
             result1 = metric.compute(
                 truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1
             )
