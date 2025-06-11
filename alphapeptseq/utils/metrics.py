@@ -616,37 +616,29 @@ class MassMetrics(AbstractPeptideMetric):
 
     def reset(self): ...
 
-    # Adapted from https://github.com/Noble-Lab/casanovo/blob/main/casanovo/denovo/evaluate.py
-    def _compute_precision_recall(
+    def aa_pep_matching(
         self,
+        preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
-        predictions: torch.Tensor | list[torch.Tensor],
-        confidence: list[float] | None = None,
-        threshold: float | None = None,
-    ) -> tuple[float, float, float, float]:
-        """Calculate precision and recall at peptide- and AA-level.
+        conf: torch.Tensor | list[float] | None,
+        threshold: float | None,
+    ) -> tuple[int, int, int, int, int]:
+        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = (
+            0,
+            0,
+            0,
+            0,
+            0,
+        )
 
-        Args:
-            targets: Target peptides.
-            predictions: Model predicted peptides.
-            confidence: Optional model confidence.
-            threshold: Optional confidence threshold.
-        """
-        n_targ_aa, n_pred_aa, n_match_aa = 0, 0, 0
-        n_pred_pep, n_match_pep = 0, 0
-
-        if confidence is None or threshold is None:
+        if conf is None or threshold is None:
             threshold = 0
-            confidence = np.ones(len(predictions))  # type: ignore
+            conf = np.ones(len(preds))  # type: ignore
 
         for i in range(len(targets)):
             targ = targets[i]
-            pred = (
-                predictions[i].unsqueeze(0)
-                if predictions[i].dim() == 0
-                else predictions[i]
-            )
-            conf = confidence[i]  # type: ignore
+            pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
+            conf_i = conf[i]  # type: ignore
 
             masses_targ = [
                 self.alphabet.idx_to_mass[x.item()]
@@ -660,7 +652,7 @@ class MassMetrics(AbstractPeptideMetric):
             ]
 
             n_targ_aa += len(masses_targ)
-            if conf >= threshold and len(masses_pred) > 0:
+            if conf_i >= threshold and len(masses_pred) > 0:
                 n_pred_aa += len(masses_pred)
                 n_pred_pep += 1
 
@@ -672,6 +664,29 @@ class MassMetrics(AbstractPeptideMetric):
                     and len(masses_targ) == n_match
                 ):
                     n_match_pep += 1
+
+        return n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep
+
+    # Adapted from https://github.com/Noble-Lab/casanovo/blob/main/casanovo/denovo/evaluate.py
+    def _compute_precision_recall(
+        self,
+        targets: torch.Tensor | list[torch.Tensor],
+        preds: torch.Tensor | list[torch.Tensor],
+        conf: list[float] | None = None,
+        threshold: float | None = None,
+    ) -> tuple[float, float, float, float]:
+        """Calculate precision and recall at peptide- and AA-level.
+
+        Args:
+            targets: Target peptides.
+            predictions: Model predicted peptides.
+            confidence: Optional model confidence.
+            threshold: Optional confidence threshold.
+        """
+
+        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = (
+            self.aa_pep_matching(preds, targets, conf, threshold)
+        )
 
         pep_recall = n_match_pep / len(targets)
         aa_recall = n_match_aa / n_targ_aa
@@ -986,38 +1001,9 @@ class MassPrecisionRecallBatched(MassMetrics):
         targets: torch.Tensor | list[torch.Tensor],
         conf: torch.Tensor | list[float],
     ) -> None:
-        n_targ_aa, n_pred_aa, n_match_aa = 0, 0, 0
-        n_pred_pep, n_match_pep = 0, 0
-
-        for i in range(len(targets)):
-            targ = targets[i]
-            pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
-            conf_i = conf[i]
-
-            masses_targ = [
-                self.alphabet.idx_to_mass[x.item()]
-                for x in targ
-                if x.item() not in self.alphabet.special_indices
-            ]
-            masses_pred = [
-                self.alphabet.idx_to_mass[x.item()]
-                for x in pred
-                if x.item() not in self.alphabet.special_indices
-            ]
-
-            n_targ_aa += len(masses_targ)
-            if conf_i >= self.threshold and len(masses_pred) > 0:
-                n_pred_aa += len(masses_pred)
-                n_pred_pep += 1
-
-                n_match = self._novor_match(masses_targ, masses_pred)
-                n_match_aa += n_match
-
-                if (
-                    len(masses_pred) == len(masses_targ)
-                    and len(masses_targ) == n_match
-                ):
-                    n_match_pep += 1
+        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = (
+            self.aa_pep_matching(preds, targets, conf, self.threshold)
+        )
 
         self.n_targ_aa += n_targ_aa
         self.n_pred_aa += n_pred_aa
