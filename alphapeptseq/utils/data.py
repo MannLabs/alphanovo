@@ -204,6 +204,8 @@ class Results:
         path.mkdir(parents=True, exist_ok=True)
         if not path.is_file():
             filename = f"{self.name}_{self.timestamp}_metrics.csv"
+        else:
+            raise ValueError("The provided path is a file. Expected a directory.")
         self.metrics.to_csv(path / filename)
         self.predictions.to_csv(
             path / f"{self.name}_{self.timestamp}_predictions.csv"
