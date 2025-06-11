@@ -41,15 +41,8 @@ def get_batchable_metrics(
     Returns
     -------
     Dict[str, torchmetrics.Metric]
-        Dictionary mapping metric names to metric objects. Includes:
-        - F1 score
-        - Precision
-        - Recall
-        - Peptide recovery (exact sequence matches)
-        - Token accuracy
-        - Levenshtein edit distance
-        - Jaccard similarity (unique tokens)
-        - Jaccard count similarity (token frequencies)
+        Dictionary mapping metric names to metric objects. Includes all metrics
+        that are batchable.
     """
     return {
         f"{prefix}/f1": AminoAcidMetric(
@@ -109,10 +102,8 @@ def get_unbatchable_metrics(
     Returns
     -------
     Dict[str, torchmetrics.Metric]
-        Dictionary mapping metric names to metric objects. Includes:
-        - Mass AUC
-        - Mass precision recall
-        - Mass recall at FDR
+        Dictionary mapping metric names to metric objects. Includes all metrics
+        that are not batchable.
     """
     return {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
