@@ -62,7 +62,7 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     def reset(self):
         pass
 
-    def prepare_sequences(self, preds, targets):
+    def pad_and_stack_sequences(self, preds, targets):
         """Pad sequences to max_len, supporting both single tensors and lists of tensors.
 
         Note: if a list of tensors is provided, they are stacked into a single tensor.
@@ -154,7 +154,7 @@ class PeptideRecovery(AbstractPeptideMetric):
         prec_charge: torch.Tensor | None = None,
         conf: torch.Tensor | None = None,
     ):
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         pred_strings, target_strings = (
             self.alphabet.decode(
                 preds, to_single_char=True, remove_special_tokens=True
@@ -264,7 +264,7 @@ class PeptideLevenshtein(AbstractPeptideMetric):
         -------
             None
         """
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         pred_strings, target_strings = (
             self.alphabet.decode(
                 preds, to_single_char=True, remove_special_tokens=True
@@ -337,7 +337,7 @@ class PeptideJaccard(AbstractPeptideMetric):
         - Maybe circumvent the need to convert to strings by using the tokens
             directly?
         """
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         pred_strings, target_strings = (
             self.alphabet.decode(
                 preds, to_single_char=True, remove_special_tokens=True
@@ -405,7 +405,7 @@ class PeptideJaccardCount(AbstractPeptideMetric):
         conf: torch.Tensor | None = None,
     ):
         """Update the state with the predicted and target sequences."""
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         pred_strings, target_strings = (
             self.alphabet.decode(
                 preds, to_single_char=True, remove_special_tokens=True
@@ -512,7 +512,7 @@ class AminoAcidMetric(AbstractPeptideMetric):
         Raises:
             ValueError: If input tensors are empty or invalid
         """
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
 
         if preds.numel() == 0 or targets.numel() == 0:
             raise ValueError("Input tensors cannot be empty")
@@ -772,7 +772,7 @@ class MassAUC(MassMetrics):
         if conf is None:
             raise ValueError("Confidence vector is not provided")
 
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         auc = self.calc_auc(targets, preds, conf)
         return auc
 
@@ -845,7 +845,7 @@ class MassRecallAtFDR(MassMetrics):
         )
 
     def compute(self, preds, targets, prec_mz, prec_charge, conf):
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         recall, threshold = self.find_recall_at_fdr(
             targets, preds, conf, fdr=self.fdr
         )
@@ -883,7 +883,7 @@ class MassPrecisionRecall(MassMetrics):
         if conf is None:
             raise ValueError("Confidence vector is not provided")
 
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         aa_prec, aa_recall, pep_recall, pep_precision = (
             self._compute_precision_recall(targets, preds, conf, self.threshold)
         )
@@ -1071,7 +1071,7 @@ class MassMatchesPrecursor(MassMetrics):
                 "Precursor mz and precursor charge are not provided"
             )
 
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
 
         matches_truth, delta_mass_ppm_truth = self.batched_matches_precursor(
             targets, prec_mz, prec_charge
@@ -1249,7 +1249,7 @@ class MassER(MassMetrics):
         return False
 
     def update(self, preds, targets, prec_mz=None, prec_charge=None, conf=None):
-        preds, targets = self.prepare_sequences(preds, targets)
+        preds, targets = self.pad_and_stack_sequences(preds, targets)
         aa_er = self.batched_aa_er(targets, preds)
         self.aa_er += torch.sum(aa_er)
         self.count += targets.shape[0]
