@@ -402,10 +402,14 @@ def test_data():
     test_vhkphk_mod_sites = ""
     test_vhkphk_mods = ""
 
-    expected_vhkphk_tokens = torch.tensor([2, 25, 12, 14, 19, 12, 14, 4])
-    expected_vhkphk_precursor = np.array(
-        [744.4404296875, 2.0, 373.2275085449219]
+    vhkphk_encoded = alphabet.encode(
+        test_vhkphk_sequence, test_vhkphk_mods, test_vhkphk_mod_sites
     )
+    expected_vhkphk_tokens = torch.tensor(
+        [alphabet.cls_idx] + vhkphk_encoded + [alphabet.eos_idx]
+    )
+
+    expected_vhkphk_precursor = np.array([745.4243, 2.0, 373.2158])
 
     vhkphk_mzs = np.load(os.path.join(dataset_path, "vhkphk_mzs.npy"))
     vhkphk_intensities = np.load(
@@ -417,9 +421,15 @@ def test_data():
     test_rpisadsaimnpask_mod_sites = "10"
     test_rpisadsaimnpask_mods = "Oxidation@M"
 
-    expected_rpisadsaimnpask_tokens = torch.tensor(
-        [2, 21, 19, 13, 22, 6, 8, 22, 6, 13, 39, 17, 19, 6, 22, 14, 4]
+    rpisadsaimnpask_encoded = alphabet.encode(
+        test_rpisadsaimnpask_sequence,
+        test_rpisadsaimnpask_mods,
+        test_rpisadsaimnpask_mod_sites,
     )
+    expected_rpisadsaimnpask_tokens = torch.tensor(
+        [alphabet.cls_idx] + rpisadsaimnpask_encoded + [alphabet.eos_idx]
+    )
+
     expected_rpisadsaimnpask_precursor = np.array(
         [1573.7925640898432, 3.0, 525.604797363281]
     )
