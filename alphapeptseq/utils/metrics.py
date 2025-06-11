@@ -899,6 +899,119 @@ class MassPrecisionRecall(MassMetrics):
         super().reset()
 
 
+class MassPrecisionRecallBatched(MassMetrics):
+    """Functionally equivalent to MassPrecisionRecall, but we can run it in batches."""
+
+    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs):
+        super().__init__(alphabet, **kwargs)
+        self.threshold = threshold
+        self.add_state(
+            "n_targ_aa", default=torch.tensor(0), dist_reduce_fx="sum"
+        )
+        self.add_state(
+            "n_pred_aa", default=torch.tensor(0), dist_reduce_fx="sum"
+        )
+        self.add_state(
+            "n_match_aa", default=torch.tensor(0), dist_reduce_fx="sum"
+        )
+        self.add_state(
+            "n_pred_pep", default=torch.tensor(0), dist_reduce_fx="sum"
+        )
+        self.add_state(
+            "n_match_pep", default=torch.tensor(0), dist_reduce_fx="sum"
+        )
+        self.add_state(
+            "n_targ_pep", default=torch.tensor(0), dist_reduce_fx="sum"
+        )
+
+    @property
+    def conf_required(self):
+        return False
+
+    @property
+    def prec_mz_required(self):
+        return False
+
+    @property
+    def prec_charge_required(self):
+        return False
+
+    def update(
+        self,
+        preds: torch.Tensor | list[torch.Tensor],
+        targets: torch.Tensor | list[torch.Tensor],
+        conf: torch.Tensor | list[float],
+    ) -> None:
+        n_targ_aa, n_pred_aa, n_match_aa = 0, 0, 0
+        n_pred_pep, n_match_pep = 0, 0
+
+        for i in range(len(targets)):
+            targ = targets[i]
+            pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
+            conf_i = conf[i]
+
+            masses_targ = [
+                self.alphabet.idx_to_mass[x.item()]
+                for x in targ
+                if x.item() not in self.alphabet.special_indices
+            ]
+            masses_pred = [
+                self.alphabet.idx_to_mass[x.item()]
+                for x in pred
+                if x.item() not in self.alphabet.special_indices
+            ]
+
+            n_targ_aa += len(masses_targ)
+            if conf_i >= self.threshold and len(masses_pred) > 0:
+                n_pred_aa += len(masses_pred)
+                n_pred_pep += 1
+
+                n_match = self._novor_match(masses_targ, masses_pred)
+                n_match_aa += n_match
+
+                if (
+                    len(masses_pred) == len(masses_targ)
+                    and len(masses_targ) == n_match
+                ):
+                    n_match_pep += 1
+
+        self.n_targ_aa += n_targ_aa
+        self.n_pred_aa += n_pred_aa
+        self.n_match_aa += n_match_aa
+        self.n_pred_pep += n_pred_pep
+        self.n_match_pep += n_match_pep
+        self.n_targ_pep += len(targets)
+
+    def compute(
+        self,
+    ):
+        pep_recall = self.n_match_pep.float() / self.n_targ_pep.float()
+        aa_recall = self.n_match_aa.float() / self.n_targ_aa.float()
+
+        if self.n_pred_pep == 0:
+            pep_precision = 1.0
+            aa_prec = 1.0
+        else:
+            pep_precision = self.n_match_pep.float() / self.n_pred_pep.float()
+            aa_prec = self.n_match_aa.float() / self.n_pred_aa.float()
+
+        return {
+            "aa_prec": aa_prec,
+            "aa_recall": aa_recall,
+            "pep_recall": pep_recall,
+            "pep_precision": pep_precision,
+        }
+
+    def reset(self):
+        super().reset()
+        self.n_targ_aa = torch.tensor(0)
+        self.n_pred_aa = torch.tensor(0)
+        self.n_match_aa = torch.tensor(0)
+        self.n_pred_pep = torch.tensor(0)
+        self.n_match_pep = torch.tensor(0)
+        self.n_targ_pep = torch.tensor(0)
+
+
 class MassMatchesPrecursor(MassMetrics):
     def __init__(
         self,
