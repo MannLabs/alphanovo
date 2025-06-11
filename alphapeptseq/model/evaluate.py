@@ -17,6 +17,7 @@ from alphapeptseq.utils.metrics import (
     MassER,
     MassMatchesPrecursor,
     MassPrecisionRecall,
+    MassPrecisionRecallBatched,
     MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
@@ -85,6 +86,9 @@ def get_batchable_metrics(
         f"{prefix}/jaccardcount": PeptideJaccardCount(alphabet=alphabet),
         f"{prefix}/mass_er": MassER(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_matches_precursor": MassMatchesPrecursor(
+            alphabet=alphabet, max_len=max_len
+        ),
+        f"{prefix}/mass_precision_recall_batched": MassPrecisionRecallBatched(
             alphabet=alphabet, max_len=max_len
         ),
     }
