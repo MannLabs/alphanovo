@@ -4,7 +4,6 @@ import bisect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
-from typing import Never
 
 import jiwer
 import numpy as np
@@ -747,7 +746,7 @@ class MassAUC(MassMetrics):
         prec_mz: torch.Tensor | None = None,
         prec_charge: torch.Tensor | None = None,
         conf: torch.Tensor | None = None,
-    ) -> Never:
+    ) -> None:
         raise NotImplementedError("MassAUC cannot be computed in batches via the .update() method.")
 
     def compute(
@@ -831,7 +830,7 @@ class MassRecallAtFDR(MassMetrics):
             matches.append(len(pred) == len(targ) and len(targ) == n_match)
         return matches
 
-    def update(self, preds, targets, prec_mz, prec_charge, conf) -> Never:
+    def update(self, preds, targets, prec_mz, prec_charge, conf) -> None:
         raise NotImplementedError("MassRecallAtFDR cannot be computed in batches via the .update() method.")
 
     def compute(self, preds, targets, prec_mz, prec_charge, conf):
@@ -864,7 +863,7 @@ class MassPrecisionRecall(MassMetrics):
     def is_batchable(self) -> bool:
         return False
 
-    def update(self, preds, targets, prec_mz=None, prec_charge=None, conf=None) -> Never:
+    def update(self, preds, targets, prec_mz=None, prec_charge=None, conf=None) -> None:
         raise NotImplementedError("MassPrecisionRecall cannot be computed in batches via the .update() method.")
 
     def compute(self, preds, targets, prec_mz=None, prec_charge=None, conf=None):
