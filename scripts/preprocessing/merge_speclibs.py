@@ -24,7 +24,7 @@ def main(
         min=0.0,
         max=1.0,
     ),
-):
+) -> None:
     """Merges spectral libraries from specified HDF files/patterns into a single output HDF file."""
     logger.remove()
     logger.add(

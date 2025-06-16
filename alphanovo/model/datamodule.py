@@ -44,7 +44,7 @@ class ResumableRandomSampler(torch.utils.data.Sampler):
         self._indices = []
         self._update_indices_for_epoch()
 
-    def _update_indices_for_epoch(self):
+    def _update_indices_for_epoch(self) -> None:
         g = torch.Generator()
         g.manual_seed(
             self._seed + self._trainer.current_epoch

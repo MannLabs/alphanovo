@@ -99,7 +99,7 @@ def filter_mgf(
     input_dir: Path = typer.Argument(..., help="Directory containing MGF files"),
     output_dir: Path = typer.Argument(..., help="Output directory for filtered MGF files"),
     exclusion_file: Path | None = typer.Option(None, help="File with sequences to exclude"),
-):
+) -> None:
     """Filter MGF files by removing spectra with sequences present in exclusion set."""
     output_dir.mkdir(parents=True, exist_ok=True)
 

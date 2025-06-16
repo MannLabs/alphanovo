@@ -109,7 +109,7 @@ def compute_peptide_f1_score_torch(preds, target, alphabet):
     return f1.compute(), f1_values
 
 
-def test_consistency_peptide_recovery(load_test_predictions, load_test_predictions_torch):
+def test_consistency_peptide_recovery(load_test_predictions, load_test_predictions_torch) -> None:
     df = load_test_predictions
     preds, target = load_test_predictions_torch
 
@@ -120,7 +120,7 @@ def test_consistency_peptide_recovery(load_test_predictions, load_test_predictio
     logger.info(f"Peptide-level accuracy (torch): {peptide_acc_torch}")
 
 
-def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predictions_torch):
+def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predictions_torch) -> None:
     df = load_test_predictions
     preds, target = load_test_predictions_torch
 
@@ -133,7 +133,7 @@ def test_consistency_amino_acid_accuracy(load_test_predictions, load_test_predic
     assert torch.allclose(torch.tensor(aa_acc_values), aa_acc_values_torch)
 
 
-def test_consistency_peptide_recovery_and_perfect_aa_acc(load_test_predictions_torch, alphabet):
+def test_consistency_peptide_recovery_and_perfect_aa_acc(load_test_predictions_torch, alphabet) -> None:
     """We want to test that the number of sequences with 100% correct AA
     accuracy is equal to the peptide recovery.
     """
@@ -145,7 +145,7 @@ def test_consistency_peptide_recovery_and_perfect_aa_acc(load_test_predictions_t
     assert sum(aa_acc_values == 1.0) == pep_rec_values.sum()
 
 
-def test_consistency_acc_and_recall_and_f1_score(load_test_predictions_torch, alphabet):
+def test_consistency_acc_and_recall_and_f1_score(load_test_predictions_torch, alphabet) -> None:
     """We want to test that the number of sequences with 100% correct AA
     performance is equal to the peptide recovery/precision/recall/f1 score.
     """

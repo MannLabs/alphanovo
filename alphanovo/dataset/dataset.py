@@ -168,7 +168,7 @@ class OOMSpectraDataset(Dataset, ABC):
         intensities = spectrum.intensity / np.linalg.norm(spectrum.intensity)
         return spectrum.mz, intensities
 
-    def _validate_columns(self, available_columns: list[str]):
+    def _validate_columns(self, available_columns: list[str]) -> None:
         """
         Validate that all specified columns exist in the precursor data.
 
@@ -278,7 +278,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         for handler in self._file_handlers:
             self._validate_columns(list(handler["library"]["precursor_df"].keys()))
 
-    def _create_index(self, file_handlers: list[h5py.File]):
+    def _create_index(self, file_handlers: list[h5py.File]) -> None:
         self._file_sizes = [
             handler["library"]["precursor_df"]["flat_frag_start_idx"].shape[0] for handler in file_handlers
         ]
@@ -728,7 +728,7 @@ class SpectraDataset(Dataset):
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
 
-    def _validate_columns(self):
+    def _validate_columns(self) -> None:
         """
         Validate that all specified columns exist in the precursor data.
 
@@ -989,7 +989,7 @@ class SpectraIterableDataset(IterableDataset):
         self._is_preprocessed = is_preprocessed
         self._min_sequence_coverage = min_sequence_coverage
 
-    def set_epoch(self, epoch: int):
+    def set_epoch(self, epoch: int) -> None:
         """Called by training loop at start of each epoch."""
         self._epoch = epoch
 
@@ -1025,7 +1025,7 @@ class SpectraIterableDataset(IterableDataset):
                     if item is not None:
                         yield item
 
-    def _validate_columns(self, speclib: SpecLibFlat):
+    def _validate_columns(self, speclib: SpecLibFlat) -> None:
         """
         Validate that all specified columns exist in the precursor data.
 
