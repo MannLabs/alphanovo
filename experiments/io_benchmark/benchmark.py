@@ -275,9 +275,9 @@ def main(cfg):
         SpectraIterableDataset,
         UniformSpectraDataset,
     ]
-    assert len(dataset_classes) == len(
-        cfg.dataset_params
-    ), "Number of dataset classes and dataset parameters must match"
+    assert len(dataset_classes) == len(cfg.dataset_params), (
+        "Number of dataset classes and dataset parameters must match"
+    )
     for params in cfg.dataset_params:
         if not os.path.exists(params["root_dir"]):
             raise FileNotFoundError(f"Dataset directory not found: {params['root_dir']}")

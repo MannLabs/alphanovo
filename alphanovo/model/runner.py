@@ -174,7 +174,7 @@ class ModelRunner:
         self.datamodule.setup()
         self.initialize_model(load_weights=False)
         if self.config.training.validate_before_training:
-            logger.info("Running validation loop first to check the weight initialization " "performance.")
+            logger.info("Running validation loop first to check the weight initialization performance.")
             self.trainer.validate(self.model, datamodule=self.datamodule)
 
         logger.info("Starting training loop.")

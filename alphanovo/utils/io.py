@@ -53,7 +53,7 @@ def retry(func, max_retries=3, delay=2):
             try:
                 return func(*args, **kwargs)
             except Exception as e:
-                logger.warning(f"Failure {i+1}: {str(e)}")
+                logger.warning(f"Failure {i + 1}: {str(e)}")
                 time.sleep(delay)
         raise Exception(f"Still failed after {max_retries} attempts.")
 
@@ -226,7 +226,7 @@ def calculate_and_create_subdirs(
 
     # Create the subdirectories
     for i in range(num_subdirs):
-        os.makedirs(os.path.join(base_dir, f"{subdir_prefix}{i+1}"), exist_ok=True)
+        os.makedirs(os.path.join(base_dir, f"{subdir_prefix}{i + 1}"), exist_ok=True)
 
 
 def save_file_to_subdir(

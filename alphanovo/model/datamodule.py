@@ -187,9 +187,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             dataset_class = SpectraIterableDataset
         else:
             raise ValueError(
-                f"Unknown dataset type: {self.dataset_type}, "
-                "must be one of ['uniform', 'spectra', "
-                "'spectra_iterable']"
+                f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
             )
 
         make_dataset_fn = functools.partial(

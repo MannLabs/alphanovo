@@ -275,7 +275,7 @@ def main(cfg: DictConfig) -> None:
         }
     ]
 
-    logger.info(f"Full dataset - Correlation: {correlation:.4f} " f"(p={pvalue:.4e})")
+    logger.info(f"Full dataset - Correlation: {correlation:.4f} (p={pvalue:.4e})")
 
     # Save results
     results_df = pd.DataFrame(results)

@@ -126,10 +126,10 @@ def filter_mgf(
         total_stats["total"] += total
         total_stats["kept"] += kept
 
-        logger.info(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept/total*100:.1f}%)")
+        logger.info(f"Filtered {mgf_file.name}: {kept}/{total} spectra kept ({kept / total * 100:.1f}%)")
 
     logger.info(
-        f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept']/total_stats['total']*100:.1f}%)"
+        f"Total: {total_stats['kept']}/{total_stats['total']} spectra kept ({total_stats['kept'] / total_stats['total'] * 100:.1f}%)"
     )
 
 

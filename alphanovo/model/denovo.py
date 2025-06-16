@@ -22,8 +22,7 @@ class DeNovoModel:
     ):
         if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
-                f"Mismatch between true ({peptide_truth.shape[0]}) and "
-                f"predicted ({len(peptides_pred)}) peptide counts"
+                f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({len(peptides_pred)}) peptide counts"
             )
 
         if peptides_pred is None or peptide_truth is None:
