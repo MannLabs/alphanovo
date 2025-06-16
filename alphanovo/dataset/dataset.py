@@ -1172,7 +1172,7 @@ class SpectraIterableDataset(IterableDataset):
             ]:
                 data = np.vectorize(lambda x: x.decode("utf-8"))(precursor_df_current[col][:][valid_indices])
             elif col == "use_for_ms2":
-                if col in precursor_df_current:  # noqa
+                if col in precursor_df_current.keys():  # noqa
                     data = precursor_df_current[col][:][valid_indices]
                 else:
                     data = np.ones(n_precursors, dtype=bool)
