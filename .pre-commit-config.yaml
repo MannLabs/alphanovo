@@ -12,5 +12,7 @@ repos:
   rev: v0.11.13
   hooks:
     # Run the linter and fix the issues.
+    - id: ruff-check
+      args: [ "--fix" ]
     - id: ruff-format
       args: [ --exit-non-zero-on-fix, --config=pyproject.toml]

@@ -66,7 +66,7 @@ class DeNovoModel:
                 conf.cpu() if metric.conf_required else None,
             )
             value = metric.compute()
-            if isinstance(value, float) or isinstance(value, torch.Tensor) and value.numel() == 1:
+            if isinstance(value, float) or (isinstance(value, torch.Tensor) and value.numel() == 1):
                 self.log(
                     name,
                     value,
