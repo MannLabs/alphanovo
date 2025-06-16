@@ -11,7 +11,7 @@ def load_default_casanovo_results():
     )
 
 
-def make_plot(dfs):
+def make_plot(dfs) -> None:
     # Define custom colors for different settings
     colors = [
         "#FF7F62",
@@ -82,7 +82,7 @@ def make_plot(dfs):
         plt.close()
 
 
-def main():
+def main() -> None:
     results_path = here() / "logs" / "nine_species_results" / "encoder_decoder"
     results_files = list(results_path.glob("*.csv"))
     dfs = pd.DataFrame()

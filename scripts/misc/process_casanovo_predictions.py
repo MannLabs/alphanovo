@@ -183,7 +183,7 @@ def extract_species_name(filename):
     return species_name.removesuffix("_default")
 
 
-def process_prediction_folder(pred_dir, mgf_dir, output_csv):
+def process_prediction_folder(pred_dir, mgf_dir, output_csv) -> None:
     """Process all prediction files in a folder and create a CSV summary.
 
     Parameters

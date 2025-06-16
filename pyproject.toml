@@ -67,7 +67,7 @@ convention = "numpy"
 
 [tool.ruff.lint]
 select = [
-    # "ALL"
+#    "ALL"
 ]
 
 exclude = [
@@ -75,7 +75,6 @@ exclude = [
 
 ignore = [
     "T201", # TODO remove prints
-    "ANN", # TODO: remove
     #
     "PD002", #pandas-use-of-inplace-argument # TODO revisit
 

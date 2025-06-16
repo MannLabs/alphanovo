@@ -393,7 +393,7 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         beam_fits_precursor: torch.Tensor,
         pred_cache: dict[int, list[tuple[float, float, np.ndarray, torch.Tensor]]],
         cache_logits: bool = False,
-    ):
+    ) -> None:
         """
         Cache terminated beams.
 

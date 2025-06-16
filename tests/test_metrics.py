@@ -108,7 +108,7 @@ def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
         ("empty_peptides", 0.3333),
     ],
 )
-def test_peptide_recovery(request, peptides_fixture, result):
+def test_peptide_recovery(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
     recovery_score = compute_metrics(
@@ -147,7 +147,7 @@ def test_peptide_recovery(request, peptides_fixture, result):
         ("empty_peptides", 4.6667),
     ],
 )
-def test_peptide_levenshtein(request, peptides_fixture, result):
+def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
 
@@ -187,7 +187,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_jaccard(request, peptides_fixture, result):
+def test_peptide_jaccard(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
     jaccard_score = compute_metrics(
@@ -226,7 +226,7 @@ def test_peptide_jaccard(request, peptides_fixture, result):
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_jaccard_count(request, peptides_fixture, result):
+def test_peptide_jaccard_count(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
 
@@ -268,7 +268,7 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_f1_score(request, peptides_fixture, result):
+def test_peptide_f1_score(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
     f1_score = compute_metrics(
@@ -312,7 +312,7 @@ def test_peptide_f1_score(request, peptides_fixture, result):
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_accuracy_score(request, peptides_fixture, result):
+def test_peptide_accuracy_score(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
 
@@ -358,7 +358,7 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_precision_score(request, peptides_fixture, result):
+def test_peptide_precision_score(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
 
@@ -403,7 +403,7 @@ def test_peptide_precision_score(request, peptides_fixture, result):
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_recall_score(request, peptides_fixture, result):
+def test_peptide_recall_score(request, peptides_fixture, result) -> None:
     # Get the actual peptide pairs from the fixture
     truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
 
@@ -438,7 +438,7 @@ def test_peptide_recall_score(request, peptides_fixture, result):
         MulticlassRecall,
     ],
 )
-def test_metric_reset(request, metric_class):
+def test_metric_reset(request, metric_class) -> None:
     """Test that metrics give different results for different peptide sets."""
     # Get two different sets of peptide pairs
     truth1, pred1, _ = prepare_peptides("exact_match_peptides", request)
@@ -588,7 +588,7 @@ def compute_mass_metrics(
         ),  # Exact match should be low
     ],
 )
-def test_mass_er(request, data_fixture, expected_range):
+def test_mass_er(request, data_fixture, expected_range) -> None:
     """Test MassER metric (amino acid error rate)."""
     truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
@@ -600,7 +600,7 @@ def test_mass_er(request, data_fixture, expected_range):
     assert expected_range[0] <= er_score <= expected_range[1]
 
 
-def test_mass_er_empty_sequences(request):
+def test_mass_er_empty_sequences(request) -> None:
     """Test MassER with empty sequences."""
     truth, pred, confidences, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
         "empty_peptides_with_mass_data", request
@@ -614,7 +614,7 @@ def test_mass_er_empty_sequences(request):
     assert 0.0 <= er_score <= 1.0
 
 
-def test_mass_er_reset(request):
+def test_mass_er_reset(request) -> None:
     """Test that MassER metric resets properly."""
     truth1, pred1, _, _, _, _ = prepare_mass_peptides("peptides_with_confidence_single", request)
     truth2, pred2, _, _, _, _ = prepare_mass_peptides("peptides_with_confidence", request)
@@ -643,7 +643,7 @@ def test_mass_er_reset(request):
 class TestMassAUC:
     """Tests for MassAUC metric (area under precision-recall curve)."""
 
-    def test_mass_auc(self, request):
+    def test_mass_auc(self, request) -> None:
         truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
 
         try:
@@ -670,7 +670,7 @@ class TestMassPrecisionRecall:
             ("peptides_with_confidence_masses", 0.3),
         ],
     )
-    def test_mass_precision_recall(self, request, data_fixture, threshold):
+    def test_mass_precision_recall(self, request, data_fixture, threshold) -> None:
         truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
         result = compute_mass_metrics(
@@ -700,7 +700,7 @@ class TestMassPrecisionRecall:
 class TestMassRecallAtFDR:
     """Tests for MassRecallAtFDR metric."""
 
-    def test_mass_recall_at_fdr(self, request):
+    def test_mass_recall_at_fdr(self, request) -> None:
         truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
 
         try:
@@ -732,7 +732,7 @@ class TestMassMatchesPrecursor:
             "peptides_with_precursor_info_single",
         ],
     )
-    def test_mass_matches_precursor(self, request, data_fixture):
+    def test_mass_matches_precursor(self, request, data_fixture) -> None:
         truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(data_fixture, request)
 
         result = compute_mass_metrics(
@@ -764,7 +764,7 @@ class TestMassMatchesPrecursor:
         assert 0.0 <= result["matches_truth"] <= 1.0
         assert 0.0 <= result["matches_preds"] <= 1.0
 
-    def test_mass_matches_precursor_empty(self, request):
+    def test_mass_matches_precursor_empty(self, request) -> None:
         """Test MassMatchesPrecursor with empty sequences."""
         truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
             "empty_peptides_with_mass_data", request
@@ -797,7 +797,7 @@ class TestMassMetricsReset:
             MassMatchesPrecursor,
         ],
     )
-    def test_mass_metric_reset(self, request, metric_class):
+    def test_mass_metric_reset(self, request, metric_class) -> None:
         """Test that mass metrics give different results for different datasets and reset properly."""
         # Use appropriate datasets based on metric requirements
         if metric_class == MassMatchesPrecursor:
@@ -854,7 +854,7 @@ class TestMassMetricsReset:
 class TestMassMetricsEdgeCases:
     """Test edge cases for mass metrics."""
 
-    def test_single_sequence_mass_er(self):
+    def test_single_sequence_mass_er(self) -> None:
         """Test MassER with single identical sequence."""
         # Create single sequence
         peptide = "PEPTIDE"
@@ -869,7 +869,7 @@ class TestMassMetricsEdgeCases:
         assert result == 0.0
         logger.info(f"Single identical sequence ER: {result}")
 
-    def test_completely_different_mass_er(self):
+    def test_completely_different_mass_er(self) -> None:
         """Test MassER with completely different sequences."""
         truth = encode_peptides(alphabet, ["PEPTIDE"])
         pred = encode_peptides(alphabet, ["QWERTYU"])

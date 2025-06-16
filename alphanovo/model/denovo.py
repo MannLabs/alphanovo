@@ -19,7 +19,7 @@ class DeNovoModel:
         on_epoch: bool = True,
         sync_dist: bool = True,
         prog_bar: bool = False,
-    ):
+    ) -> None:
         if peptide_truth.shape[0] != len(peptides_pred):
             raise ValueError(
                 f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({len(peptides_pred)}) peptide counts"

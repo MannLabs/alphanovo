@@ -19,7 +19,7 @@ from loguru import logger
 from rich.progress import Progress, track
 
 
-def seed_worker(worker_id):
+def seed_worker(worker_id) -> None:
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)
     random.seed(worker_seed)
@@ -215,7 +215,7 @@ def calculate_and_create_subdirs(
     num_files: int,
     files_per_dir: int,
     subdir_prefix: str = "subdir_",
-):
+) -> None:
     """Calculate the number of subdirectories needed and create them.
 
     Args:

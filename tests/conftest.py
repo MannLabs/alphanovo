@@ -31,7 +31,7 @@ NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
 
 
-def pytest_addoption(parser):
+def pytest_addoption(parser) -> None:
     parser.addoption(
         NO_SKIP_OPTION,
         action="store_true",
@@ -47,7 +47,7 @@ def pytest_addoption(parser):
     )
 
 
-def pytest_collection_modifyitems(config, items):
+def pytest_collection_modifyitems(config, items) -> None:
     if config.getoption(NO_SKIP_OPTION):
         for test in items:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
