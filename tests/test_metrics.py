@@ -1,6 +1,5 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
-
 import pytest
 import torch
 from loguru import logger
