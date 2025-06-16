@@ -1,4 +1,4 @@
-"""io.py
+"""io.py.
 
 I/O utilities.
 """
@@ -90,8 +90,7 @@ def json2dict(file_path) -> dict:
         Dict: A Python dictionary with the data from the JSON file.
     """
     with open(file_path) as f:
-        data = json.load(f)
-    return data
+        return json.load(f)
 
 
 def read_fasta(
@@ -208,8 +207,7 @@ def load_obj(
         raise ValueError(f"File {path} is not a pickle file")
     logger.info(f"Loading object from {path}")
     with open(path, "rb") as f:
-        obj = pickle.load(f)
-    return obj
+        return pickle.load(f)
 
 
 def calculate_and_create_subdirs(

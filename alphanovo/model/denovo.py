@@ -36,7 +36,7 @@ class DeNovoModel:
             raise ValueError("Skipping metrics calculation: predictions or truth contains only padding tokens")
             return
 
-        peptide_truth_list = [seq for seq in peptide_truth]
+        peptide_truth_list = list(peptide_truth)
 
         peptide_truth = pad_sequence(peptide_truth_list, batch_first=True, padding_value=self.padding_idx)
 

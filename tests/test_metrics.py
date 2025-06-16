@@ -31,15 +31,12 @@ alphabet = Alphabet(TOKENS)
 
 
 def encode_peptides(alphabet: Alphabet, peptides: list[str]) -> torch.Tensor:
-    """Batch of encoded peptides with padding"""
+    """Batch of encoded peptides with padding."""
     encoded = []
     token_lengths = []
 
     for peptide in peptides:
-        if not peptide:
-            tokens = []
-        else:
-            tokens = alphabet.encode(peptide, mods="", positions="")
+        tokens = [] if not peptide else alphabet.encode(peptide, mods="", positions="")
         encoded.append(tokens)
         token_lengths.append(len(tokens))
 
@@ -54,7 +51,7 @@ def encode_peptides(alphabet: Alphabet, peptides: list[str]) -> torch.Tensor:
 
     final_sequences = []
     for seq in padded_sequences:
-        seq_with_cls = [alphabet.cls_idx] + seq
+        seq_with_cls = [alphabet.cls_idx, *seq]
 
         pad_start = next(
             (i for i, x in enumerate(seq_with_cls) if x == alphabet.padding_idx),
@@ -85,12 +82,11 @@ def compute_metrics(truth, pred, metric_class, metric_kwargs=None):
     else:
         metric_class_instance = AminoAcidMetric(metric_class, **metric_kwargs)
     metric_class_instance.update(truth, pred)
-    metric_value = metric_class_instance.compute()
-    return metric_value
+    return metric_class_instance.compute()
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.0),
@@ -130,7 +126,7 @@ def test_peptide_recovery(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 0.0),
         ("different_order_peptides", 5.0),
@@ -169,7 +165,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
@@ -208,7 +204,7 @@ def test_peptide_jaccard(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
@@ -250,7 +246,7 @@ def test_peptide_jaccard_count(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
@@ -294,7 +290,7 @@ def test_peptide_f1_score(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
@@ -340,7 +336,7 @@ def test_peptide_accuracy_score(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
@@ -385,7 +381,7 @@ def test_peptide_precision_score(request, peptides_fixture, result):
 
 
 @pytest.mark.parametrize(
-    "peptides_fixture, result",
+    ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 0.1667),
@@ -509,7 +505,7 @@ def pad_sequences(truth, pred):
 
 
 def prepare_mass_peptides(data_fixture, request):
-    """Prepare peptides with additional mass-related data"""
+    """Prepare peptides with additional mass-related data."""
     data = request.getfixturevalue(data_fixture)
 
     if isinstance(data, list) and len(data) > 0:
@@ -583,7 +579,7 @@ def compute_mass_metrics(
 
 
 @pytest.mark.parametrize(
-    "data_fixture, expected_range",
+    ("data_fixture", "expected_range"),
     [
         ("peptides_with_confidence", (0.0, 1.0)),  # Mixed results
         (
@@ -593,7 +589,7 @@ def compute_mass_metrics(
     ],
 )
 def test_mass_er(request, data_fixture, expected_range):
-    """Test MassER metric (amino acid error rate)"""
+    """Test MassER metric (amino acid error rate)."""
     truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
     er_score = compute_mass_metrics(truth, pred, MassER)
@@ -605,7 +601,7 @@ def test_mass_er(request, data_fixture, expected_range):
 
 
 def test_mass_er_empty_sequences(request):
-    """Test MassER with empty sequences"""
+    """Test MassER with empty sequences."""
     truth, pred, confidences, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
         "empty_peptides_with_mass_data", request
     )
@@ -619,7 +615,7 @@ def test_mass_er_empty_sequences(request):
 
 
 def test_mass_er_reset(request):
-    """Test that MassER metric resets properly"""
+    """Test that MassER metric resets properly."""
     truth1, pred1, _, _, _, _ = prepare_mass_peptides("peptides_with_confidence_single", request)
     truth2, pred2, _, _, _, _ = prepare_mass_peptides("peptides_with_confidence", request)
 
@@ -645,7 +641,7 @@ def test_mass_er_reset(request):
 
 @pytest.mark.skipif(True, reason="Need sufficient data points for AUC calculation")
 class TestMassAUC:
-    """Tests for MassAUC metric (area under precision-recall curve)"""
+    """Tests for MassAUC metric (area under precision-recall curve)."""
 
     def test_mass_auc(self, request):
         truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
@@ -664,10 +660,10 @@ class TestMassAUC:
 
 
 class TestMassPrecisionRecall:
-    """Tests for MassPrecisionRecall metric"""
+    """Tests for MassPrecisionRecall metric."""
 
     @pytest.mark.parametrize(
-        "data_fixture, threshold",
+        ("data_fixture", "threshold"),
         [
             ("peptides_with_confidence", 0.5),
             ("peptides_with_confidence_single", 0.8),
@@ -702,7 +698,7 @@ class TestMassPrecisionRecall:
 
 @pytest.mark.skipif(True, reason="Need sufficient data points for FDR calculation")
 class TestMassRecallAtFDR:
-    """Tests for MassRecallAtFDR metric"""
+    """Tests for MassRecallAtFDR metric."""
 
     def test_mass_recall_at_fdr(self, request):
         truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
@@ -727,7 +723,7 @@ class TestMassRecallAtFDR:
 
 
 class TestMassMatchesPrecursor:
-    """Tests for MassMatchesPrecursor metric"""
+    """Tests for MassMatchesPrecursor metric."""
 
     @pytest.mark.parametrize(
         "data_fixture",
@@ -769,7 +765,7 @@ class TestMassMatchesPrecursor:
         assert 0.0 <= result["matches_preds"] <= 1.0
 
     def test_mass_matches_precursor_empty(self, request):
-        """Test MassMatchesPrecursor with empty sequences"""
+        """Test MassMatchesPrecursor with empty sequences."""
         truth, pred, _, precursor_mzs, precursor_charges, data = prepare_mass_peptides(
             "empty_peptides_with_mass_data", request
         )
@@ -791,7 +787,7 @@ class TestMassMatchesPrecursor:
 
 
 class TestMassMetricsReset:
-    """Test that all mass metrics reset properly"""
+    """Test that all mass metrics reset properly."""
 
     @pytest.mark.parametrize(
         "metric_class",
@@ -802,7 +798,7 @@ class TestMassMetricsReset:
         ],
     )
     def test_mass_metric_reset(self, request, metric_class):
-        """Test that mass metrics give different results for different datasets and reset properly"""
+        """Test that mass metrics give different results for different datasets and reset properly."""
         # Use appropriate datasets based on metric requirements
         if metric_class == MassMatchesPrecursor:
             # MassMatchesPrecursor requires precursor data
@@ -849,17 +845,17 @@ class TestMassMetricsReset:
 
         # Results should be reproducible after reset
         if isinstance(result1, dict):
-            for key in result1.keys():
+            for key in result1:
                 assert result1[key] == result3[key], f"Reset failed for {key}"
         else:
             assert result1 == result3
 
 
 class TestMassMetricsEdgeCases:
-    """Test edge cases for mass metrics"""
+    """Test edge cases for mass metrics."""
 
     def test_single_sequence_mass_er(self):
-        """Test MassER with single identical sequence"""
+        """Test MassER with single identical sequence."""
         # Create single sequence
         peptide = "PEPTIDE"
         truth = encode_peptides(alphabet, [peptide])
@@ -874,7 +870,7 @@ class TestMassMetricsEdgeCases:
         logger.info(f"Single identical sequence ER: {result}")
 
     def test_completely_different_mass_er(self):
-        """Test MassER with completely different sequences"""
+        """Test MassER with completely different sequences."""
         truth = encode_peptides(alphabet, ["PEPTIDE"])
         pred = encode_peptides(alphabet, ["QWERTYU"])
 
@@ -888,7 +884,7 @@ class TestMassMetricsEdgeCases:
 
 
 def test_mass_precision_recall_equivalence():
-    """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results"""
+    """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
     # Test cases with different confidence values
     peptides = ["PEPTIDE", "QWERTYU", "MASSIVE"]
     confidences = [0.8, 0.3, 0.9]
@@ -909,7 +905,8 @@ def test_mass_precision_recall_equivalence():
     batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
     batched_result = batched_precision_recall.compute()
 
-    for key in unbatched_result.keys():
+    # Compare results
+    for key in unbatched_result:
         assert torch.allclose(
             torch.tensor(unbatched_result[key]),
             torch.tensor(batched_result[key]),
@@ -928,7 +925,7 @@ def test_mass_precision_recall_equivalence():
     batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
     batched_result = batched_precision_recall.compute()
 
-    for key in unbatched_result.keys():
+    for key in unbatched_result:
         assert torch.allclose(
             torch.tensor(unbatched_result[key]),
             torch.tensor(batched_result[key]),

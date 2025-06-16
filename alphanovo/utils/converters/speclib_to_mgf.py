@@ -166,9 +166,7 @@ def main():
             ),
         ],
     ):
-        """
-        Converts a single HDF spectral library file to MGF format.
-        """
+        """Converts a single HDF spectral library file to MGF format."""
         output_mgf.parent.mkdir(parents=True, exist_ok=True)
         convert_speclib_to_mgf(input_hdf, output_mgf)
 

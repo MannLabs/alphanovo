@@ -1,4 +1,4 @@
-"""callbacks.py
+"""callbacks.py.
 
 This is a collection of custom callbacks for lightning.
 """
@@ -357,16 +357,15 @@ class GradCheck(pl.Callback):
         # Compute the 2-norm for each layer
         # If using mixed precision, the gradients are already unscaled here
         # Check  if self.log_every_n_steps is set
-        if trainer.log_every_n_steps is not None:
-            if (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
-                encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
-                decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
-                norms = {
-                    "grad_norm/encoder": encoder_norms,
-                    "grad_norm/decoder": decoder_norms,
-                }
-                # logger.trace(f"Logged gradient norms")
-                trainer.logger.log_metrics(norms, step=trainer.global_step)
+        if trainer.log_every_n_steps is not None and (trainer.global_step + 1) % trainer.log_every_n_steps == 0:
+            encoder_norms = grad_norm(pl_module.encoder, norm_type=2)
+            decoder_norms = grad_norm(pl_module.decoder, norm_type=2)
+            norms = {
+                "grad_norm/encoder": encoder_norms,
+                "grad_norm/decoder": decoder_norms,
+            }
+            # logger.trace(f"Logged gradient norms")
+            trainer.logger.log_metrics(norms, step=trainer.global_step)
 
 
 class MemoryUsage(pl.Callback):

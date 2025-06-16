@@ -16,14 +16,14 @@ from alphanovo.utils.metrics import (
 
 
 def compute_peptide_accuracy(df):
-    """Compute exact match accuracy at peptide level"""
+    """Compute exact match accuracy at peptide level."""
     exact_matches = (df["predicted_sequence"] == df["target_sequence"]).sum()
     total_peptides = len(df)
     return exact_matches / total_peptides
 
 
 def compute_peptide_recovery_torch(preds, target, alphabet):
-    """Compute exact match accuracy at peptide level using torchmetrics"""
+    """Compute exact match accuracy at peptide level using torchmetrics."""
     peptide_acc = PeptideRecovery(alphabet=alphabet)
     peptide_acc.update(preds, target)
     matches = peptide_acc.matches
@@ -31,7 +31,7 @@ def compute_peptide_recovery_torch(preds, target, alphabet):
 
 
 def compute_amino_acid_accuracy(df):
-    """Compute position-wise accuracy at amino acid level"""
+    """Compute position-wise accuracy at amino acid level."""
     aa_acc_lst = []
 
     for pred, target in zip(df["predicted_sequence"], df["target_sequence"], strict=False):
@@ -54,7 +54,7 @@ def compute_amino_acid_accuracy(df):
 
 
 def compute_amino_acid_accuracy_torch(preds, target, alphabet):
-    """Compute position-wise accuracy at amino acid level using torchmetrics"""
+    """Compute position-wise accuracy at amino acid level using torchmetrics."""
     aa_acc = AminoAcidMetric(
         metric_class=MulticlassAccuracy,
         alphabet=alphabet,
@@ -68,7 +68,7 @@ def compute_amino_acid_accuracy_torch(preds, target, alphabet):
 
 
 def compute_peptide_precision_torch(preds, target, alphabet):
-    """Compute peptide precision using torchmetrics"""
+    """Compute peptide precision using torchmetrics."""
     precision = AminoAcidMetric(
         metric_class=MulticlassPrecision,
         alphabet=alphabet,
@@ -82,7 +82,7 @@ def compute_peptide_precision_torch(preds, target, alphabet):
 
 
 def compute_peptide_recall_torch(preds, target, alphabet):
-    """Compute peptide recall using torchmetrics"""
+    """Compute peptide recall using torchmetrics."""
     recall = AminoAcidMetric(
         metric_class=MulticlassRecall,
         alphabet=alphabet,
@@ -96,7 +96,7 @@ def compute_peptide_recall_torch(preds, target, alphabet):
 
 
 def compute_peptide_f1_score_torch(preds, target, alphabet):
-    """Compute peptide f1 score using torchmetrics"""
+    """Compute peptide f1 score using torchmetrics."""
     f1 = AminoAcidMetric(
         metric_class=MulticlassF1Score,
         alphabet=alphabet,

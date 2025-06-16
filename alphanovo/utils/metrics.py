@@ -732,7 +732,7 @@ class MassAUC(MassMetrics):
         x, y = [], []
         t_idx = np.argsort(np.array(conf))
         t_idx = t_idx[~conf[t_idx].isnan()]
-        t_idx = list(t_idx[(t_idx.shape[0] * np.arange(N) / N).astype(int)]) + [t_idx[-1]]
+        t_idx = [*list(t_idx[(t_idx.shape[0] * np.arange(N) / N).astype(int)]), t_idx[-1]]
         for t in conf[t_idx]:  # type: ignore
             _, _, recall, precision = self._compute_precision_recall(targs, preds, conf, t)
             x.append(recall)
@@ -761,8 +761,7 @@ class MassAUC(MassMetrics):
             raise ValueError("Confidence vector is not provided")
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
-        auc = self.calc_auc(targets, preds, conf)
-        return auc
+        return self.calc_auc(targets, preds, conf)
 
     def reset(self):
         super().reset()
