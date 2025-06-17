@@ -60,7 +60,7 @@ packages = ["alphanovo"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py312"
 # output-format = "concise"  # for Claude Code
 
 [tool.ruff.lint.pydocstyle]
