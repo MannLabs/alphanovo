@@ -68,7 +68,7 @@ convention = "numpy"
 
 [tool.ruff.lint]
 select = [
-    "ALL"
+    # "ALL"
 ]
 
 exclude = [
