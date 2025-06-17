@@ -10,12 +10,12 @@ AlphaNovo is a deep learning research project for de novo peptide sequencing fro
 
 **Configuration System**: Uses Hydra for hierarchical configuration management. Main config is in `config/config.yaml` with composable modules in subdirectories (data/, model/, training/, etc.).
 
-**Model Structure**: 
+**Model Structure**:
 - Primary models: Encoder-decoder (Casanovo-style) and decoder-only (GPT2, LLaMA variants)
 - Key components: `alphanovo/model/casanovo.py` (main model), `decoder.py`, `transformers.py`
 - Tokenization: Custom peptide tokenizers in `alphanovo/tokenizers/`
 
-**Data Pipeline**: 
+**Data Pipeline**:
 - Dataset loading: `alphanovo/dataset/dataset.py` with collation in `collate.py`
 - Data module: `alphanovo/model/datamodule.py` (PyTorch Lightning)
 - Transforms: `alphanovo/dataset/transforms.py`
@@ -43,13 +43,12 @@ python -m pytest
 python -m pytest tests/test_specific_module.py  # single test file
 
 # Linting (Ruff with comprehensive rules)
-ruff check .
-ruff check --fix .
+pre-commit run --all-files
 ```
 
 ## HPC Integration
 
-**Cluster Configs**: 
+**Cluster Configs**:
 - Raven: `config/hydra/launcher/raven_gpu.yaml` (A100 GPUs)
 - MPIB: `config/compute/mpib.yaml` (H100/L30 partitions)
 
