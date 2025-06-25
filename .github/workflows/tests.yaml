@@ -40,14 +40,11 @@ jobs:
 
     - name: Install dependencies
       run: |
-        cd misc
         uv sync --extra dev --extra tests --extra figures
-        uv pip install -e "../.[tests]"
+        uv pip install -e ".[tests]"
 
     - name: Run tests
-      run: |
-        cd tests
-        uv run python -m pytest
+      run: uv run python -m pytest ./tests/
 
     - name: Cache Python installation
       uses: actions/cache@v4
