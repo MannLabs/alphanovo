@@ -30,7 +30,6 @@ dependencies = [
     "submitit",
     "joblib",
     "jiwer",
-    "ty==0.0.1-alpha.11",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
