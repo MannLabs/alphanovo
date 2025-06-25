@@ -33,8 +33,8 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         precursor_mass_tol: float = 50,
         isotope_error_range: tuple[int, int] = (0, 1),
         min_peptide_len: int = 6,
-        model_size_params: dict | None = None,
-        model_params: dict | None = None,
+        model_size_params: dict = {},
+        model_params: dict = {},
         warmup_iters: int = 100_000,
         cosine_schedule_period_iters: int = 600_000,
         model_name: str = "llama",
@@ -59,18 +59,18 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
         self.warmup_iters = warmup_iters
         self.cosine_schedule_period_iters = cosine_schedule_period_iters
 
-        if model_params["peak_encoder"]:  # type: ignore[attr-defined]
+        if model_params["peak_encoder"]:
             self.peak_encoder = PeakEncoder(
-                dim_model=model_size_params["hidden_size"],  # type: ignore[attr-defined]
+                dim_model=model_size_params["hidden_size"],
                 dim_intensity=dim_intensity,
-                learned_intensity_encoding=model_params["learned_intensity_encoding"],  # type: ignore[attr-defined]
+                learned_intensity_encoding=model_params["learned_intensity_encoding"],
             )
         else:
-            self.peak_encoder = torch.nn.Linear(2, model_size_params["hidden_size"])  # type: ignore[attr-defined]
+            self.peak_encoder = torch.nn.Linear(2, model_size_params["hidden_size"])
         self.mass_encoder = FloatEncoder(
-            dim_model=model_size_params["hidden_size"],  # type: ignore[attr-defined]
+            dim_model=model_size_params["hidden_size"],
         )
-        self.charge_encoder = torch.nn.Embedding(max_charge, model_size_params["hidden_size"])  # type: ignore[attr-defined]
+        self.charge_encoder = torch.nn.Embedding(max_charge, model_size_params["hidden_size"])
 
         ### Model init
         vocab_params = {
@@ -106,7 +106,7 @@ class SpectrumDecoder(pl.LightningModule, DeNovoModel):
                     **kwargs,
                 ),
             )
-        self.peptide_encoder = torch.nn.Embedding(self.alphabet.vocab_size, model_size_params["hidden_size"])  # type: ignore[attr-defined]
+        self.peptide_encoder = torch.nn.Embedding(self.alphabet.vocab_size, model_size_params["hidden_size"])
         self.full_validation_inference = full_validation_inference
         self.val_metrics = get_batchable_metrics("val", self.alphabet)
         self.test_metrics = get_batchable_metrics("test", self.alphabet)
