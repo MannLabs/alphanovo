@@ -10,10 +10,6 @@ on:
       python-version:
         required: true
         type: string
-      needs-mono:
-        required: false
-        type: boolean
-        default: false
       install-script:
         required: true
         type: string
@@ -26,31 +22,17 @@ jobs:
     runs-on: ${{ inputs.os }}
     steps:
     - uses: actions/checkout@v4
-    - uses: conda-incubator/setup-miniconda@v3
+    - name: Install uv
+      uses: astral-sh/setup-uv@v6
       with:
-        miniconda-version: "latest"
-        auto-update-conda: true
-        python-version: ${{ inputs.python-version }}
-    - name: Setup pip cache
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ inputs.python-version }}-${{ hashFiles('**/requirements*.txt') }}
-    - name: Conda info
-      shell: bash -l {0}
-      run: conda info
-    - name: Install mono
-      if: ${{ inputs.needs-mono }}
-      shell: bash -l {0}
-      run: |
-        conda install mono
-    - name: Perform pip installation
-      shell: bash -l {0}
+        version: "latest"
+    - name: Set up Python ${{ inputs.python-version }}
+      run: uv python install ${{ inputs.python-version }}
+    - name: Install dependencies
       run: |
         cd misc
         . ./${{ inputs.install-script }}
     - name: Run tests
-      shell: bash -l {0}
       run: |
         cd tests
         ${{ inputs.test-script }}
