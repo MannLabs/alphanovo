@@ -214,7 +214,12 @@ class ModelRunner:
         toc = time.time()
         predictions = flatten_lists(predictions)
         predictions_df = pd.DataFrame(predictions)
-        if "truth" in predictions_df.columns:
+        for col in predictions_df.columns:
+            if predictions_df[col].apply(lambda x: isinstance(x, torch.Tensor)).any():
+                predictions_df[col] = predictions_df[col].apply(
+                    lambda x: x.tolist() if isinstance(x, torch.Tensor) else x
+                )
+        if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
             return Results(
                 metrics=metrics,
