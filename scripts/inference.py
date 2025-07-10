@@ -79,6 +79,14 @@ def main(config: DictConfig) -> None:
     Main function to run inference.
     """
     logger.info(f"Config: {OmegaConf.to_yaml(config)}")
+
+    if config.inference.model.checkpoint is None:
+        raise ValueError(
+            "Checkpoint is required for inference, add it with python inference.py inference.model.checkpoint=..."
+        )
+    if config.inference.peak_path is None:
+        raise ValueError("Peak path is required for inference, add it with python inference.py inference.peak_path=...")
+
     model_runner = ModelRunner(config)
     if Path(config.inference.peak_path).is_dir():
         hdf_files = list(config.inference.peak_path.glob("*.hdf"))
