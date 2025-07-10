@@ -197,7 +197,7 @@ class Results:
         else:
             raise ValueError("The provided path is a file. Expected a directory.")
         self.metrics.to_csv(path / filename)
-        self.predictions.to_csv(path / f"{self.name}_{self.timestamp}_predictions.csv")
+        self.predictions.to_csv(path / f"{self.name}_{self.timestamp}_predictions.csv", index=False)
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")
