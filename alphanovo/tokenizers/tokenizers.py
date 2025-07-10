@@ -240,7 +240,7 @@ class Alphabet:
 
     def decode(
         self,
-        indices: torch.Tensor | list[int],
+        indices: torch.Tensor,
         *,
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
