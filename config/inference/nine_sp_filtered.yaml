@@ -108,3 +108,5 @@ species:
       precursor_mass_ppm: 20
       fragment_ion_da: 0.02
     accession: PXD004424
+
+compute_metrics: true
