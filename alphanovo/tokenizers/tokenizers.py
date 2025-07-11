@@ -55,6 +55,11 @@ class Alphabet:
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
         self.idx_to_single_char = self._create_idx_to_single_char(self.idx_to_tok)
+        self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx)
+        self.modification_indices = torch.tensor([idx for tok, idx in self.tok_to_idx.items() if "@" in tok])
+        self.unmapped_modification_indices = {
+            idx for idx in self.modification_indices.tolist() if idx not in self.mod_to_unmod_idx
+        }
         self.token_masses = torch.zeros(self.vocab_size, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
@@ -109,6 +114,24 @@ class Alphabet:
             if i not in idx_to_tok:
                 idx_to_tok[i] = tok
         return idx_to_tok
+
+    def _create_mod_to_unmod_idx(self, tok_to_idx: dict[str, int]) -> dict[int, int]:
+        """
+        Create a mapping from modified tokens to their unmodified counterparts.
+        """
+        mod_to_unmod_idx = {}
+        for token, mod_idx in tok_to_idx.items():
+            if "@" in token:
+                parts = token.split("@")
+                if len(parts) > 1:
+                    unmod_part = parts[-1].strip("[]")
+                    if len(unmod_part) == 1 and "A" <= unmod_part <= "Z":
+                        unmod_token = unmod_part
+                        if unmod_token in tok_to_idx:
+                            unmod_idx = tok_to_idx[unmod_token]
+                            mod_to_unmod_idx[mod_idx] = unmod_idx
+
+        return mod_to_unmod_idx
 
     def _create_idx_to_mass(self, masses: dict[str, float]) -> dict[int, float]:
         idx_to_mass = {}
@@ -245,6 +268,7 @@ class Alphabet:
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
         to_single_char: bool = False,
+        remove_modifications: bool = False,
     ) -> str | list[str]:
         """
         Decode token indices back to a peptide sequence.
@@ -257,6 +281,8 @@ class Alphabet:
                 sequence. Defaults to False.
             to_single_char: Whether to convert tokens to their single character
                 equivalents. Defaults to False.
+            remove_modifications: Whether to remove modifications from the decoded
+                sequence. Defaults to False.
 
         Returns
         -------
@@ -266,6 +292,8 @@ class Alphabet:
             indices = self._remove_special_tokens(indices)
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
+        if remove_modifications:
+            indices = self._remove_modified_residues(indices)
 
         def _decode(indices: torch.Tensor) -> str:
             if to_single_char:
@@ -308,7 +336,7 @@ class Alphabet:
 
         return indices
 
-    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
+    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
         """
         Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
 
@@ -337,7 +365,7 @@ class Alphabet:
 
                 filtered_tokens.append(seq[seq_mask])
 
-            return filtered_tokens
+            return torch.stack(filtered_tokens)
         mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
 
         if self.eos_idx in tokens:
@@ -348,6 +376,24 @@ class Alphabet:
                 mask = mask & before_eos_mask
 
         return tokens[mask]
+
+    def _remove_modified_residues(self, indices: torch.Tensor) -> torch.Tensor:
+        """
+        This function does two things:
+        1. it swaps modified residues for their unmodified counterparts
+        2. it removes any modification token that does not have a corresponding unmodified residue
+        """
+        # 1. Swap modified residues for their unmodified counterparts
+        stripped_indices = indices.clone()
+        for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
+            stripped_indices[stripped_indices == mod_idx] = unmod_idx
+
+        # 2. Identify and remove modification tokens that do not correspond to a residue
+        mask = torch.ones_like(stripped_indices, dtype=torch.bool)
+        for idx in self.unmapped_modification_indices:
+            mask = mask & (stripped_indices != idx)
+
+        return stripped_indices[mask]
 
     def pad_to_length(
         self, tokens: torch.Tensor | list[torch.Tensor], length: int
