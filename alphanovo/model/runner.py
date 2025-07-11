@@ -48,7 +48,7 @@ from alphanovo.utils.callbacks import (
     SetEpoch,
     SystemResourceLogger,
 )
-from alphanovo.utils.data import Results, flatten_lists
+from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
 
@@ -213,12 +213,9 @@ class ModelRunner:
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
         predictions = flatten_lists(predictions)
-        predictions_df = pd.DataFrame(predictions)
-        for col in predictions_df.columns:
-            if predictions_df[col].apply(lambda x: isinstance(x, torch.Tensor)).any():
-                predictions_df[col] = predictions_df[col].apply(
-                    lambda x: x.tolist() if isinstance(x, torch.Tensor) else x
-                )
+
+        predictions_df = pd.DataFrame(predictions).applymap(_tensor_to_list)
+
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
             return Results(
