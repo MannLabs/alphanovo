@@ -29,6 +29,11 @@ def main(config: DictConfig) -> None:
     if config.inference.peak_path is None:
         raise ValueError("Peak path is required for inference, add it with python inference.py inference.peak_path=...")
 
+    if config.inference.output_path is None:
+        raise ValueError(
+            "Output path is required for inference, add it with python inference.py inference.output_path=..."
+        )
+
     model_runner = ModelRunner(config)
     if Path(config.inference.peak_path).is_dir():
         hdf_files = list(Path(config.inference.peak_path).glob("*.hdf"))
