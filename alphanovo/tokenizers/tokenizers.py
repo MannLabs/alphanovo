@@ -336,7 +336,7 @@ class Alphabet:
 
         return indices
 
-    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+    def _remove_special_tokens(self, tokens: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """
         Remove special tokens (CLS, PAD, EOS) from a tensor of token indices.
 
@@ -364,8 +364,7 @@ class Alphabet:
                         seq_mask = seq_mask & before_eos_mask
 
                 filtered_tokens.append(seq[seq_mask])
-
-            return torch.stack(filtered_tokens)
+            return filtered_tokens
         mask = (tokens != self.cls_idx) & (tokens != self.padding_idx) & (tokens != self.eos_idx)
 
         if self.eos_idx in tokens:
