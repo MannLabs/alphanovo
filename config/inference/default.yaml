@@ -10,3 +10,5 @@ isotope_error_range: [0, 1]
 min_peptide_len: 6
 
 compute_metrics: false
+
+output_path: null

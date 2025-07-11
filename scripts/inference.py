@@ -105,7 +105,7 @@ def main(config: DictConfig) -> None:
         .progress_apply(lambda x: "".join(x))
         .progress_apply(replace_mods)
     )
-    results.save(Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/alphanovo/"))
+    results.save(Path(config.inference.output_path))
 
 
 if __name__ == "__main__":
