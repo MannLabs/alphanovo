@@ -89,7 +89,7 @@ def main(config: DictConfig) -> None:
 
     model_runner = ModelRunner(config)
     if Path(config.inference.peak_path).is_dir():
-        hdf_files = list(config.inference.peak_path.glob("*.hdf"))
+        hdf_files = list(Path(config.inference.peak_path).glob("*.hdf"))
     else:
         hdf_files = [config.inference.peak_path]
 
