@@ -14,9 +14,14 @@ from typing import Any
 import joblib
 import pandas as pd
 import pytz
+import torch
 from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
+
+
+def _tensor_to_list(val: torch.Tensor | list) -> list:
+    return val.tolist() if isinstance(val, torch.Tensor) else val
 
 
 def batched(iterable: Iterable[Any], n: int) -> Generator[tuple[Any, ...], None, None]:
