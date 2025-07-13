@@ -116,8 +116,9 @@ def preprocess_spectrum(  # noqa: PLR0913
     if len(spectrum.mz) == 0:
         failed_preprocessing = True
         logger.warning("No peaks remain after intensity filtering.")
+
     if failed_preprocessing:
-        spectrum = sus.MsmsSpectrum("", precursor_mz, precursor_charge, mzs, intensities)
+        return np.array([1]), np.array([1])
 
     spectrum.scale_intensity("root", 1)
     norm_intens = spectrum.intensity / np.linalg.norm(spectrum.intensity)
@@ -239,15 +240,9 @@ def load_speclibs(
         fragment_columns,
     )
 
-    from rich.progress import (
-        BarColumn,
-        MofNCompleteColumn,
-        Progress,
-        TaskProgressColumn,
-        TextColumn,
-        TimeElapsedColumn,
-        TimeRemainingColumn,
-    )
+    from rich.progress import (BarColumn, MofNCompleteColumn, Progress,
+                               TaskProgressColumn, TextColumn,
+                               TimeElapsedColumn, TimeRemainingColumn)
 
     precursor_idx = 0
     fragment_idx = 0
