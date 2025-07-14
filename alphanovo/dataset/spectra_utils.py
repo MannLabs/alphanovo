@@ -240,9 +240,15 @@ def load_speclibs(
         fragment_columns,
     )
 
-    from rich.progress import (BarColumn, MofNCompleteColumn, Progress,
-                               TaskProgressColumn, TextColumn,
-                               TimeElapsedColumn, TimeRemainingColumn)
+    from rich.progress import (
+        BarColumn,
+        MofNCompleteColumn,
+        Progress,
+        TaskProgressColumn,
+        TextColumn,
+        TimeElapsedColumn,
+        TimeRemainingColumn,
+    )
 
     precursor_idx = 0
     fragment_idx = 0
