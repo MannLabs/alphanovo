@@ -265,6 +265,7 @@ class PeptideDecoder(nn.Module):
 
         # Prepare mass and charge
         masses = self.mass_encoder(precursors[:, None, 0])
+        # Clamp charge values to valid range (1 to max_charge)
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.charge_encoder.num_embeddings)
         charges = self.charge_encoder(charges_int - 1)
         precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)

@@ -102,23 +102,19 @@ def preprocess_spectrum(  # noqa: PLR0913
     """Remove noise peaks and intensities, normalise and return (mzs, intensities)."""
     spectrum = sus.MsmsSpectrum("", precursor_mz, precursor_charge, mzs, intensities)
     spectrum.set_mz_range(min_mz, max_mz)
-    failed_preprocessing = False
     if len(spectrum.mz) == 0:
-        failed_preprocessing = True
         logger.warning("No peaks remain after setting m/z range.")
+        return np.array([0]), np.array([0])
 
     spectrum.remove_precursor_peak(remove_precursor_tol, "Da")
     if len(spectrum.mz) == 0:
-        failed_preprocessing = True
         logger.warning("No peaks remain after removing precursor peak.")
+        return np.array([0]), np.array([0])
 
     spectrum.filter_intensity(min_intensity, n_peaks)
     if len(spectrum.mz) == 0:
-        failed_preprocessing = True
         logger.warning("No peaks remain after intensity filtering.")
-
-    if failed_preprocessing:
-        return np.array([1]), np.array([1])
+        return np.array([0]), np.array([0])
 
     spectrum.scale_intensity("root", 1)
     norm_intens = spectrum.intensity / np.linalg.norm(spectrum.intensity)
