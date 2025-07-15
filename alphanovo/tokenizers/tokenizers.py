@@ -9,12 +9,7 @@ from __future__ import annotations
 import torch
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphanovo.constants import (
-    MASS_EQUIVALENCES,
-    MASSES,
-    SMILES_EQUIVALENCES,
-    TOKENS,
-)
+from alphanovo.constants import MASS_EQUIVALENCES, MASSES, SMILES_EQUIVALENCES, TOKENS
 
 
 class Alphabet:
@@ -56,7 +51,9 @@ class Alphabet:
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
         self.idx_to_single_char = self._create_idx_to_single_char(self.idx_to_tok)
         self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx)
-        self.modification_indices = torch.tensor([idx for tok, idx in self.tok_to_idx.items() if "@" in tok])
+        self.modification_indices = torch.tensor(
+            [idx for tok, idx in self.tok_to_idx.items() if "@" in tok and tok not in self.smiles_equivalences]
+        )
         self.unmapped_modification_indices = {
             idx for idx in self.modification_indices.tolist() if idx not in self.mod_to_unmod_idx
         }
@@ -121,16 +118,14 @@ class Alphabet:
         """
         mod_to_unmod_idx = {}
         for token, mod_idx in tok_to_idx.items():
+            if token in self.smiles_equivalences:
+                continue
             if "@" in token:
                 parts = token.split("@")
-                if len(parts) > 1:
-                    unmod_part = parts[-1].strip("[]")
-                    if len(unmod_part) == 1 and "A" <= unmod_part <= "Z":
-                        unmod_token = unmod_part
-                        if unmod_token in tok_to_idx:
-                            unmod_idx = tok_to_idx[unmod_token]
-                            mod_to_unmod_idx[mod_idx] = unmod_idx
-
+                unmod_token = parts[-1].strip("]")
+                if len(unmod_token) == 1 and mod_idx not in self.smiles_equivalences:
+                    unmod_idx = tok_to_idx[unmod_token]
+                    mod_to_unmod_idx[mod_idx] = unmod_idx
         return mod_to_unmod_idx
 
     def _create_idx_to_mass(self, masses: dict[str, float]) -> dict[int, float]:
