@@ -9,7 +9,7 @@
 #SBATCH --output=./logs/slurm_logs/immuno_%A_%a.out
 #SBATCH --error=./logs/slurm_logs/immuno_%A_%a.err
 source ~/.bashrc
-conda activate alphanovo
+source .venv/bin/activate
 cd ~/alphanovo
 
 HDF_DIR=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/PXD006939/hdf/
