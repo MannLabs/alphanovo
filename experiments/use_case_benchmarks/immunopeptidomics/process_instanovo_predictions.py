@@ -15,7 +15,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import torch
 from loguru import logger
 from tqdm import tqdm
 
@@ -25,17 +24,6 @@ from alphanovo.utils.evals.eval_instanovo_predictions import _load_instanovo_pre
 from alphanovo.utils.evals.external_model_helpers import tokenize_sequences
 
 alphabet = Alphabet(TOKENS)
-
-
-def _decode(indices: torch.Tensor) -> str:
-    indices_processed = alphabet._remove_special_tokens(indices)
-    if not isinstance(indices_processed, torch.Tensor):
-        logger.warning(f"Skipping decoding for a token, _remove_special_tokens returned a list: {indices_processed}")
-        return ""
-    indices = indices_processed
-    indices = alphabet._remove_modified_residues(indices)
-    indices = alphabet._decode_to_mass_equivalent(indices)
-    return "".join(alphabet.idx_to_tok[int(i.item())] for i in indices)
 
 
 def main() -> None:
@@ -57,6 +45,7 @@ def main() -> None:
 
     dfs = []
     for file in tqdm(files_to_process, desc="Reading InstaNovo files"):
+        df = pd.read_csv(file)
         result = _load_instanovo_predictions_helper(str(file), "transformer_predictions")
         if result is None:
             continue
@@ -69,19 +58,16 @@ def main() -> None:
         else:
             logger.warning(f"No confidence tensor found for {file}")
         tokens = tokenize_sequences(sequences, mods, mod_sites)
-        demod_seqs = [_decode(t) for t in tokens]
-        df = pd.DataFrame({"peptide_prediction_detokenized_demodified": demod_seqs})
+        df["peptide_prediction_detokenized_demodified"] = [
+            alphabet.decode(t, remove_special_tokens=True, remove_modifications=True) for t in tokens
+        ]
+        df["file_name"] = file.stem
         dfs.append(df)
     instanovo_df = pd.concat(dfs, ignore_index=True)
     if instanovo_df.empty:
         print("No valid prediction data found; nothing to process.")
         return
-    value_counts = instanovo_df.peptide_prediction_detokenized_demodified.value_counts()
-    unique_peptides = instanovo_df.peptide_prediction_detokenized_demodified.dropna().unique().tolist()
-    output_dir = Path("/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/")
-    value_counts.to_csv(output_dir / "instanovo_peptide_demodified_value_counts.csv")
-    with open(output_dir / "instanovo_peptide_demodified_unique.txt", "w") as f:
-        f.writelines(p + "\n" for p in unique_peptides)
+    instanovo_df.to_csv("/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/instanovo_df.csv", index=False)
 
 
 if __name__ == "__main__":
