@@ -1,3 +1,15 @@
+"""Processes and summarizes AlphaNovo immunopeptidomics predictions.
+
+This script performs the following steps:
+- Finds AlphaNovo prediction files (`_predictions.csv`) that have a corresponding InstaNovo prediction.
+- Loads predictions and filters them by a confidence score of > 0.5.
+- Decodes the sequences from token indices into de-modified, plain peptide sequences.
+- Aggregates the de-modified peptides from all processed files.
+- Outputs two summary files:
+    - A CSV file with the frequency counts of each unique de-modified peptide.
+    - A text file listing each unique de-modified peptide.
+"""
+
 import ast
 from pathlib import Path
 
