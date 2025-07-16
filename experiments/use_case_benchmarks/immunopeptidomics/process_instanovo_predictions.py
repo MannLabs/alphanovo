@@ -2,12 +2,9 @@
 
 This script performs the following steps:
 - Finds InstaNovo prediction files (`.csv`) that have a corresponding AlphaNovo prediction.
-- Loads predictions and filters them by a confidence threshold of > 0.5.
 - Decodes the sequences to remove any modifications, yielding plain peptide sequences.
 - Aggregates the de-modified peptides from all processed files.
-- Outputs two summary files:
-    - A CSV file with the frequency counts of each unique de-modified peptide.
-    - A text file listing each unique de-modified peptide.
+- Outputs a CSV file with all the predictions.
 """
 
 import sys
@@ -50,17 +47,14 @@ def main() -> None:
         if result is None:
             continue
         sequences, mods, mod_sites, conf_tensor = result
-        if conf_tensor is not None:
-            conf_array = np.exp(conf_tensor.numpy())
-            sequences = [seq for seq, conf in zip(sequences, conf_array, strict=False) if conf > 0.5]
-            mods = [mod for mod, conf in zip(mods, conf_array, strict=False) if conf > 0.5]
-            mod_sites = [site for site, conf in zip(mod_sites, conf_array, strict=False) if conf > 0.5]
-        else:
-            logger.warning(f"No confidence tensor found for {file}")
+        conf_array = np.exp(conf_tensor.numpy())
         tokens = tokenize_sequences(sequences, mods, mod_sites)
         df["peptide_prediction_detokenized_demodified"] = [
             alphabet.decode(t, remove_special_tokens=True, remove_modifications=True) for t in tokens
         ]
+        df["confidence"] = conf_array
+        df["modifications"] = mods
+        df["modification_sites"] = mod_sites
         df["file_name"] = file.stem
         dfs.append(df)
     instanovo_df = pd.concat(dfs, ignore_index=True)
