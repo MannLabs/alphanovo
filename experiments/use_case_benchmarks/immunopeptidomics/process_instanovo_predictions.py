@@ -52,6 +52,7 @@ def main() -> None:
         df["peptide_prediction_detokenized_demodified"] = [
             alphabet.decode(t, remove_special_tokens=True, remove_modifications=True) for t in tokens
         ]
+        df["tokens"] = tokens
         df["confidence"] = conf_array
         df["modifications"] = mods
         df["modification_sites"] = mod_sites
