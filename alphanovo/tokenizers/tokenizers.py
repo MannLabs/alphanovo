@@ -380,12 +380,10 @@ class Alphabet:
         1. it swaps modified residues for their unmodified counterparts
         2. it removes any modification token that does not have a corresponding unmodified residue
         """
-        # 1. Swap modified residues for their unmodified counterparts
         stripped_indices = indices.clone()
         for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
             stripped_indices[stripped_indices == mod_idx] = unmod_idx
 
-        # 2. Identify and remove modification tokens that do not correspond to a residue
         mask = torch.ones_like(stripped_indices, dtype=torch.bool)
         for idx in self.unmapped_modification_indices:
             mask = mask & (stripped_indices != idx)
