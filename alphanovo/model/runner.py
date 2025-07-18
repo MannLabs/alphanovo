@@ -215,6 +215,7 @@ class ModelRunner:
                 runtime=timedelta(seconds=toc - tic),
             )
         return Results(
+            metrics=None,
             predictions=predictions_df,
             name=name,
             runtime=timedelta(seconds=toc - tic),
