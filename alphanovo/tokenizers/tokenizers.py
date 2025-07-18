@@ -50,7 +50,7 @@ class Alphabet:
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
         self.idx_to_single_char = self._create_idx_to_single_char(self.idx_to_tok)
-        self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx)
+        self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx, self.smiles_equivalences)
         self.modification_indices = torch.tensor(
             [idx for tok, idx in self.tok_to_idx.items() if "@" in tok and tok not in self.smiles_equivalences]
         )
@@ -61,7 +61,8 @@ class Alphabet:
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
 
-    def _create_tok_to_idx(self, tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:
+    @staticmethod
+    def _create_tok_to_idx(tokens: list[str], smiles_equivalences: dict[str, str]) -> dict[str, int]:
         """
         Create a mapping from tokens to indices, handling token equivalences.
         This returns a contiguously mapping from tokens to indices.
@@ -95,7 +96,8 @@ class Alphabet:
 
         return tok_to_idx
 
-    def _create_idx_to_tok(self, tok_to_idx: dict[str, int]) -> dict[int, str]:
+    @staticmethod
+    def _create_idx_to_tok(tok_to_idx: dict[str, int]) -> dict[int, str]:
         """
         Create a mapping from indices to tokens.
 
@@ -112,18 +114,19 @@ class Alphabet:
                 idx_to_tok[i] = tok
         return idx_to_tok
 
-    def _create_mod_to_unmod_idx(self, tok_to_idx: dict[str, int]) -> dict[int, int]:
+    @staticmethod
+    def _create_mod_to_unmod_idx(tok_to_idx: dict[str, int], smiles_equivalences: dict[str, str]) -> dict[int, int]:
         """
         Create a mapping from modified tokens to their unmodified counterparts.
         """
         mod_to_unmod_idx = {}
         for token, mod_idx in tok_to_idx.items():
-            if token in self.smiles_equivalences:
+            if token in smiles_equivalences:
                 continue
             if "@" in token:
                 parts = token.split("@")
                 unmod_token = parts[-1].strip("]")
-                if len(unmod_token) == 1 and mod_idx not in self.smiles_equivalences:
+                if len(unmod_token) == 1 and mod_idx not in smiles_equivalences:
                     unmod_idx = tok_to_idx[unmod_token]
                     mod_to_unmod_idx[mod_idx] = unmod_idx
         return mod_to_unmod_idx
