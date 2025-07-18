@@ -155,6 +155,10 @@ class PeptideRecovery(AbstractPeptideMetric):
     def is_batchable(self) -> bool:
         return True
 
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def update(
         self,
         preds: torch.Tensor,
@@ -246,6 +250,10 @@ class PeptideLevenshtein(AbstractPeptideMetric):
     def is_batchable(self) -> bool:
         return True
 
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def update(
         self,
         preds: torch.Tensor,
@@ -323,6 +331,10 @@ class PeptideJaccard(AbstractPeptideMetric):
     def is_batchable(self) -> bool:
         return True
 
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def update(
         self,
         preds: torch.Tensor,
@@ -391,6 +403,10 @@ class PeptideJaccardCount(AbstractPeptideMetric):
     @property
     def is_batchable(self) -> bool:
         return True
+
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
 
     def update(
         self,
@@ -464,6 +480,14 @@ class AminoAcidMetric(AbstractPeptideMetric):
     @property
     def is_batchable(self) -> bool:
         return True
+
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
 
     def _compute_sequence_metric(self, pred: torch.Tensor, tgt: torch.Tensor) -> torch.Tensor:
         """Compute metric for a single sequence pair after masking padding tokens.
@@ -572,6 +596,10 @@ class MassMetrics(AbstractPeptideMetric):
     @property
     def is_batchable(self) -> bool:
         return True
+
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
 
     def update(
         self,
@@ -704,6 +732,10 @@ class MassAUC(MassMetrics):
     def is_batchable(self) -> bool:
         return False
 
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def calc_auc(
         self,
         targs: torch.Tensor,
@@ -791,6 +823,10 @@ class MassRecallAtFDR(MassMetrics):
 
     @property
     def is_batchable(self) -> bool:
+        return False
+
+    @property
+    def handles_multi_predictions(self) -> bool:
         return False
 
     def find_recall_at_fdr(
@@ -882,6 +918,10 @@ class MassPrecisionRecall(MassMetrics):
     def is_batchable(self) -> bool:
         return False
 
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def update(
         self,
         preds: torch.Tensor | list[torch.Tensor],
@@ -948,6 +988,10 @@ class MassPrecisionRecallBatched(MassMetrics):
     def is_batchable(self) -> bool:
         return True
 
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def update(
         self,
         preds: torch.Tensor | list[torch.Tensor],
@@ -998,6 +1042,10 @@ class MassPrecisionRecallBatched(MassMetrics):
 
 
 class MassMatchesPrecursor(MassMetrics):
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
+
     def __init__(
         self,
         alphabet: Alphabet,
@@ -1213,6 +1261,10 @@ class MassER(MassMetrics):
     @property
     def is_batchable(self) -> bool:
         return True
+
+    @property
+    def handles_multi_predictions(self) -> bool:
+        return False
 
     def update(
         self,

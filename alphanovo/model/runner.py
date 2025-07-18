@@ -28,10 +28,22 @@ from omegaconf import DictConfig
 from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.model.decoder import SpectrumDecoder
-from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
-from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SetEpoch, SystemResourceLogger
+from alphanovo.model.decoder.decoder import DecoderOnlyModel
+from alphanovo.model.encoder_decoder.alphanovo import EncoderDecoderModel
+from alphanovo.model.evaluate import (
+    get_batchable_metrics,
+    get_unbatchable_metrics,
+)
+from alphanovo.tokenizers import (
+    Alphabet,
+)
+from alphanovo.utils.callbacks import (
+    LogDecodedPeptides,
+    MemoryUsage,
+    SaveOnPreemption,
+    SetEpoch,
+    SystemResourceLogger,
+)
 from alphanovo.utils.data import Results, _tensor_to_list, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
 
@@ -366,7 +378,7 @@ class ModelRunner:
             model_class = Casanovo
         elif self.config.model.name in ["llama", "gpt2"]:
             # TODO: add llama logic here
-            model_class = SpectrumDecoder
+            model_class = DecoderOnlyModel
             model_params = {
                 "dim_intensity": self.config.model.dim_intensity,
                 "max_length": self.config.model.max_length,
@@ -383,6 +395,11 @@ class ModelRunner:
             }
             loaded_model_params = {}
             model_params.update(loaded_model_params)
+        elif self.config.model.name == "encoder_decoder":
+            model_class = EncoderDecoderModel
+            model_params = {
+                "alphabet": self.alphabet,
+            }
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
