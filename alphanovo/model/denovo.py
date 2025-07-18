@@ -3,8 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-from torch.nn import functional as F  # noqa: N812
-from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.batch_types import BatchDict
 
@@ -32,37 +30,8 @@ class DeNovoModel:
                 f"Mismatch between true ({peptide_truth.shape[0]}) and predicted ({len(peptides_pred)}) peptide counts"
             )
 
-        if peptides_pred is None or peptide_truth is None:
-            raise ValueError("Predictions or truth is None")
-
         if peptides_pred.numel() == 0 or peptide_truth.numel() == 0:
             raise ValueError("Skipping metrics calculation: predictions or truth is empty")
-            return
-
-        if (peptides_pred == self.alphabet.padding_idx).all() or (peptide_truth == self.alphabet.padding_idx).all():
-            raise ValueError("Skipping metrics calculation: predictions or truth contains only padding tokens")
-            return
-
-        peptide_truth_list = list(peptide_truth)
-
-        peptide_truth = pad_sequence(peptide_truth_list, batch_first=True, padding_value=self.padding_idx)
-
-        peptides_pred = pad_sequence(peptides_pred, batch_first=True, padding_value=self.padding_idx)
-
-        max_len = max(peptide_truth.shape[1], peptides_pred.shape[1])
-        if peptide_truth.shape[1] < max_len:
-            peptide_truth = F.pad(
-                peptide_truth,
-                (0, max_len - peptide_truth.shape[1]),
-                value=self.padding_idx,
-            )
-
-        if peptides_pred.shape[1] < max_len:
-            peptides_pred = F.pad(
-                peptides_pred,
-                (0, max_len - peptides_pred.shape[1]),
-                value=self.padding_idx,
-            )
 
         for name, metric in metrics.items():
             metric.update(
