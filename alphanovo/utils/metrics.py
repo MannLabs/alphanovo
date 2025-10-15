@@ -485,10 +485,6 @@ class AminoAcidMetric(AbstractPeptideMetric):
     def handles_multi_predictions(self) -> bool:
         return False
 
-    @property
-    def handles_multi_predictions(self) -> bool:
-        return False
-
     def _compute_sequence_metric(self, pred: torch.Tensor, tgt: torch.Tensor) -> torch.Tensor:
         """Compute metric for a single sequence pair after masking padding tokens.
 
