@@ -395,7 +395,7 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
             sync_dist=True,
             prog_bar=True,
         )
-        return {"loss": valid_loss, "pred": peptides_pred}
+        return {"loss": valid_loss, "pred": pred}
 
     def test_step(
         self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args
