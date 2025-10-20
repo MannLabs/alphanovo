@@ -486,7 +486,7 @@ class Alphabet:
             (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx)
         )
 
-        per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()
+        per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()  # type: ignore[attr-defined]
 
         sequence_mass = per_token_mass.sum() + MASS_H2O
 
