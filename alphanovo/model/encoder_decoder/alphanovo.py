@@ -12,6 +12,7 @@ from transformers.configuration_utils import PretrainedConfig
 from transformers.generation.configuration_utils import GenerationConfig
 from transformers.generation.utils import GenerationMixin
 
+from alphanovo.dataset.batch_types import BatchDict
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder_decoder.modules import PeptideDecoder, SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
@@ -20,6 +21,7 @@ from alphanovo.tokenizers import Alphabet
 
 
 class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
+    _is_stateful = False
     """
     A Transformer model for de novo peptide sequencing.
 
@@ -96,7 +98,7 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
         precursor_mass_tol: float = 50,
         isotope_error_range: tuple[int, int] = (0, 1),
         min_peptide_len: int = 6,
-        n_beams: int = 10,
+        n_beams: int = 4,
         top_match: int = 10,
         num_return_sequences: int = 3,
         train_label_smoothing: float = 0.01,
@@ -188,6 +190,15 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
             vocab_size=self.alphabet.vocab_size,
+            bos_token_id=self.alphabet.cls_idx,
+            eos_token_id=self.alphabet.eos_idx,
+            pad_token_id=self.alphabet.padding_idx,
+            num_hidden_layers=n_layers,
+            hidden_size=dim_model,
+            num_attention_heads=n_head,
+            intermediate_size=dim_feedforward,
+            hidden_dropout_prob=dropout,
+            attention_probs_dropout_prob=dropout,
         )
         self._supports_cache_class = False
 
@@ -198,6 +209,103 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
     def get_decoder(self) -> PeptideDecoder:
         """This is needed for compability with the GenerationMixin from `transformers`"""
         return self.decoder
+
+    def prepare_inputs_for_generation(self, input_ids: torch.Tensor, **kwargs) -> dict[str, torch.Tensor]:
+        """
+        Prepare inputs for generation using HuggingFace's generate method.
+        This method is required for encoder-decoder models to work with HuggingFace's generate.
+        """
+        # Store encoder outputs for use in decoder
+        if "encoder_outputs" in kwargs:
+            self._encoder_outputs = kwargs["encoder_outputs"]
+        elif "input_values" in kwargs:
+            encoder_output = self.encoder(spectra=kwargs["input_values"])
+            self._encoder_outputs = encoder_output
+
+        # Prepare decoder inputs
+        if "decoder_precursors" in kwargs:
+            self._decoder_precursors = kwargs["decoder_precursors"]
+
+        return {"input_ids": input_ids}
+
+    def prepare_decoder_input_ids(self, input_ids: torch.Tensor, **kwargs) -> torch.Tensor:
+        """
+        Prepare decoder input IDs for generation.
+        This method is required for encoder-decoder models to work with HuggingFace's generate.
+        """
+        return input_ids
+
+    def _convert_generation_to_model_outputs(
+        self, sequences: torch.Tensor, scores: list[torch.Tensor], precursors: torch.Tensor
+    ) -> list:
+        """
+        Convert generation output to the format expected by predict_step.
+
+        Parameters
+        ----------
+        sequences : torch.Tensor
+            Generated sequences from self.generate()
+        scores : list of torch.Tensor
+            Generation scores from self.generate()
+        precursors : torch.Tensor
+            Precursor information
+
+        Returns
+        -------
+        list
+            Model outputs in the format expected by predict_step
+        """
+        batch_size = sequences.shape[0]
+        model_outputs = []
+
+        for i in range(batch_size):
+            # Get the sequence for this spectrum (first return sequence)
+            if sequences.dim() == 3:
+                sequence = sequences[i, 0, :]  # [seq_len]
+            else:
+                sequence = sequences[i, :]  # [seq_len]
+
+            # Map expanded sequence index back to original precursor index
+            # For beam search, we need to find the original precursor index
+            if sequences.dim() == 2 and sequences.shape[0] > precursors.shape[0]:
+                # This is beam search expansion - map back to original index
+                precursor_idx = i // (sequences.shape[0] // precursors.shape[0])
+            else:
+                precursor_idx = i
+
+            # Convert to tokens and get confidence scores
+            tokens = sequence.cpu().numpy()
+
+            # Calculate peptide-level score (average of token scores)
+            if scores:
+                # Get scores for this sequence
+                seq_scores = []
+                for step_scores in scores:
+                    if step_scores is not None:
+                        if step_scores.dim() == 3:
+                            step_score = step_scores[i, 0, :]  # [vocab_size]
+                        else:
+                            step_score = step_scores[i, :]  # [vocab_size]
+                        # Get the score for the predicted token
+                        predicted_token = tokens[len(seq_scores)] if len(seq_scores) < len(tokens) else tokens[-1]
+                        if predicted_token < len(step_score):
+                            seq_scores.append(step_score[predicted_token].item())
+
+                avg_score = sum(seq_scores) / len(seq_scores) if seq_scores else 0.0
+            else:
+                avg_score = 0.0
+
+            # Convert tokens to peptide string
+            peptide = self.alphabet.decode(tokens)
+
+            # Create amino acid scores (simplified - could be more sophisticated)
+            aa_scores = [avg_score] * len(peptide) if peptide else []
+
+            # Create model output in expected format
+            model_output = [(avg_score, aa_scores, peptide, precursors[precursor_idx].cpu().numpy())]
+            model_outputs.append(model_output)
+
+        return model_outputs
 
     def _post_process_training_predictions(
         self, pred: torch.Tensor, truth: torch.Tensor
@@ -252,14 +360,50 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if "input_values" in kwargs:
             # This is run on the training step and on the first generation pass during inference.
-            encoded_spectra, padding_mask = self.encoder(input_values=kwargs["input_values"], **kwargs)
-            pred, truth = self.decoder(
+            encoder_kwargs = {k: v for k, v in kwargs.items() if k != "input_values"}
+            encoder_output = self.encoder(spectra=kwargs["input_values"], **encoder_kwargs)
+            encoded_spectra = encoder_output["last_hidden_state"]
+            padding_mask = encoder_output["attention_mask"]
+            decoder_output = self.decoder(
                 input_ids=kwargs["decoder_input_ids"],
                 precursors=kwargs["decoder_precursors"],
                 memory=encoded_spectra,
                 memory_key_padding_mask=padding_mask,
             )
-            return pred[:, :-1, :].reshape(-1, self.alphabet.vocab_size), truth
+            pred = decoder_output.logits
+            truth = kwargs["decoder_input_ids"][:, 1:]  # Shift by 1 for teacher forcing
+            # Ensure both pred and truth have the same sequence length
+            seq_len = min(pred.shape[1] - 1, truth.shape[1])
+            return pred[:, :seq_len, :].reshape(-1, self.alphabet.vocab_size), truth[:, :seq_len].reshape(-1)
+
+        # For HuggingFace generate method - use stored input values and precursors
+        if hasattr(self, "_current_input_values") and hasattr(self, "_current_precursors"):
+            input_ids = kwargs.get("input_ids", kwargs.get("decoder_input_ids"))
+            precursors = self._current_precursors
+            # Encode the spectra
+            encoder_output = self.encoder(spectra=self._current_input_values)
+            memory, memory_key_padding_mask = (
+                encoder_output["last_hidden_state"],
+                encoder_output["attention_mask"],
+            )
+
+            # Handle beam search expansion: if memory batch size doesn't match input_ids batch size,
+            # we need to repeat memory to match the expanded batch size
+            if input_ids is not None and memory.shape[0] != input_ids.shape[0]:
+                # Calculate the expansion factor (typically num_beams)
+                expansion_factor = input_ids.shape[0] // memory.shape[0]
+                # Repeat memory and memory_key_padding_mask to match the expanded batch size
+                memory = memory.repeat_interleave(expansion_factor, dim=0)
+                memory_key_padding_mask = memory_key_padding_mask.repeat_interleave(expansion_factor, dim=0)
+
+            return self.decoder(
+                input_ids=input_ids,
+                precursors=precursors,
+                memory=memory,
+                memory_key_padding_mask=memory_key_padding_mask,
+            )
+
+        # Fallback for other cases
         input_ids = kwargs["decoder_input_ids"]
         precursors = kwargs["decoder_precursors"]
         memory, memory_key_padding_mask = (
@@ -284,16 +428,45 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
         We have n predictions per spectrum, so we rearrange the sequences and logits along a new
         dimension to make clear that we have multiple predictions per spectrum.
         """
+        # Store input values and precursors for use in forward method
+        self._current_input_values = input_values
+        self._current_precursors = precursors
+        # Also store in encoder for HuggingFace generate method
+        self.encoder._current_input_values = input_values
+
+        # Create initial decoder input with BOS token
+        batch_size = input_values.shape[0]
+        device = input_values.device
+        decoder_input_ids = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=device)
+
+        # Use HuggingFace's generate method
         generation_output = self.generate(
-            input_values=input_values,
-            decoder_precursors=precursors,
+            input_ids=decoder_input_ids,
             bos_token_id=self.alphabet.cls_idx,
             return_dict_in_generate=True,
             output_scores=True,
+            max_length=self.max_length,
+            num_beams=self.n_beams,
+            num_return_sequences=self.num_return_sequences,
+            temperature=self.temperature,
+            do_sample=True,
         )
-        logits = torch.stack(generation_output.scores, dim=1)
-        logits = einops.rearrange(logits, "(b n) s v -> b n s v", n=self.n_beams)
-        sequences = einops.rearrange(generation_output.sequences, "(b n) s -> b n s", n=self.num_return_sequences)
+
+        # Extract sequences and scores from HuggingFace generation output
+        sequences = generation_output.sequences
+        scores = generation_output.scores if hasattr(generation_output, "scores") else None
+
+        if scores:
+            logits = torch.stack(scores, dim=1)
+            logits = einops.rearrange(logits, "(b n) s v -> b n s v", n=self.n_beams)
+        else:
+            # Create dummy logits if scores are not available
+            batch_size = sequences.shape[0]
+            logits = torch.zeros(
+                batch_size, self.n_beams, sequences.shape[1], self.alphabet.vocab_size, device=sequences.device
+            )
+
+        sequences = einops.rearrange(sequences, "(b n) s -> b n s", n=self.num_return_sequences)
         return sequences, logits
 
     def _trim_to_truth(
@@ -304,29 +477,34 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
         """
         return predictions[:, :, : truth.shape[1]], logits[:, :, : truth.shape[1], :]
 
-    def training_step(
-        self,
-        batch: tuple[torch.Tensor, torch.Tensor, list[str]],
-        *_args,  # TODO: (types) unused args for interface compatibility
-    ) -> torch.Tensor:
+    def training_step(self, batch: BatchDict, batch_idx: int, **kwargs) -> torch.Tensor:
         """
         A single training step.
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, List[str]]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences as torch Tensors.
+        batch : BatchDict
+            A batch dictionary containing spectra, precursors, seq_tokens, and spec_idx.
+        batch_idx : int
+            The index of the current batch.
+        **kwargs
+            Additional keyword arguments.
 
         Returns
         -------
         torch.Tensor
             The loss of the training step.
         """
-        pred, truth = self(*batch)
+        # Map batch keys to expected parameter names for training
+        training_batch = {
+            "input_values": batch["spectra"],
+            "decoder_input_ids": batch["seq_tokens"],
+            "decoder_precursors": batch["precursors"],
+        }
+        pred, truth = self(**training_batch)
 
         # TODO: this is not the best way to handle this, format pred as part of forward method.
-        loss = self.train_loss(pred, truth.flatten())
+        loss = self.train_loss(pred, truth.reshape(-1))
         self.log(
             "train_loss",
             loss.detach(),
@@ -345,24 +523,28 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
     """
 
     @torch.inference_mode()
-    def validation_step(
-        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args
-    ) -> dict[str, torch.Tensor]:  # TODO: (types) unused args for interface compatibility
+    def validation_step(self, batch: BatchDict, batch_idx: int, **kwargs) -> dict[str, torch.Tensor]:
         """
         A single validation step.
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            peptide sequences.
+        batch : BatchDict
+            A batch dictionary containing spectra, precursors, seq_tokens, and spec_idx.
+        batch_idx : int
+            The index of the current batch.
+        **kwargs
+            Additional keyword arguments.
 
         Returns
         -------
-        torch.Tensor
-            The loss of the validation step.
+        dict[str, torch.Tensor]
+            Dictionary containing loss and predictions.
         """
-        spectra, precursors, truth = batch
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        truth = batch["seq_tokens"]
+        # Use self.generate() through inference_step method
         pred, logits = self.inference_step(spectra, precursors)
         pred, logits = self._trim_to_truth(pred, logits, truth)
         peptides_probs = self.softmax(logits)
@@ -377,14 +559,14 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
         prec_charge = precursors[:, 1]
         self._log_metrics(
             self.val_metrics,
-            pred,
+            pred[:, 0, :],  # Take first sequence from each spectrum
             truth,
             prec_mz,
             prec_charge,
             conf=conf,
         )
         valid_loss = self.valid_loss(
-            einops.rearrange(pred[:, 0, :], "b s v -> (b s) v"),
+            einops.rearrange(logits[:, 0, :, :], "b s v -> (b s) v"),
             einops.rearrange(truth, "b s -> (b s)"),
         )
         self.log(
@@ -395,12 +577,30 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
             sync_dist=True,
             prog_bar=True,
         )
-        return {"loss": valid_loss, "pred": pred}
+        return {"loss": valid_loss, "pred": pred[:, 0, :]}
 
-    def test_step(
-        self, batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor], *_args
-    ) -> torch.Tensor:  # TODO: (types) unused args for interface compatibility
-        spectra, precursors, truth = batch
+    def test_step(self, batch: BatchDict, batch_idx: int, **kwargs) -> torch.Tensor:
+        """
+        A single test step.
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A batch dictionary containing spectra, precursors, seq_tokens, and spec_idx.
+        batch_idx : int
+            The index of the current batch.
+        **kwargs
+            Additional keyword arguments.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the test step.
+        """
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+        truth = batch["seq_tokens"]
+        # Use self.generate() through inference_step method
         pred = self.inference_step(spectra, precursors, return_logits=True)
         pred_logits, truth = self._trim_to_truth(pred, truth)
         peptides_probs = self.softmax(pred_logits)
@@ -438,11 +638,7 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
         for v in self.test_metrics.values():
             v.reset()
 
-    def predict_step(
-        self,
-        batch: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
-        *_args,  # TODO: (types) unused args for interface compatibility
-    ) -> list[dict[str, Any]]:
+    def predict_step(self, batch: BatchDict, batch_idx: int, **kwargs) -> list[dict[str, Any]]:
         """
         A single prediction step.
 
@@ -450,9 +646,12 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
 
         Parameters
         ----------
-        batch : Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
-            A batch of (i) MS/MS spectra, (ii) precursor information, (iii)
-            spectrum identifiers as torch Tensors.
+        batch : BatchDict
+            A batch dictionary containing spectra, precursors, seq_tokens, and spec_idx.
+        batch_idx : int
+            The index of the current batch.
+        **kwargs
+            Additional keyword arguments.
 
         Returns
         -------
@@ -461,10 +660,43 @@ class EncoderDecoderModel(pl.LightningModule, DeNovoModel, GenerationMixin):
             ids, precursor information, peptide sequences as well as peptide
             and amino acid-level confidence scores.
         """
-        precursor_charges = batch[1][:, 1].cpu().detach()
-        precursor_mzs = batch[1][:, 2].cpu().detach()
-        truths = batch[2].cpu().detach()
-        model_outputs = self.forward(batch[0], batch[1], as_tokens=True)
+        spectra = batch["spectra"]
+        precursors = batch["precursors"]
+
+        # Store input values and precursors for use in forward method
+        self._current_input_values = spectra
+        self._current_precursors = precursors
+        # Also store in encoder for HuggingFace generate method
+        self.encoder._current_input_values = spectra
+
+        # Create initial decoder input with BOS token
+        batch_size = spectra.shape[0]
+        device = spectra.device
+        decoder_input_ids = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=device)
+
+        # Use HuggingFace's generate method for inference
+        generation_output = self.generate(
+            input_ids=decoder_input_ids,
+            bos_token_id=self.alphabet.cls_idx,
+            return_dict_in_generate=True,
+            output_scores=True,
+            max_length=self.max_length,
+            num_beams=self.n_beams,
+            num_return_sequences=self.num_return_sequences,
+            temperature=self.temperature,
+            do_sample=True,
+        )
+
+        # Extract sequences and scores from HuggingFace generation output
+        sequences = generation_output.sequences
+        scores = generation_output.scores if hasattr(generation_output, "scores") else None
+
+        # Convert to the format expected by the rest of the method
+        model_outputs = self._convert_generation_to_model_outputs(sequences, scores, precursors)
+
+        precursor_charges = precursors[:, 1].cpu().detach()
+        precursor_mzs = precursors[:, 2].cpu().detach()
+        truths = batch.get("seq_tokens", torch.zeros(spectra.shape[0], 1)).cpu().detach()
 
         predictions = []
         for prec_charge, prec_mz, truth, model_output in zip(

@@ -1,5 +1,5 @@
-mpib_prefix: /Users/pjh/Documents/Git/alphanovo/data/
+mpib_prefix: ${oc.env:PWD}/data/
 training_data_path: ${data.mpib_prefix}/training/
-validation_data_path: ${data.mpib_prefix}/validation/
+validation_data_path: ${data.mpib_prefix}/filtered_validation/
 limit_loaded_files: 2
 dataset_type: spectra # uniform #spectra

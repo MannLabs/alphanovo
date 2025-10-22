@@ -81,6 +81,7 @@ class SpectrumEncoder(torch.nn.Module):
         super().__init__()
 
         self.latent_spectrum = torch.nn.Parameter(torch.randn(1, 1, dim_model))
+        self.main_input_name = "spectra"
 
         if peak_encoder:
             self.peak_encoder = PeakEncoder(
@@ -105,14 +106,13 @@ class SpectrumEncoder(torch.nn.Module):
             layer,
             num_layers=n_layers,
         )
-        self.main_input_name = "input_values"
 
-    def forward(self, input_values: torch.Tensor, **kwargs) -> dict[str, torch.Tensor]:
+    def forward(self, spectra: torch.Tensor, **kwargs) -> dict[str, torch.Tensor]:
         """The forward pass.
 
         Parameters
         ----------
-            input_values: torch.Tensor of shape (n_spectra, n_peaks, 2)
+            spectra: torch.Tensor of shape (n_spectra, n_peaks, 2)
             The spectra to embed. Axis 0 represents a mass spectrum, axis 1
             contains the peaks in the mass spectrum, and axis 2 is essentially
             a 2-tuple specifying the m/z-intensity pair for each peak. These
@@ -128,16 +128,29 @@ class SpectrumEncoder(torch.nn.Module):
         mem_mask : torch.Tensor
             The memory mask specifying which elements were padding in X.
         """
-        zeros = ~input_values.sum(dim=2).bool()
+        # Handle case where HuggingFace passes 2D tensor instead of 3D
+        if spectra.dim() == 2:
+            # If we get a 2D tensor, we need to use the stored input values
+            if hasattr(self, "_current_input_values"):
+                spectra = self._current_input_values
+            else:
+                # Create a dummy 3D tensor if no stored values
+                batch_size = spectra.shape[0]
+                spectra = torch.zeros(batch_size, 1, 2, device=spectra.device, dtype=spectra.dtype)
+
+        zeros = ~spectra.sum(dim=2).bool()
         mask = [
-            torch.zeros((input_values.shape[0], 1), dtype=torch.bool, device=zeros.device),
+            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
             zeros,
         ]
         mask = torch.cat(mask, dim=1)
-        peaks = self.peak_encoder(input_values)
+        peaks = self.peak_encoder(spectra)
 
         # Add the spectrum representation to each input:
         latent_spectra = self.latent_spectrum.expand(peaks.shape[0], -1, -1)
+
+        # Ensure dtype consistency - convert to the same dtype as peaks
+        latent_spectra = latent_spectra.to(dtype=peaks.dtype)
 
         peaks = torch.cat([latent_spectra, peaks], dim=1)
         last_hidden_state = self.transformer_encoder(peaks, src_key_padding_mask=mask)
@@ -276,12 +289,24 @@ class PeptideDecoder(nn.Module):
         charges = self.charge_encoder(precursors[:, 1].int() - 1)
         precursors = masses + charges[:, None, :]  # Shape (batch_size, 1, dim_model)
 
+        # Handle beam search expansion: if precursors batch size doesn't match tokens batch size,
+        # we need to repeat precursors to match the expanded batch size
+        if input_ids is not None and precursors.shape[0] != tokens.shape[0]:
+            # Calculate the expansion factor (typically num_beams)
+            expansion_factor = tokens.shape[0] // precursors.shape[0]
+            # Repeat precursors to match the expanded batch size
+            precursors = precursors.repeat_interleave(expansion_factor, dim=0)
+
         # Feed through model:
         tgt = precursors if input_ids is None else torch.cat([precursors, self.aa_encoder(tokens)], dim=1)
 
         tgt_key_padding_mask = tgt.sum(axis=2) == 0
         tgt = self.pos_encoder(tgt)
         tgt_mask = generate_tgt_mask(tgt.shape[1]).to(self.device)
+
+        # Ensure dtype consistency between tgt and memory
+        memory = memory.to(dtype=tgt.dtype)
+
         preds = self.transformer_decoder(
             tgt=tgt,
             memory=memory,

@@ -7,7 +7,6 @@ Minimal working example for inference.
 from pathlib import Path
 
 import hydra
-import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
@@ -41,14 +40,10 @@ def main(config: DictConfig) -> None:
         hdf_files = [config.inference.peak_path]
 
     results = model_runner.evaluate(hdf_files, name=Path(config.inference.peak_path).stem)
-    alphabet = model_runner.model.alphabet
 
-    results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True)
-    )
-    results.predictions["peptide_prediction_detokenized_unmodified"] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True, remove_modifications=True)
-    )
+    # The predictions are already decoded strings, so we can use them directly
+    results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"]
+    results.predictions["peptide_prediction_detokenized_unmodified"] = results.predictions["peptide_prediction"]
     results.save(Path(config.inference.output_path))
 
 

@@ -300,7 +300,11 @@ class Alphabet:
                 return "".join([self.idx_to_single_char[i.item()] for i in indices])
             return "".join([self.idx_to_tok[i.item()] for i in indices])
 
-        if isinstance(indices, list) or indices.dim() == 2:
+        if (
+            isinstance(indices, list)
+            or (hasattr(indices, "dim") and indices.dim() == 2)
+            or (hasattr(indices, "ndim") and indices.ndim == 2)
+        ):
             return [_decode(seq) for seq in indices]  # type: ignore[invalid-argument-type] TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
         return _decode(indices)  # type: ignore[invalid-argument-type] # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
@@ -480,6 +484,9 @@ class Alphabet:
         float
             The calculated m/z of the peptide.
         """
+        if isinstance(token_sequence, str):
+            # Convert string to token indices (no modifications)
+            token_sequence = self.encode(token_sequence, "", "")
         if isinstance(token_sequence, list):
             token_sequence = torch.tensor(token_sequence, dtype=torch.long)
         device = token_sequence.device

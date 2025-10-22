@@ -1,0 +1,20 @@
+model:
+  checkpoint: ./data/checkpoints/last-v1.ckpt
+  max_charge: 10
+peak_path: ./data/filtered_validation/Monodelphis_domestica.hdf
+
+# Force CPU usage to avoid MPS issues
+compute:
+  devices: 1
+  accelerator: cpu
+
+# Predictions outside the tolerance range are assigned a negative peptide score.
+precursor_mass_tol: 50  # ppm
+# Isotopes to consider when comparing predicted and observed precursor m/z's.
+isotope_error_range: [0, 1]
+# The minimum length of predicted peptides.
+min_peptide_len: 6
+
+compute_metrics: false
+
+output_path: ./logs/inference/testing/

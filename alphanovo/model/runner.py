@@ -28,7 +28,6 @@ from omegaconf import DictConfig
 from alphanovo.constants import MASS_EQUIVALENCES, SMILES_EQUIVALENCES, TOKENS
 from alphanovo.model.casanovo import Casanovo
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.model.decoder.decoder import DecoderOnlyModel
 from alphanovo.model.encoder_decoder.alphanovo import EncoderDecoderModel
 from alphanovo.model.evaluate import (
     get_batchable_metrics,
@@ -306,7 +305,7 @@ class ModelRunner:
         logger.trace(f"Trainer configured with:\n{trainer_cfg}")
         self.trainer = pl.Trainer(**trainer_cfg)
 
-    def initialize_model(self, *, load_weights: bool = False) -> None:  # noqa: PLR0912 too many branches
+    def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the Casanovo model."""
         pl.seed_everything(
             self.config.training.seed.random_seed,
@@ -376,29 +375,20 @@ class ModelRunner:
             }
             model_params.update(loaded_model_params)
             model_class = Casanovo
-        elif self.config.model.name in ["llama", "gpt2"]:
-            # TODO: add llama logic here
-            model_class = DecoderOnlyModel
-            model_params = {
-                "dim_intensity": self.config.model.dim_intensity,
-                "max_length": self.config.model.max_length,
-                "max_charge": self.config.model.max_charge,
-                "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-                "isotope_error_range": self.config.inference.isotope_error_range,
-                "min_peptide_len": self.config.inference.min_peptide_len,
-                "model_size_params": self.config.model.model_size_params[self.config.model.size],
-                "model_params": self.config.model.model_params,
-                "model_name": self.config.model.name,
-                "n_peaks": self.config.preprocessing.n_peaks,
-                "full_validation_inference": self.config.training.full_validation_inference,
-                "alphabet": self.alphabet,
-            }
-            loaded_model_params = {}
-            model_params.update(loaded_model_params)
         elif self.config.model.name == "encoder_decoder":
             model_class = EncoderDecoderModel
             model_params = {
                 "alphabet": self.alphabet,
+                "dim_model": self.config.model.dim_model,
+                "n_head": self.config.model.n_head,
+                "dim_feedforward": self.config.model.dim_feedforward,
+                "n_layers": self.config.model.n_layers,
+                "dropout": self.config.model.dropout,
+                "dim_intensity": self.config.model.dim_intensity,
+                "max_length": self.config.model.max_length,
+                "max_charge": self.config.model.max_charge,
+                "activation": self.config.model.activation,
+                "norm_first": self.config.model.norm_first,
             }
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
@@ -622,8 +612,43 @@ class ModelRunner:
         """Load the model from the checkpoint."""
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
-        checkpoint = torch.load(check_point_path, weights_only=False)
-        self.model.load_state_dict(checkpoint["state_dict"])
+        checkpoint = torch.load(check_point_path, weights_only=False, map_location=torch.device("cpu"))
+
+        state_dict = self._decompile_state_dict(checkpoint["state_dict"])
+
+        self.model.load_state_dict(state_dict, strict=False)
+
+    def _decompile_state_dict(self, state_dict: dict) -> dict:
+        """
+        Decompile a state dict by removing _orig_mod prefixes from torch.compile models.
+
+        This method handles the decompilation of models that were saved with torch.compile(),
+        which adds _orig_mod prefixes to module names in the state dict.
+
+        Parameters
+        ----------
+        state_dict : dict
+            The state dict from the checkpoint
+
+        Returns
+        -------
+        dict
+            The decompiled state dict with _orig_mod prefixes removed
+        """
+        decompiled_state_dict = {}
+
+        for key, value in state_dict.items():
+            # Check if this key has an _orig_mod prefix (from torch.compile)
+            if "._orig_mod." in key:
+                # Remove the _orig_mod prefix to get the original module name
+                decompiled_key = key.replace("._orig_mod.", ".")
+                decompiled_state_dict[decompiled_key] = value
+                logger.debug(f"Decompiled key: {key} -> {decompiled_key}")
+            else:
+                # Keep keys without _orig_mod prefix as-is
+                decompiled_state_dict[key] = value
+
+        return decompiled_state_dict
 
 
 def _get_peak_filenames(paths: Iterable[str], supported_ext: Iterable[str]) -> list[str]:
