@@ -500,4 +500,4 @@ class Alphabet:
 
     @property
     def vocab_size(self) -> int:
-        return len(self.tokens)
+        return len(self.idx_to_tok)
