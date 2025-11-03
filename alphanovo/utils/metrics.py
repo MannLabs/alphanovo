@@ -32,6 +32,38 @@ Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
 in batches and require calling compute() directly with full dataset.
 """
 
+This module provides a comprehensive set of metrics for assessing the quality
+of de novo peptide sequencing predictions. Metrics are organized into two
+main categories:
+
+1. **Sequence-based metrics**: Compare predicted and target sequences directly
+   - PeptideRecovery: Exact sequence match rate
+   - PeptideLevenshtein: Edit distance between sequences
+   - PeptideJaccard: Set-based amino acid overlap
+   - PeptideJaccardCount: Count-based amino acid overlap
+   - AminoAcidMetric: Wrapper for torchmetrics classification metrics
+
+2. **Mass-based metrics**: Account for mass spectrometry measurement principles
+   - MassER: Mass-equivalent amino acid error rate
+   - MassAUC: Area under precision-recall curve
+   - MassPrecisionRecall: Precision/recall using mass-based matching
+   - MassRecallAtFDR: Recall at specified false discovery rate
+   - MassMatchesPrecursor: Precursor mass matching accuracy
+
+Mass-based metrics use the NOVOR matching algorithm (cumulative mass alignment)
+and are more appropriate for mass spectrometry applications where amino acids
+with identical masses are indistinguishable (e.g., I/L, K/Q).
+
+All metrics inherit from AbstractPeptideMetric and follow the torchmetrics API:
+    metric = MetricClass(alphabet=alphabet)
+    metric.update(preds, targets)
+    result = metric.compute()
+    metric.reset()
+
+Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
+in batches and require calling compute() directly with full dataset.
+"""
+
 import bisect
 import warnings
 from abc import ABC, abstractmethod
@@ -42,9 +74,11 @@ import jiwer
 import numpy as np
 import torch
 import torchmetrics
-from alphabase.constants.atom import MASS_ISOTOPE
+from alphabase.constants.atom import CHEM_MONO_MASS
 
 from alphanovo.tokenizers import Alphabet
+
+CARBON_MASS_DELTA = CHEM_MONO_MASS["13C"] - CHEM_MONO_MASS["C"]  # Da, mass difference between C13 and C12 isotopes
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
@@ -124,8 +158,16 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
         if preds_is_list != targets_is_list:
             raise ValueError("Both preds and targets must be either tensors or lists, not a mix")
 
-        padded_preds = _prepare(preds)
-        padded_targets = _prepare(targets)
+        if isinstance(preds, list) and isinstance(targets, list):
+            padded_preds = pad_tensor_list(preds)
+            padded_targets = pad_tensor_list(targets)
+            return padded_preds, padded_targets
+        if isinstance(preds, list) or isinstance(targets, list):
+            raise ValueError("Both preds and targets must be either tensors or lists, not a mix")  # noqa: TRY004
+        assert isinstance(preds, torch.Tensor)
+        assert isinstance(targets, torch.Tensor)
+        padded_preds = pad_single_tensor(preds)
+        padded_targets = pad_single_tensor(targets)
         return padded_preds, padded_targets
 
 
@@ -633,7 +675,7 @@ class MassMetrics(AbstractPeptideMetric):
     isotope_error_range : list[int], default=[0, 1]
         Range of isotope errors to consider when matching precursor masses.
         [0, 1] means to check both C12 (no isotope shift) and C13 (one isotope shift).
-        Each isotope adds approximately MASS_ISOTOPE Da to the precursor mass.
+        Each isotope adds approximately 1.00335 Da to the precursor mass.
         This accounts for incorrect isotope peak selection during precursor detection.
     cum_mass_threshold : float, default=0.5
         Threshold in Daltons for cumulative mass matching in the NOVOR algorithm.
@@ -1319,6 +1361,7 @@ class MassER(MassMetrics):
 
     The mass-equivalent representation ensures that, for example:
     - I (Isoleucine) and L (Leucine) are treated as identical (both 113.08 Da)
+    - Q (Glutamine) and K (Lysine) are treated as identical (both 128.09 Da)
 
     This is more appropriate for mass spectrometry applications where mass
     differences are what's measured, not the exact amino acid identity.
