@@ -168,7 +168,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.8000),
+        ("substring_peptides", 0.8),
         ("similar_peptides", 0.7667),
         ("different_counts_peptides", 1.0),
         ("completely_different_peptides", 0.0),
@@ -176,7 +176,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
         ("addition_of_repeating_substrings", 0.9167),
         ("exact_match_peptides_single_sequence", 1.0),
         ("different_order_peptides_single_sequence", 1.0),
-        ("substring_peptides_single_sequence", 0.6000),
+        ("substring_peptides_single_sequence", 0.6),
         ("similar_peptides_single_sequence", 0.6667),
         ("different_counts_peptides_single_sequence", 1.0),
         ("completely_different_peptides_single_sequence", 0.0),
