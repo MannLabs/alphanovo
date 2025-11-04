@@ -34,8 +34,8 @@ def test_masks_eos_before_min_length(alphabet):
     """Test that EOS is masked before minimum length."""
     processor = MinimumLengthLogitsProcessor(
         min_length=5,
-        eos_token_id=alphabet.eos_idx,
         bos_token_id=alphabet.cls_idx,
+        eos_token_id=alphabet.eos_idx,
     )
 
     # Sequence length: BOS + 3 tokens = 4 total (3 excluding BOS)
@@ -53,8 +53,8 @@ def test_allows_eos_after_min_length(alphabet):
     """Test that EOS is allowed after minimum length."""
     processor = MinimumLengthLogitsProcessor(
         min_length=3,
-        eos_token_id=alphabet.eos_idx,
         bos_token_id=alphabet.cls_idx,
+        eos_token_id=alphabet.eos_idx,
     )
 
     # Sequence length: BOS + 5 tokens = 6 total (5 excluding BOS)
@@ -178,8 +178,8 @@ def test_joint_constraints_work_together(alphabet, precursors):
         [
             MinimumLengthLogitsProcessor(
                 min_length=5,
-                eos_token_id=alphabet.eos_idx,
                 bos_token_id=alphabet.cls_idx,
+                eos_token_id=alphabet.eos_idx,
             ),
             NTerminalModificationLogitsProcessor(
                 n_term_indices=n_term_indices,

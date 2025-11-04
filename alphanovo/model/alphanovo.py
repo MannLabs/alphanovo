@@ -205,9 +205,9 @@ class AlphaNovo(
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
-            pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
+            pad_token_id=self.alphabet.padding_idx,
             vocab_size=self.alphabet.vocab_size,
         )
         self.generation_config = GenerationConfig(
@@ -220,9 +220,9 @@ class AlphaNovo(
             top_k=top_k,
             temperature=temperature,
             num_return_sequences=num_return_sequences,
+            bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
             pad_token_id=self.alphabet.padding_idx,
-            bos_token_id=self.alphabet.cls_idx,
         )
         self.generation_config.length_penalty = 1.0
 
@@ -464,3 +464,75 @@ class AlphaNovo(
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
+
+    def _create_generation_constraints(
+        self,
+        precursors: torch.Tensor,
+    ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
+        """
+        Create Casanovo-style generation constraints.
+
+        Parameters
+        ----------
+        precursors : torch.Tensor of shape (batch_size, 3)
+            Precursor information for each spectrum.
+
+        Returns
+        -------
+        logits_processor : LogitsProcessorList
+            List of logits processors for constraint enforcement.
+        stopping_criteria : StoppingCriteriaList
+            List of stopping criteria for generation.
+        """
+        processors = [
+            # Enforce minimum length before allowing EOS
+            MinimumLengthLogitsProcessor(
+                min_length=self.min_peptide_len,
+                bos_token_id=self.alphabet.cls_idx,
+                eos_token_id=self.alphabet.eos_idx,
+            ),
+            # Prevent invalid N-terminal modifications
+            NTerminalModificationLogitsProcessor(
+                n_term_indices=self.n_term,
+                bos_token_id=self.alphabet.cls_idx,
+            ),
+        ]
+
+        processors.append(
+            PrecursorMassLogitsProcessor(
+                precursors=precursors,
+                alphabet=self.alphabet,
+                precursor_mass_tol=self.precursor_mass_tol,
+                isotope_error_range=self.isotope_error_range,
+                aa_neg_mass=self.aa_neg_mass,
+                eos_token_id=self.alphabet.eos_idx,
+            )
+        )
+
+        logits_processor = LogitsProcessorList(processors)
+
+        stopping_criteria = StoppingCriteriaList(
+            [
+                PeptideStoppingCriteria(
+                    precursors=precursors,
+                    alphabet=self.alphabet,
+                    min_peptide_len=self.min_peptide_len,
+                    n_term_indices=self.n_term,
+                    precursor_mass_tol=self.precursor_mass_tol,
+                    isotope_error_range=self.isotope_error_range,
+                    padding_idx=self.padding_idx,
+                    eos_token_id=self.alphabet.eos_idx,
+                )
+            ]
+        )
+
+        return logits_processor, stopping_criteria
+
+    def _validate_forward_inputs(
+        self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
+    ) -> None:
+        """Validate the inputs to the forward method."""
+        if encoder_outputs is None:
+            raise ValueError("encoder_outputs must be provided.")
+        if precursors is None:
+            raise ValueError("precursors must be provided to condition generation.")

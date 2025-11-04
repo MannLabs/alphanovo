@@ -282,16 +282,16 @@ class MinimumLengthLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
     ----------
     min_length : int
         Minimum sequence length before EOS is allowed.
-    eos_token_id : int
-        End-of-sequence token ID.
     bos_token_id : int
         Beginning-of-sequence token ID (not counted in length).
+    eos_token_id : int
+        End-of-sequence token ID.
     """
 
-    def __init__(self, min_length: int, eos_token_id: int, bos_token_id: int) -> None:
+    def __init__(self, min_length: int, bos_token_id: int, eos_token_id: int) -> None:
         self.min_length = min_length
-        self.eos_token_id = eos_token_id
         self.bos_token_id = bos_token_id
+        self.eos_token_id = eos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """
