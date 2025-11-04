@@ -5,6 +5,7 @@ from typing import Any
 import einops
 import lightning.pytorch as pl
 import torch
+from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
@@ -91,7 +92,7 @@ class AlphaNovo(
     use_mean_logits_scoring : bool
         Whether to use mean of logits for beam scoring instead of sum.
     **kwargs : Dict
-        Additional keyword arguments passed to the Adam optimizer.
+        Additional keyword arguments.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -128,7 +129,7 @@ class AlphaNovo(
         use_constraints: bool = True,
         use_mean_logits_scoring: bool = False,
         weight_decay: float = 1e-5,
-        **kwargs: dict,
+        **kwargs: Any,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
@@ -168,6 +169,9 @@ class AlphaNovo(
         self.isotope_error_range = isotope_error_range
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
+
+        if kwargs:
+            logger.warning(f"Unknown keyword arguments: {kwargs}")
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
