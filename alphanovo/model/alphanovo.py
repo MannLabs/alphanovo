@@ -166,8 +166,6 @@ class AlphaNovo(
         if kwargs:
             logger.warning(f"Unknown keyword arguments: {kwargs}")
 
-        self.prediction_method = prediction_method
-
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
             dim_model=self.dim_model,
