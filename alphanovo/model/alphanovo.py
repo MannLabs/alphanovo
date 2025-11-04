@@ -217,9 +217,9 @@ class AlphaNovo(
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
-            pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
+            pad_token_id=self.alphabet.padding_idx,
             vocab_size=self.alphabet.vocab_size,
         )
         self.generation_config = GenerationConfig(
@@ -232,9 +232,9 @@ class AlphaNovo(
             top_k=top_k,
             temperature=temperature,
             num_return_sequences=num_return_sequences,
+            bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
             pad_token_id=self.alphabet.padding_idx,
-            bos_token_id=self.alphabet.cls_idx,
         )
 
     def inference_step(
@@ -538,8 +538,8 @@ class AlphaNovo(
             # Enforce minimum length before allowing EOS
             MinimumLengthLogitsProcessor(
                 min_length=self.min_peptide_len,
-                eos_token_id=self.alphabet.eos_idx,
                 bos_token_id=self.alphabet.cls_idx,
+                eos_token_id=self.alphabet.eos_idx,
             ),
             # Prevent invalid N-terminal modifications
             NTerminalModificationLogitsProcessor(
