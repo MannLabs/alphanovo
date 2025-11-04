@@ -240,7 +240,41 @@ class AlphaNovo(
     def inference_step(
         self, batch: BatchDict, *, return_logits: bool = True, return_gen: bool = True
     ) -> InferenceOutput:
-        """Common inference step."""
+        """
+        Perform inference on a batch of spectra.
+
+        This method processes a batch through the encoder and optionally performs:
+        1. Teacher-forced decoding to compute logits and confidence scores
+        2. Autoregressive generation using beam search with constraints
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict, including:
+            - spectra: Peak intensities and m/z values
+            - precursors: Precursor m/z, charge, and mass
+            - spec_idx: Spectrum indices
+            - seq_tokens: Ground truth sequence tokens (for teacher forcing)
+        return_logits : bool, default=True
+            If True, perform teacher-forced decoding to compute logits and
+            confidence scores from the ground truth sequences.
+        return_gen : bool, default=True
+            If True, perform autoregressive generation using beam search to
+            generate peptide sequence predictions.
+
+        Returns
+        -------
+        InferenceOutput
+            An object containing the inference results, including:
+            - spec_idx: Spectrum indices
+            - seq_tokens: Ground truth sequences
+            - precursors: Precursor information
+            - logits: Teacher-forced logits (if return_logits=True)
+            - conf: Confidence scores (if return_logits=True)
+            - argmax_pred: Argmax predictions from logits (if return_logits=True)
+            - gen_pred: Generated predictions from beam search (if return_gen=True)
+            - gen_config: Generation configuration (if return_gen=True)
+        """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
         spec_idx = batch["spec_idx"]
