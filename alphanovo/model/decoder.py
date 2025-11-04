@@ -80,16 +80,63 @@ class PeptideDecoder(nn.Module):
             padding_idx=self.alphabet.padding_idx,
         )
 
-        # Additional model components
-        self.mass_encoder = FloatEncoder(dim_model)
-        layer = nn.TransformerDecoderLayer(
-            d_model=dim_model,
-            nhead=n_head,
-            dim_feedforward=dim_feedforward,
-            batch_first=True,
-            dropout=dropout,
-            activation=activation,
-            norm_first=norm_first,
+        ### Model init
+        vocab_params = {
+            "vocab_size": self.alphabet.vocab_size,
+            "bos_token_id": self.alphabet.cls_idx,
+            "eos_token_id": self.alphabet.eos_idx,
+            "pad_token_id": self.alphabet.padding_idx,
+        }
+        if model_name == "llama":
+            config = transformers.LlamaConfig(
+                **vocab_params,
+                **model_size_params,
+                **model_params,
+                **kwargs,
+            )
+            llama_model = LlamaModel(config)
+            self.model = LlamaForCausalLM(
+                config=transformers.LlamaConfig(
+                    **vocab_params,
+                    **model_size_params,
+                    **model_params,
+                    **kwargs,
+                ),
+            )
+            self.model.model = llama_model
+
+        elif model_name == "gpt2":
+            self.model = GPT2LMHeadModel(
+                config=transformers.GPT2Config(
+                    **vocab_params,
+                    **model_size_params,
+                    **model_params,
+                    **kwargs,
+                ),
+            )
+        self.peptide_encoder = torch.nn.Embedding(self.alphabet.vocab_size, model_size_params["hidden_size"])
+        self.full_validation_inference = full_validation_inference
+        # Wrap in ModuleDict so metrics are properly moved to device with the model
+        self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet))
+        self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet))
+
+    def embed_spectra(self, spectra: torch.Tensor, precursors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        # Should we add this information to the decoded sequence?
+        zeros = ~spectra.sum(dim=2).bool()
+        spectra_embeds_mask = [
+            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
+            zeros,
+        ]
+        spectra_embeds_mask = (~torch.cat(spectra_embeds_mask, dim=1)).int()
+
+        peaks = self.peak_encoder(spectra)
+        masses = self.mass_encoder(precursors[:, None, 0])
+        charges = self.charge_encoder(precursors[:, 1].int() - 1)
+        precursors = masses + charges[:, None, :]
+
+        spectra_embeds = torch.cat(
+            [peaks, precursors],
+            dim=1,
         )
 
         self.transformer_decoder = nn.TransformerDecoder(
