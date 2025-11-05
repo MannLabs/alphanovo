@@ -1,18 +1,18 @@
 """AlphaNovo model implementation."""
 
-from __future__ import annotations
-
 from typing import Any
 
 import einops
 import lightning.pytorch as pl
 import torch
+from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
+    MeanLogitsBeamScorer,
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
     PeptideStoppingCriteria,
@@ -71,7 +71,7 @@ class AlphaNovo(
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error:
-        `abs(calc_mz - (precursor_mz - isotope * 1.00335 / precursor_charge))
+        `abs(calc_mz - (precursor_mz - isotope * MASS_ISOTOPE / precursor_charge))
         < precursor_mass_tol`
     min_peptide_len : int
         The minimum length of predicted peptides.
@@ -89,8 +89,10 @@ class AlphaNovo(
         Whether to log training metrics.
     log_val_metrics : bool
         Whether to log validation metrics.
+    use_mean_logits_scoring : bool
+        Whether to use mean of logits for beam scoring instead of sum.
     **kwargs : Dict
-        Additional keyword arguments passed to the Adam optimizer.
+        Additional keyword arguments.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -125,42 +127,13 @@ class AlphaNovo(
         norm_first: bool = True,
         reverse: bool = False,
         use_constraints: bool = True,
+        use_mean_logits_scoring: bool = False,
         weight_decay: float = 1e-5,
-        **kwargs: dict,
+        **kwargs: Any,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
-
-        # Model components (encoder, decoder, and loss functions).
-        self.encoder = SpectrumEncoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            dim_feedforward=dim_feedforward,
-            n_layers=n_layers,
-            activation=activation,
-            norm_first=norm_first,
-            dropout=dropout,
-            dim_intensity=dim_intensity,
-        )
-        self.decoder = PeptideDecoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            dim_feedforward=dim_feedforward,
-            n_layers=n_layers,
-            activation=activation,
-            norm_first=norm_first,
-            dropout=dropout,
-            max_charge=max_charge,
-            reverse=reverse,
-            alphabet=self.alphabet,
-        )
-        self.softmax = torch.nn.Softmax(2)
-        self.train_loss = torch.nn.CrossEntropyLoss(
-            ignore_index=self.alphabet.padding_idx, label_smoothing=train_label_smoothing
-        )
-        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
-        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
 
         # Model architecture hyperparameters.
         self.dim_model = dim_model
@@ -180,6 +153,7 @@ class AlphaNovo(
         self.temperature = temperature
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
+        self.use_mean_logits_scoring = use_mean_logits_scoring
 
         # Optimizer hyperparameters.
         self.warmup_iters = warmup_iters
@@ -193,14 +167,46 @@ class AlphaNovo(
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
-        self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
 
+        if kwargs:
+            logger.warning(f"Unknown keyword arguments: {kwargs}")
+
+        # Model components (encoder, decoder, and loss functions).
+        self.encoder = SpectrumEncoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            dim_intensity=self.dim_intensity,
+        )
+        self.decoder = PeptideDecoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            max_charge=self.max_charge,
+            reverse=reverse,
+            alphabet=self.alphabet,
+        )
+        self.softmax = torch.nn.Softmax(2)
+        self.train_loss = torch.nn.CrossEntropyLoss(
+            ignore_index=self.padding_idx, label_smoothing=train_label_smoothing
+        )
+        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+
         # Precomputed amino acid lookups.
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0]
+        self.aa_neg_mass = [None] + [aa for aa, mass in self.decoder.alphabet.masses.items() if mass < 0]
         self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.peptide_mass_calculator.masses if "@Any_N-term" in aa],
+            [self.alphabet.tok_to_idx[aa] for aa in self.decoder.alphabet.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
 
@@ -212,9 +218,9 @@ class AlphaNovo(
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
-            pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
+            pad_token_id=self.alphabet.padding_idx,
             vocab_size=self.alphabet.vocab_size,
         )
         self.generation_config = GenerationConfig(
@@ -227,15 +233,49 @@ class AlphaNovo(
             top_k=top_k,
             temperature=temperature,
             num_return_sequences=num_return_sequences,
+            bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
             pad_token_id=self.alphabet.padding_idx,
-            bos_token_id=self.alphabet.cls_idx,
         )
 
     def inference_step(
         self, batch: BatchDict, *, return_logits: bool = True, return_gen: bool = True
     ) -> InferenceOutput:
-        """Common inference step."""
+        """
+        Perform inference on a batch of spectra.
+
+        This method processes a batch through the encoder and optionally performs:
+        1. Teacher-forced decoding to compute logits and confidence scores
+        2. Autoregressive generation using beam search with constraints
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict, including:
+            - spectra: Peak intensities and m/z values
+            - precursors: Precursor m/z, charge, and mass
+            - spec_idx: Spectrum indices
+            - seq_tokens: Ground truth sequence tokens (for teacher forcing)
+        return_logits : bool, default=True
+            If True, perform teacher-forced decoding to compute logits and
+            confidence scores from the ground truth sequences.
+        return_gen : bool, default=True
+            If True, perform autoregressive generation using beam search to
+            generate peptide sequence predictions.
+
+        Returns
+        -------
+        InferenceOutput
+            An object containing the inference results, including:
+            - spec_idx: Spectrum indices
+            - seq_tokens: Ground truth sequences
+            - precursors: Precursor information
+            - logits: Teacher-forced logits (if return_logits=True)
+            - conf: Confidence scores (if return_logits=True)
+            - argmax_pred: Argmax predictions from logits (if return_logits=True)
+            - gen_pred: Generated predictions from beam search (if return_gen=True)
+            - gen_config: Generation configuration (if return_gen=True)
+        """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
         spec_idx = batch["spec_idx"]
@@ -280,6 +320,19 @@ class AlphaNovo(
                 gen_kwargs["logits_processor"] = logits_processor
                 gen_kwargs["stopping_criteria"] = stopping_criteria
 
+            # Add custom beam scorer for mean logits scoring if enabled
+            if self.use_mean_logits_scoring and self.generation_config.num_beams > 1:
+                beam_scorer = MeanLogitsBeamScorer(
+                    batch_size=spectra.size(0),
+                    num_beams=self.generation_config.num_beams,
+                    device=spectra.device,
+                    length_penalty=self.generation_config.length_penalty,
+                    do_early_stopping=self.generation_config.early_stopping,
+                    num_beam_hyps_to_keep=self.generation_config.num_return_sequences,
+                    max_length=self.generation_config.max_length,
+                )
+                gen_kwargs["beam_scorer"] = beam_scorer
+
             gen_ids = self.generate(**gen_kwargs)
 
             if self.generation_config.num_return_sequences > 1:
@@ -298,9 +351,26 @@ class AlphaNovo(
         encoder_outputs: BaseModelOutput | None = None,
         encoder_attention_mask: torch.Tensor | None = None,
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
+        # NOTE: beam_scorer is NOT used in forward(). It's a pass-through parameter that exists
+        # solely to satisfy HuggingFace's generate() validation, which requires all model_kwargs
+        # to be accepted by either prepare_inputs_for_generation() or forward(). Our custom
+        # MeanLogitsBeamScorer is passed to generate() and used internally by HF's beam search.
+        beam_scorer: Any | None = None,
         **kwargs,
     ) -> ForwardOutput:
-        """Forward method for the model."""
+        """
+        Forward method for the model.
+
+        Note on beam_scorer parameter
+        ------------------------------
+        The `beam_scorer` parameter is not used in this method. It exists solely to satisfy
+        HuggingFace Transformers' validation in `generate()`, which checks that all model_kwargs
+        are accepted by either `prepare_inputs_for_generation()` or `forward()`.
+
+        Our custom beam scorer (MeanLogitsBeamScorer) is passed to `generate()` and used
+        internally by HuggingFace's beam search implementation. This pass-through parameter
+        declaration prevents validation errors while keeping the custom scorer functional.
+        """
         self._validate_forward_inputs(encoder_outputs, precursors)
 
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
@@ -499,30 +569,32 @@ class AlphaNovo(
         stopping_criteria : StoppingCriteriaList
             List of stopping criteria for generation.
         """
-        logits_processor = LogitsProcessorList(
-            [
-                # Enforce minimum length before allowing EOS
-                MinimumLengthLogitsProcessor(
-                    min_length=self.min_peptide_len,
-                    eos_token_id=self.alphabet.eos_idx,
-                    bos_token_id=self.alphabet.cls_idx,
-                ),
-                # Prevent invalid N-terminal modifications
-                NTerminalModificationLogitsProcessor(
-                    n_term_indices=self.n_term,
-                    bos_token_id=self.alphabet.cls_idx,
-                ),
-                # Enforce precursor mass constraints
-                PrecursorMassLogitsProcessor(
-                    precursors=precursors,
-                    alphabet=self.alphabet,
-                    precursor_mass_tol=self.precursor_mass_tol,
-                    isotope_error_range=self.isotope_error_range,
-                    aa_neg_mass=self.aa_neg_mass,
-                    eos_token_id=self.alphabet.eos_idx,
-                ),
-            ]
+        processors = [
+            # Enforce minimum length before allowing EOS
+            MinimumLengthLogitsProcessor(
+                min_length=self.min_peptide_len,
+                bos_token_id=self.alphabet.cls_idx,
+                eos_token_id=self.alphabet.eos_idx,
+            ),
+            # Prevent invalid N-terminal modifications
+            NTerminalModificationLogitsProcessor(
+                n_term_indices=self.n_term,
+                bos_token_id=self.alphabet.cls_idx,
+            ),
+        ]
+
+        processors.append(
+            PrecursorMassLogitsProcessor(
+                precursors=precursors,
+                alphabet=self.alphabet,
+                precursor_mass_tol=self.precursor_mass_tol,
+                isotope_error_range=self.isotope_error_range,
+                aa_neg_mass=self.aa_neg_mass,
+                eos_token_id=self.alphabet.eos_idx,
+            )
         )
+
+        logits_processor = LogitsProcessorList(processors)
 
         stopping_criteria = StoppingCriteriaList(
             [

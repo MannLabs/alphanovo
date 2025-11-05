@@ -1,7 +1,5 @@
 """A de novo peptide sequencing model."""
 
-from __future__ import annotations
-
 import collections
 import heapq
 from collections.abc import Iterable
@@ -12,6 +10,7 @@ import lightning.pytorch as pl
 import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
+from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.denovo import DeNovoModel
@@ -150,15 +149,14 @@ class Casanovo(pl.LightningModule, DeNovoModel):
         self.min_peptide_len = min_peptide_len
         self.n_beams = n_beams
         self.top_match = top_match
-        self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
 
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0]
+        self.aa_neg_mass = [None] + [aa for aa, mass in self.alphabet.masses.items() if mass < 0]
 
         # Precompute N-terminal residue indices
         self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.peptide_mass_calculator.masses if "@Any_N-term" in aa],
+            [self.alphabet.tok_to_idx[aa] for aa in self.alphabet.masses if "@Any_N-term" in aa],
             device=self.device,
             dtype=torch.long,
         )
@@ -374,13 +372,13 @@ class Casanovo(pl.LightningModule, DeNovoModel):
 
         for isotope in range(self.isotope_error_range[0], self.isotope_error_range[1] + 1):
             delta_mass_ppm = (
-                (calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges)) / precursor_mzs
+                (calc_mzs - (precursor_mzs - isotope * MASS_ISOTOPE / precursor_charges)) / precursor_mzs
             ) * 1e6
             matches_precursor_mz |= delta_mass_ppm.abs() < self.precursor_mass_tol
 
             min_calc_mzs = calc_mzs + min_mass_correction / precursor_charges
             delta_mass_ppm_min = (
-                (min_calc_mzs - (precursor_mzs - isotope * 1.00335 / precursor_charges)) / precursor_mzs
+                (min_calc_mzs - (precursor_mzs - isotope * MASS_ISOTOPE / precursor_charges)) / precursor_mzs
             ) * 1e6
             exceeds_precursor_mz |= ~finished_beams & (delta_mass_ppm_min > self.precursor_mass_tol)
 

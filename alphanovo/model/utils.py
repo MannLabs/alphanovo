@@ -1,5 +1,6 @@
 """Dataclasses and mixins for the de novo peptide sequencing model."""
 
+# Required for self-referencing type annotations (e.g., InferenceOutput methods returning InferenceOutput)
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -253,6 +254,9 @@ class EncoderDecoderGenerationMixin:
             "encoder_outputs": model_kwargs.get("encoder_outputs"),
             "encoder_attention_mask": model_kwargs.get("encoder_attention_mask"),
             "precursors": model_kwargs.get("precursors"),
+            # NOTE: beam_scorer is passed through but not actually used by forward().
+            # It's included here to satisfy HuggingFace's validation.
+            "beam_scorer": model_kwargs.get("beam_scorer"),
         }
 
     def prepare_logits_for_generation(self, logits: torch.Tensor, cur_len: int, **kwargs: dict) -> torch.Tensor:

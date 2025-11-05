@@ -4,8 +4,6 @@ This module contains the Alphabet class, which is used to tokenize and encode
 peptide sequences.
 """
 
-from __future__ import annotations
-
 from typing import cast
 
 import torch
@@ -41,6 +39,17 @@ class Alphabet:
             self.mask_idx,
             self.unk_idx,
         }
+
+        # Vanilla (non-modified) amino acid indices
+        # These are tokens that are not special tokens and don't contain "@" (modifications)
+        self.vanilla_aa_indices = torch.tensor(
+            [
+                idx
+                for tok, idx in self.tok_to_idx.items()
+                if idx not in self.special_indices and "@" not in tok and len(tok) == 1
+            ],
+            dtype=torch.long,
+        )
 
         self.mass_equivalences = mass_equivalences
         self.mass_equivalences_idx = {
