@@ -169,7 +169,7 @@ def test_peptide_levenshtein(request, peptides_fixture, result) -> None:
     [
         ("exact_match_peptides", 1.0),
         ("different_order_peptides", 1.0),
-        ("substring_peptides", 0.8),
+        ("substring_peptides", 0.8000),
         ("similar_peptides", 0.7667),
         ("different_counts_peptides", 1.0),
         ("completely_different_peptides", 0.0),
@@ -881,6 +881,107 @@ class TestMassMetricsEdgeCases:
         # Completely different sequences should have high error rate
         assert result > 0.5
         logger.info(f"Completely different sequences ER: {result}")
+
+
+def test_peptide_jaccard_symmetric():
+    """Test that Jaccard similarity is symmetric."""
+    pep1 = "PEPTIDE"
+    pep2 = "EDITPEP"
+
+    truth1 = encode_peptides(alphabet, [pep1])
+    pred1 = encode_peptides(alphabet, [pep2])
+
+    truth2 = encode_peptides(alphabet, [pep2])
+    pred2 = encode_peptides(alphabet, [pep1])
+
+    metric1 = PeptideJaccard(alphabet=alphabet)
+    metric1.update(truth1, pred1)
+    score1 = metric1.compute()
+
+    metric2 = PeptideJaccard(alphabet=alphabet)
+    metric2.update(truth2, pred2)
+    score2 = metric2.compute()
+
+    assert score1 == score2  # Jaccard should be symmetric
+    logger.info(f"Jaccard symmetry test passed: {score1} == {score2}")
+
+
+def test_mass_matches_precursor_zero_charge():
+    """Test that zero charge raises appropriate error."""
+    peptide = "PEPTIDE"
+    truth = encode_peptides(alphabet, [peptide])
+    pred = encode_peptides(alphabet, [peptide])
+
+    prec_mz = torch.tensor([500.0])
+    prec_charge = torch.tensor([0])  # Invalid!
+
+    metric = MassMatchesPrecursor(alphabet=alphabet)
+
+    with pytest.raises(ValueError, match="Precursor charge must be positive"):
+        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
+
+
+def test_mass_matches_precursor_nan_mz():
+    """Test that NaN m/z raises appropriate error."""
+    peptide = "PEPTIDE"
+    truth = encode_peptides(alphabet, [peptide])
+    pred = encode_peptides(alphabet, [peptide])
+
+    prec_mz = torch.tensor([float("nan")])
+    prec_charge = torch.tensor([2])
+
+    metric = MassMatchesPrecursor(alphabet=alphabet)
+
+    with pytest.raises(ValueError, match="Precursor mz contains NaN or Inf values"):
+        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
+
+
+def test_mass_matches_precursor_inf_mz():
+    """Test that Inf m/z raises appropriate error."""
+    peptide = "PEPTIDE"
+    truth = encode_peptides(alphabet, [peptide])
+    pred = encode_peptides(alphabet, [peptide])
+
+    prec_mz = torch.tensor([float("inf")])
+    prec_charge = torch.tensor([2])
+
+    metric = MassMatchesPrecursor(alphabet=alphabet)
+
+    with pytest.raises(ValueError, match="Precursor mz contains NaN or Inf values"):
+        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
+
+
+def test_mass_matches_precursor_negative_charge():
+    """Test that negative charge raises appropriate error."""
+    peptide = "PEPTIDE"
+    truth = encode_peptides(alphabet, [peptide])
+    pred = encode_peptides(alphabet, [peptide])
+
+    prec_mz = torch.tensor([500.0])
+    prec_charge = torch.tensor([-2])  # Invalid!
+
+    metric = MassMatchesPrecursor(alphabet=alphabet)
+
+    with pytest.raises(ValueError, match="Precursor charge must be positive"):
+        metric.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge)
+
+
+def test_all_metrics_device_consistency():
+    """Test that all metrics preserve device placement."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    peptide = "PEPTIDE"
+    truth = encode_peptides(alphabet, [peptide]).to(device)
+    pred = encode_peptides(alphabet, [peptide]).to(device)
+
+    for metric_class in [PeptideRecovery, PeptideLevenshtein, PeptideJaccard, PeptideJaccardCount]:
+        metric = metric_class(alphabet=alphabet).to(device)
+        metric.update(truth, pred)
+        result = metric.compute()
+
+        if isinstance(result, torch.Tensor):
+            # Result should be on the same device (or CPU if computation moved it)
+            assert result.device.type in (device.type, "cpu")
 
 
 def test_mass_precision_recall_equivalence():
