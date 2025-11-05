@@ -5,6 +5,7 @@ from typing import Any
 import einops
 import lightning.pytorch as pl
 import torch
+from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
@@ -70,7 +71,7 @@ class AlphaNovo(
         Take into account the error introduced by choosing a non-monoisotopic
         peak for fragmentation by not penalizing predicted precursor m/z's that
         fit the specified isotope error:
-        `abs(calc_mz - (precursor_mz - isotope * 1.00335 / precursor_charge))
+        `abs(calc_mz - (precursor_mz - isotope * MASS_ISOTOPE / precursor_charge))
         < precursor_mass_tol`
     min_peptide_len : int
         The minimum length of predicted peptides.
@@ -91,7 +92,7 @@ class AlphaNovo(
     use_mean_logits_scoring : bool
         Whether to use mean of logits for beam scoring instead of sum.
     **kwargs : Dict
-        Additional keyword arguments passed to the Adam optimizer.
+        Additional keyword arguments.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -128,41 +129,11 @@ class AlphaNovo(
         use_constraints: bool = True,
         use_mean_logits_scoring: bool = False,
         weight_decay: float = 1e-5,
-        **kwargs: dict,
+        **kwargs: Any,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
-
-        # Model components (encoder, decoder, and loss functions).
-        self.encoder = SpectrumEncoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            dim_feedforward=dim_feedforward,
-            n_layers=n_layers,
-            activation=activation,
-            norm_first=norm_first,
-            dropout=dropout,
-            dim_intensity=dim_intensity,
-        )
-        self.decoder = PeptideDecoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            dim_feedforward=dim_feedforward,
-            n_layers=n_layers,
-            activation=activation,
-            norm_first=norm_first,
-            dropout=dropout,
-            max_charge=max_charge,
-            reverse=reverse,
-            alphabet=self.alphabet,
-        )
-        self.softmax = torch.nn.Softmax(2)
-        self.train_loss = torch.nn.CrossEntropyLoss(
-            ignore_index=self.alphabet.padding_idx, label_smoothing=train_label_smoothing
-        )
-        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
-        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.alphabet.padding_idx)
 
         # Model architecture hyperparameters.
         self.dim_model = dim_model
@@ -196,27 +167,60 @@ class AlphaNovo(
         # Peptide validation and mass calculation.
         self.precursor_mass_tol = precursor_mass_tol
         self.isotope_error_range = isotope_error_range
-        self.peptide_mass_calculator = self.decoder.alphabet
         self.stop_token = self.alphabet.eos_idx
         self.padding_idx = self.alphabet.padding_idx
 
+        if kwargs:
+            logger.warning(f"Unknown keyword arguments: {kwargs}")
+
+        # Model components (encoder, decoder, and loss functions).
+        self.encoder = SpectrumEncoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            dim_intensity=self.dim_intensity,
+        )
+        self.decoder = PeptideDecoder(
+            dim_model=self.dim_model,
+            n_head=self.n_head,
+            dim_feedforward=self.dim_feedforward,
+            n_layers=self.n_layers,
+            activation=self.activation,
+            norm_first=norm_first,
+            dropout=self.dropout,
+            max_charge=self.max_charge,
+            reverse=reverse,
+            alphabet=self.alphabet,
+        )
+        self.softmax = torch.nn.Softmax(2)
+        self.train_loss = torch.nn.CrossEntropyLoss(
+            ignore_index=self.padding_idx, label_smoothing=train_label_smoothing
+        )
+        self.valid_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+        self.test_loss = torch.nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+
         # Precomputed amino acid lookups.
-        self.aa_neg_mass = [None] + [aa for aa, mass in self.peptide_mass_calculator.masses.items() if mass < 0]
+        self.aa_neg_mass = [None] + [aa for aa, mass in self.decoder.alphabet.masses.items() if mass < 0]
         self.n_term = torch.tensor(
-            [self.alphabet.tok_to_idx[aa] for aa in self.peptide_mass_calculator.masses if "@Any_N-term" in aa],
+            [self.alphabet.tok_to_idx[aa] for aa in self.decoder.alphabet.masses if "@Any_N-term" in aa],
             dtype=torch.long,
         )
 
         # Evaluation metrics.
-        self.val_metrics = get_batchable_metrics("val", self.alphabet, self.max_length)
-        self.test_metrics = get_batchable_metrics("test", self.alphabet, self.max_length)
+        # Wrap in ModuleDict so metrics are properly moved to device with the model
+        self.val_metrics = torch.nn.ModuleDict(get_batchable_metrics("val", self.alphabet, self.max_length))
+        self.test_metrics = torch.nn.ModuleDict(get_batchable_metrics("test", self.alphabet, self.max_length))
 
         # HuggingFace Transformers configuration.
         self.config = PretrainedConfig(
             is_encoder_decoder=True,
-            pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
+            pad_token_id=self.alphabet.padding_idx,
             vocab_size=self.alphabet.vocab_size,
         )
         self.generation_config = GenerationConfig(
@@ -229,15 +233,49 @@ class AlphaNovo(
             top_k=top_k,
             temperature=temperature,
             num_return_sequences=num_return_sequences,
+            bos_token_id=self.alphabet.cls_idx,
             eos_token_id=self.alphabet.eos_idx,
             pad_token_id=self.alphabet.padding_idx,
-            bos_token_id=self.alphabet.cls_idx,
         )
 
     def inference_step(
-        self, batch: BatchDict, *, return_logits: bool = True, return_gen: bool = True
+        self, batch: BatchDict, *, predict_greedy: bool = True, predict_generate: bool = True
     ) -> InferenceOutput:
-        """Common inference step."""
+        """
+        Perform inference on a batch of spectra.
+
+        This method processes a batch through the encoder and optionally performs:
+        1. Teacher-forced decoding to compute logits and confidence scores
+        2. Autoregressive generation using beam search with constraints
+
+        Parameters
+        ----------
+        batch : BatchDict
+            A dict containing the keys specified in BatchDict, including:
+            - spectra: Peak intensities and m/z values
+            - precursors: Precursor m/z, charge, and mass
+            - spec_idx: Spectrum indices
+            - seq_tokens: Ground truth sequence tokens (for teacher forcing)
+        predict_greedy : bool, default=True
+            If True, perform teacher-forced decoding to compute logits and
+            confidence scores from the ground truth sequences.
+        predict_generate : bool, default=True
+            If True, perform autoregressive generation using beam search to
+            generate peptide sequence predictions.
+
+        Returns
+        -------
+        InferenceOutput
+            An object containing the inference results, including:
+            - spec_idx: Spectrum indices
+            - seq_tokens: Ground truth sequences
+            - precursors: Precursor information
+            - logits: Teacher-forced logits (if predict_greedy=True)
+            - conf: Confidence scores (if predict_greedy=True)
+            - greedy_prediction: Argmax predictions from logits (if predict_greedy=True)
+            - gen_pred: Generated predictions from beam search (if predict_generate=True)
+            - gen_config: Generation configuration (if predict_generate=True)
+        """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
         spec_idx = batch["spec_idx"]
@@ -245,25 +283,24 @@ class AlphaNovo(
 
         encoder_outputs, encoder_attention_mask = self.encode_inputs(spectra)
 
-        outputs = InferenceOutput(spec_idx=spec_idx, seq_tokens=seq_tokens, precursors=precursors)
-        if return_logits:
+        outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=seq_tokens, precursors=precursors)
+        if predict_greedy:
             logits, _ = self.decoder(seq_tokens, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask)
             logits = logits[:, :-1, :]
 
             peptides_probs = self.softmax(logits)
-            peptides_pred = torch.argmax(peptides_probs, dim=-1)
+            greedy_prediction = torch.argmax(peptides_probs, dim=-1)
             max_probs = torch.max(peptides_probs, dim=-1).values
             mask = seq_tokens != self.padding_idx
             conf = (max_probs * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
             outputs.logits = logits
             outputs.conf = conf
-            outputs.argmax_pred = peptides_pred
+            outputs.greedy_prediction = greedy_prediction
 
-        if return_gen:
+        if predict_generate:
+            batch_size = spectra.size(0)
             # Start the generation with the CLS token
-            decoder_start = torch.full(
-                (spectra.size(0), 1), self.alphabet.cls_idx, dtype=torch.long, device=spectra.device
-            )
+            decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=spectra.device)
 
             # Prepare generation arguments
             gen_kwargs = {
@@ -285,7 +322,7 @@ class AlphaNovo(
             # Add custom beam scorer for mean logits scoring if enabled
             if self.use_mean_logits_scoring and self.generation_config.num_beams > 1:
                 beam_scorer = MeanLogitsBeamScorer(
-                    batch_size=spectra.size(0),
+                    batch_size=batch_size,
                     num_beams=self.generation_config.num_beams,
                     device=spectra.device,
                     length_penalty=self.generation_config.length_penalty,
@@ -302,7 +339,7 @@ class AlphaNovo(
             else:
                 gen_ids = gen_ids.unsqueeze(1)
             outputs.gen_pred = gen_ids
-            outputs.gen_config = self.generation_config.to_dict()
+            outputs.generate_prediction = self.generation_config.to_dict()
 
         return outputs
 
@@ -336,12 +373,7 @@ class AlphaNovo(
         self._validate_forward_inputs(encoder_outputs, precursors)
 
         memory: torch.Tensor = encoder_outputs.last_hidden_state  # type: ignore[attr-defined]
-        if encoder_attention_mask is None:
-            memory_key_padding_mask = torch.zeros(
-                memory.shape[0], memory.shape[1], dtype=torch.bool, device=memory.device
-            )
-        else:
-            memory_key_padding_mask = encoder_attention_mask
+        memory_key_padding_mask = encoder_attention_mask
 
         logits, _ = self.decoder(input_ids, precursors, memory, memory_key_padding_mask)
         return ForwardOutput(logits=logits)
@@ -411,7 +443,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         seq_tokens = batch["seq_tokens"]  # Ground truth sequences
 
-        outputs = self.inference_step(batch, return_logits=True, return_gen=False)
+        outputs = self.inference_step(batch, predict_greedy=True, predict_generate=False)
 
         valid_loss = self.valid_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
@@ -429,20 +461,20 @@ class AlphaNovo(
 
         self._log_metrics(
             metrics=self.val_metrics,
-            peptides_pred=outputs.argmax_pred,
+            peptides_pred=outputs.greedy_prediction,
             peptide_truth=seq_tokens,
             prec_mz=precursors[:, 2],
             prec_charge=precursors[:, 1],
             conf=outputs.conf,
         )
 
-        return {"valid_loss": valid_loss.detach(), "pred": outputs.argmax_pred}
+        return {"valid_loss": valid_loss.detach(), "pred": outputs.greedy_prediction}
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> torch.Tensor:
         precursors = batch["precursors"]
         seq_tokens = batch["seq_tokens"]  # Ground truth sequences
-        outputs: InferenceOutput = self.inference_step(batch, return_logits=True, return_gen=True)
+        outputs: InferenceOutput = self.inference_step(batch, predict_greedy=True, predict_generate=True)
         test_loss = self.test_loss(
             einops.rearrange(outputs.logits, "b t v -> (b t) v"),
             einops.rearrange(seq_tokens, "b t -> (b t)"),
@@ -457,7 +489,7 @@ class AlphaNovo(
         )
         self._log_metrics(
             metrics=self.test_metrics,
-            peptides_pred=outputs.argmax_pred,
+            peptides_pred=outputs.greedy_prediction,
             peptide_truth=seq_tokens,
             prec_mz=precursors[:, 2],
             prec_charge=precursors[:, 1],
@@ -472,7 +504,7 @@ class AlphaNovo(
         return_gen: bool = True,
         return_logits: bool = False,
     ) -> InferenceOutput:
-        return self.inference_step(batch, return_logits=return_logits, return_gen=return_gen)
+        return self.inference_step(batch, predict_greedy=return_logits, predict_generate=return_gen)
 
     def on_train_epoch_end(self) -> None:
         """Log the training loss at the end of each epoch."""
@@ -535,8 +567,8 @@ class AlphaNovo(
             # Enforce minimum length before allowing EOS
             MinimumLengthLogitsProcessor(
                 min_length=self.min_peptide_len,
-                eos_token_id=self.alphabet.eos_idx,
                 bos_token_id=self.alphabet.cls_idx,
+                eos_token_id=self.alphabet.eos_idx,
             ),
             # Prevent invalid N-terminal modifications
             NTerminalModificationLogitsProcessor(
