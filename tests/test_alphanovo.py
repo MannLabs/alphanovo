@@ -153,12 +153,13 @@ def test_inference_step_with_logits(
 ) -> None:
     """Test inference_step with prediction_method='greedy'."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="greedy")
+    output = model.inference_step(batch, predict_greedy=True, predict_generate=False)
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is not None
     assert output.conf is not None
-    assert output.prediction is not None
+    assert output.greedy_prediction is not None
+    assert output.gen_pred is None
 
 
 def test_inference_step_with_generation(
@@ -166,7 +167,7 @@ def test_inference_step_with_generation(
 ) -> None:
     """Test inference_step with prediction_method='constrained'."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    output = model.inference_step(batch, predict_greedy=False, predict_generate=True)
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is None
@@ -192,6 +193,7 @@ def test_inference_step_with_both(
 ) -> None:
     """Test inference_step can run both greedy and constrained separately."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = model.inference_step(batch, predict_greedy=True, predict_generate=True)
 
     # Test greedy
     output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
@@ -245,7 +247,7 @@ def test_inference_step_spec_idx_preserved(
 ) -> None:
     """Test that spec_idx is preserved in inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    output = model.inference_step(batch, predict_greedy=False, predict_generate=True)
 
     assert output.spec_idx is not None
     assert torch.equal(output.spec_idx, batch["spec_idx"])
@@ -256,7 +258,7 @@ def test_inference_step_precursors_preserved(
 ) -> None:
     """Test that precursors are preserved in inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    output = model.inference_step(batch, predict_greedy=False, predict_generate=True)
 
     assert output.precursors is not None
     assert torch.equal(output.precursors, batch["precursors"])

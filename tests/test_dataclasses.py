@@ -10,7 +10,8 @@ def test_to_cpu():
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100, requires_grad=True),
         conf=torch.randn(2),
-        prediction=torch.randint(0, 100, (2, 10)),
+        greedy_prediction=torch.randint(0, 100, (2, 10)),
+        gen_pred=torch.randint(0, 100, (2, 1, 15)),
         spec_idx=torch.arange(2),
         gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -32,7 +33,8 @@ def test_to_cpu_with_none_values():
     output = InferenceOutput(
         logits=None,
         conf=None,
-        prediction=None,
+        greedy_prediction=None,
+        gen_pred=None,
         spec_idx=None,
         gen_config=None,
         gt_tokens=None,
@@ -43,7 +45,7 @@ def test_to_cpu_with_none_values():
 
     assert result.logits is None
     assert result.conf is None
-    assert result.prediction is None
+    assert result.greedy_prediction is None
 
 
 def test_concat_empty_list(alphabet):
@@ -57,7 +59,7 @@ def test_concat_single_output(alphabet):
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100),
         conf=torch.randn(2),
-        prediction=torch.randint(0, 100, (2, 10)),
+        greedy_prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
         gen_config=None,
         gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -79,7 +81,8 @@ def test_concat_multiple_outputs(alphabet):
         output = InferenceOutput(
             logits=torch.randn(2, 10, 100),
             conf=torch.randn(2),
-            prediction=torch.randint(0, 100, (2, 1, 12 + i)),  # 3D tensor for constrained generation
+            greedy_prediction=torch.randint(0, 100, (2, 10)),
+            gen_pred=torch.randint(0, 100, (2, 1, 12 + i)),
             spec_idx=torch.arange(2) + i * 2,
             gen_config=None,
             gt_tokens=torch.randint(0, 100, (2, 15)),
@@ -156,6 +159,8 @@ def test_to_df_with_logits():
     """Test to_df converts InferenceOutput to DataFrame."""
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100),
+        greedy_prediction=torch.randint(0, 100, (2, 10)),
+        gen_pred=torch.randint(0, 100, (2, 1, 12)),
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
@@ -171,6 +176,7 @@ def test_to_df_with_logits():
     assert "prec_charge" in df.columns
     assert "prec_mz" in df.columns
     assert "peptide_prediction" in df.columns
+    assert "greedy_prediction" in df.columns
     assert "conf" in df.columns
     assert "spec_idx" in df.columns
 

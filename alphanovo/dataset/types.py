@@ -14,7 +14,7 @@ class BatchDict(TypedDict, total=False):
     precursors : torch.Tensor
         Precursor information containing m/z, charge, and neutral mass.
         Shape: (batch, 3) where the last dimension contains [m/z, charge, mass].
-    gt_tokens : torch.Tensor
+    seq_tokens : torch.Tensor
         Tokenized peptide sequences.
         Shape: (batch, max_length).
     spec_idx : torch.Tensor
