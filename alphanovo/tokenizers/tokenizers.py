@@ -145,27 +145,17 @@ class Alphabet:
         if not amino_acids:
             raise ValueError("amino_acids is empty or not properly initialized")
 
-        parsed_locations = [(mod, mass, mod[1:-1].split("@", 1)[1]) for mod, mass in modifications.items()]
-
-        residue_mods = [
-            (mod, mass, location.split("^", 1)[0] if "^" in location else location)
-            for mod, mass, location in parsed_locations
-            if location in amino_acids or ("^" in location and "Any_N-term" not in location)
-        ]
-
-        terminal_mods = [
-            (mod, mass)
-            for mod, mass, location in parsed_locations
-            if location not in amino_acids and ("^" not in location or "Any_N-term" in location)
-        ]
-
-        for mod, mass, base_aa in residue_mods:
-            if base_aa not in masses_dict:
-                raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
-            masses_dict[mod] = mass + masses_dict[base_aa]
-
-        masses_dict |= {mod: float(mass) for mod, mass in terminal_mods}
-
+        for mod, mass in modifications.items():
+            _mod_name, location = mod[1:-1].split("@")
+            if location in amino_acids or "^" in location:
+                # For AA modifications or special cases like 'Q^Any_N-term'
+                base_aa = location.split("^")[0] if "^" in location else location
+                if base_aa not in masses_dict:
+                    raise ValueError(f"Modification {mod} references unknown amino acid {base_aa}")
+                masses_dict[mod] = masses_dict[base_aa] + mass
+            else:
+                # For terminal modifications
+                masses_dict[mod] = mass
         return masses_dict
 
     @staticmethod
@@ -213,20 +203,22 @@ class Alphabet:
         return Alphabet._round_masses(masses_dict)
 
     @staticmethod
-    def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
+    def _generate_mass_equivalences(masses: dict[str, float], mass_tolerance: float = 0.0001) -> dict[str, str]:
         """Generate dictionary of mass-equivalent tokens.
 
-        This identifies tokens that have the same mass (after rounding to 4 decimal
-        places) and maps them to a representative token. This is used during decoding
-        to handle mass-based equivalences.
+        This identifies tokens that have the same mass within a specified tolerance
+        and maps them to a representative token. This is used during decoding to
+        handle mass-based equivalences.
 
-        Note: Masses are already rounded to 4 decimal places by `_round_masses` before
-        being passed to this function, so exact equality comparison is sufficient.
+        Note: The tolerance is required because masses from alphabase are not
+        perfectly rounded.
 
         Parameters
         ----------
         masses : dict[str, float]
-            Dictionary mapping tokens to their masses (already rounded to 4 decimal places).
+            Dictionary mapping tokens to their masses.
+        mass_tolerance : float, optional
+            The mass tolerance for equivalence, by default 0.0001.
 
         Returns
         -------
@@ -241,10 +233,14 @@ class Alphabet:
             if token.startswith("<") and token.endswith(">"):
                 continue
 
-            # Since masses are already rounded to 4 decimal places, exact equality is sufficient
-            if mass in mass_groups:
-                mass_groups[mass].append(token)
-            else:
+            found_group = False
+            for group_mass, group_tokens in mass_groups.items():
+                if abs(mass - group_mass) < mass_tolerance:
+                    group_tokens.append(token)
+                    found_group = True
+                    break
+
+            if not found_group:
                 mass_groups[mass] = [token]
 
         for group_tokens in mass_groups.values():
