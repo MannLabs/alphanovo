@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 from transformers.generation.beam_search import BeamHypotheses, BeamSearchScorer
 
@@ -48,9 +49,7 @@ def test_hf_process_topk_selection():
 
     valid_tokens = alphabet.vanilla_aa_indices.to(device)
 
-    input_ids = torch.stack(
-        [valid_tokens.roll(-shift)[:6] for shift in range(batch_size * num_beams)], dim=0
-    )
+    input_ids = torch.stack([valid_tokens.roll(-shift)[:6] for shift in range(batch_size * num_beams)], dim=0)
 
     raw_scores = torch.linspace(-0.1, -0.8, steps=2 * num_beams, device=device, dtype=torch.float32)
     raw_scores = raw_scores.reshape(1, -1).repeat(batch_size, 1)
