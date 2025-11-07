@@ -178,6 +178,7 @@ class InferenceOutput(ModelOutput):
             conf = InferenceOutput._gather_attribute(outputs_cpu, "conf")
         else:
             conf = None
+
         return InferenceOutput(
             logits=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits"),
             conf=conf,
