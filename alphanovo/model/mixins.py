@@ -8,6 +8,7 @@ from alphabase.constants.atom import MASS_ISOTOPE
 from transformers.generation import LogitsProcessorList, StoppingCriteriaList  # type: ignore
 from transformers.modeling_outputs import BaseModelOutput
 
+from alphanovo.dataset.types import BatchDict
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
     NTerminalModificationLogitsProcessor,
@@ -205,10 +206,8 @@ class InferenceHelpersMixin:
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
-        precursors: torch.Tensor,
-        batch_size: int,
-        target_length: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        batch: BatchDict,
+    ) -> InferenceOutput:
         """
         Perform autoregressive greedy decoding.
 
@@ -220,10 +219,8 @@ class InferenceHelpersMixin:
             Attention mask for encoder outputs.
         precursors : torch.Tensor
             Precursor information (m/z, charge, mass).
-        batch_size : int
-            Batch size.
-        target_length : int, optional
-            If provided, pad the outputs to this length for loss computation.
+        batch : BatchDict
+            Batch dictionary containing the keys specified in BatchDict.
 
         Returns
         -------
@@ -234,6 +231,12 @@ class InferenceHelpersMixin:
         conf : torch.Tensor
             Confidence scores, shape (batch_size,).
         """
+        batch_size = batch["spectra"].size(0)
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]
+        spec_idx = batch["spec_idx"]
+
+        target_length = gt_tokens.size(1) if gt_tokens is not None else None
         # Start with CLS token
         decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
 
@@ -281,7 +284,9 @@ class InferenceHelpersMixin:
                 # Pad predictions with padding_idx
                 pad_length = target_length - current_length
                 greedy_prediction = torch.nn.functional.pad(
-                    greedy_prediction, (0, pad_length), value=self.alphabet.padding_idx  # type: ignore[attr-defined]
+                    greedy_prediction,
+                    (0, pad_length),
+                    value=self.alphabet.padding_idx,  # type: ignore[attr-defined]
                 )
 
                 # Pad logits with zeros (will be masked by ignore_index anyway)
@@ -449,6 +454,98 @@ class InferenceHelpersMixin:
         stopping_criteria = StoppingCriteriaList([])
 
         return logits_processor, stopping_criteria
+
+    def _constrained_generation(
+        self,
+        encoder_outputs: BaseModelOutput,
+        encoder_attention_mask: torch.Tensor,
+        batch: BatchDict,
+    ) -> InferenceOutput:
+        """
+        Perform constrained generation using beam search with optional constraints.
+
+        Parameters
+        ----------
+        encoder_outputs : BaseModelOutput
+            Encoder outputs containing hidden states.
+        encoder_attention_mask : torch.Tensor
+            Attention mask for encoder outputs.
+        batch : BatchDict
+            Batch dictionary containing the keys specified in BatchDict.
+
+        Returns
+        -------
+        InferenceOutput
+            Output container with generated sequences, confidence scores, and config.
+        """
+        batch_size = batch["spectra"].size(0)
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]
+        spec_idx = batch["spec_idx"]
+
+        # Start the generation with the CLS token
+        decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)  # type: ignore[attr-defined]
+
+        # Prepare generation arguments
+        gen_kwargs = {
+            "decoder_input_ids": decoder_start,
+            "encoder_outputs": encoder_outputs,
+            "encoder_attention_mask": encoder_attention_mask,
+            "precursors": precursors,
+            "generation_config": self.generation_config,  # type: ignore[attr-defined]
+        }
+
+        # Add min length, N-terminal modification, m/z constraints if enabled
+        if self.use_constraints:  # type: ignore[attr-defined]
+            logits_processor, stopping_criteria = self._create_generation_constraints(
+                precursors=precursors,
+            )
+            gen_kwargs["logits_processor"] = logits_processor
+            gen_kwargs["stopping_criteria"] = stopping_criteria
+
+        beam_scorer: BeamSearchScorer | None = None
+        if self.generation_config.num_beams > 1:  # type: ignore[attr-defined]
+            beam_scorer = BeamSearchScorer(
+                batch_size=batch_size,
+                num_beams=self.generation_config.num_beams,  # type: ignore[attr-defined]
+                device=self.device,
+                length_penalty=self.generation_config.length_penalty,  # type: ignore[attr-defined]
+                do_early_stopping=self.generation_config.early_stopping,  # type: ignore[attr-defined]
+                num_beam_hyps_to_keep=self.generation_config.num_return_sequences,  # type: ignore[attr-defined]
+                num_beam_groups=self.generation_config.num_beam_groups,  # type: ignore[attr-defined]
+                max_length=self.generation_config.max_length,  # type: ignore[attr-defined]
+            )
+            gen_kwargs["beam_scorer"] = beam_scorer
+
+        # Request sequence scores via return dict
+        gen_kwargs["return_dict_in_generate"] = True
+
+        gen_output = self.generate(**gen_kwargs)  # type: ignore[attr-defined]
+
+        # Extract sequences
+        gen_ids = gen_output.sequences
+
+        if self.generation_config.num_return_sequences > 1:  # type: ignore[attr-defined]
+            gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)  # type: ignore[attr-defined]
+        else:
+            gen_ids = gen_ids.unsqueeze(1)
+
+        # Extract final sequence scores for confidence
+        beam_conf = self._compute_beam_confidence(
+            gen_output=gen_output,
+            batch_size=batch_size,
+            precursors=precursors,
+            predictions=gen_ids,
+        )
+
+        return InferenceOutput(
+            prediction=gen_ids,
+            conf=beam_conf,
+            spec_idx=spec_idx,
+            gt_tokens=gt_tokens,
+            precursors=precursors,
+            gen_config=self.generation_config.to_dict(),  # type: ignore[attr-defined]
+        )
 
     def _validate_forward_inputs(
         self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None

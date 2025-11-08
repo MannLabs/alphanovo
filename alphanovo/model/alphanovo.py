@@ -265,77 +265,23 @@ class AlphaNovo(
             - gen_pred: Generated predictions from beam search (if predict_generate=True)
             - gen_config: Generation configuration (if predict_generate=True)
         """
-        spectra = batch["spectra"]
-        precursors = batch["precursors"]
-        spec_idx = batch["spec_idx"]
-        seq_tokens = batch["seq_tokens"]  # Ground truth sequences
+        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
 
-        This method processes a batch through the encoder and performs either:
-        1. Autoregressive greedy decoding to compute logits and confidence scores
-        2. Autoregressive generation using beam search with constraints
-
-        outputs = InferenceOutput(spec_idx=spec_idx, gt_tokens=seq_tokens, precursors=precursors)
-        if predict_greedy:
-            # Pass gt_tokens length for padding to enable loss computation
-            target_length = gt_tokens.size(1) if gt_tokens is not None else None
-            logits, greedy_prediction, conf = self._autoregressive_greedy_decode(
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=encoder_attention_mask,
-                precursors=precursors,
-                batch_size=spectra.size(0),
-                device=spectra.device,
-                target_length=target_length,
-            )
-            outputs.logits = logits
-            outputs.conf = conf
-            outputs.prediction = prediction
-
-        if predict_generate:
-            batch_size = spectra.size(0)
-            # Start the generation with the CLS token
-            decoder_start = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=spectra.device)
-
-            # Prepare generation arguments
-            gen_kwargs = {
-                "decoder_input_ids": decoder_start,
-                "encoder_outputs": encoder_outputs,
-                "encoder_attention_mask": encoder_attention_mask,
-                "precursors": precursors,
-                "generation_config": self.generation_config,
-            }
-
-            # Add min length, N-terminal modification, m/z constraints if enabled
-            if self.use_constraints:
-                logits_processor, stopping_criteria = self._create_generation_constraints(
-                    precursors=precursors,
+        match prediction_method:
+            case "greedy":
+                return self._autoregressive_greedy_decode(
+                    encoder_outputs=encoder_outputs,
+                    encoder_attention_mask=encoder_attention_mask,
+                    batch=batch,
                 )
-                gen_kwargs["logits_processor"] = logits_processor
-                gen_kwargs["stopping_criteria"] = stopping_criteria
-
-            # Request sequence scores via return dict
-            gen_kwargs["return_dict_in_generate"] = True
-
-            gen_output = self.generate(**gen_kwargs)
-
-            # Extract sequences
-            gen_ids = gen_output.sequences
-
-            if self.generation_config.num_return_sequences > 1:
-                gen_ids = einops.rearrange(gen_ids, "(b n) l -> b n l", n=self.generation_config.num_return_sequences)
-            else:
-                gen_ids = gen_ids.unsqueeze(1)
-
-            # Extract final sequence scores for confidence
-            beam_conf = self._compute_beam_confidence(
-                gen_output=gen_output,
-                batch_size=batch_size,
-            )
-
-            outputs.prediction = gen_ids
-            outputs.conf = beam_conf
-            outputs.generate_prediction = self.generation_config.to_dict()
-
-        return outputs
+            case "constrained":
+                return self._constrained_generation(
+                    encoder_outputs=encoder_outputs,
+                    encoder_attention_mask=encoder_attention_mask,
+                    batch=batch,
+                )
+            case _:
+                raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
     def forward(
         self,
