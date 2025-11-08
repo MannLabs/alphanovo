@@ -7,15 +7,16 @@ import lightning.pytorch as pl
 import torch
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
+from transformers.generation.beam_search import BeamSearchScorer
 from transformers.modeling_outputs import BaseModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.dataclasses import ForwardOutput, InferenceOutput
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import EncoderDecoderGenerationMixin, InferenceHelpersMixin
-from alphanovo.model.outputs import ForwardOutput, InferenceOutput
 from alphanovo.model.schedulers import CosineWarmupScheduler
 from alphanovo.tokenizers import Alphabet
 
@@ -228,112 +229,7 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
-    def _autoregressive_greedy_decode(
-        self,
-        encoder_outputs: BaseModelOutput,
-        encoder_attention_mask: torch.Tensor,
-        precursors: torch.Tensor,
-        batch_size: int,
-        target_length: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """
-        Perform autoregressive greedy decoding.
-
-        Parameters
-        ----------
-        encoder_outputs : BaseModelOutput
-            Encoder outputs containing hidden states.
-        encoder_attention_mask : torch.Tensor
-            Attention mask for encoder outputs.
-        precursors : torch.Tensor
-            Precursor information (m/z, charge, mass).
-        batch_size : int
-            Batch size.
-        target_length : int, optional
-            If provided, pad the outputs to this length for loss computation.
-
-        Returns
-        -------
-        logits : torch.Tensor
-            Logits for each position, shape (batch_size, target_length, vocab_size).
-        greedy_prediction : torch.Tensor
-            Greedy predictions, shape (batch_size, target_length).
-        conf : torch.Tensor
-            Confidence scores, shape (batch_size,).
-        """
-        # Start with CLS token
-        decoder_input = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
-
-        # Store all logits and probabilities for each position
-        all_logits = []
-        all_probs = []
-        finished = torch.zeros(batch_size, dtype=torch.bool, device=self.device)
-
-        # Decode autoregressively
-        for _ in range(self.max_length):
-            # Get logits for current sequence
-            logits, _ = self.decoder(
-                decoder_input, precursors, encoder_outputs.last_hidden_state, encoder_attention_mask
-            )
-
-            # Get logits and probs for the last position only
-            current_logits = logits[:, -1, :]  # (batch_size, vocab_size)
-            current_probs = self.softmax(current_logits.unsqueeze(1)).squeeze(1)  # (batch_size, vocab_size)
-
-            # Get next token greedily
-            next_token = torch.argmax(current_probs, dim=-1, keepdim=True)  # (batch_size, 1)
-
-            # Store logits and probs
-            all_logits.append(current_logits)
-            all_probs.append(torch.max(current_probs, dim=-1).values)
-
-            # Append next token to sequence
-            decoder_input = torch.cat([decoder_input, next_token], dim=1)
-
-            # Check if finished (hit EOS token)
-            finished |= next_token.squeeze(1) == self.alphabet.eos_idx
-            if finished.all():
-                break
-
-        # Stack all logits: (batch_size, seq_len, vocab_size)
-        logits = torch.stack(all_logits, dim=1)
-
-        # Get greedy prediction (excluding CLS token at position 0)
-        greedy_prediction = decoder_input[:, 1:]  # (batch_size, seq_len)
-
-        # Adjust to target length if specified (for loss computation with ground truth)
-        if target_length is not None:
-            current_length = greedy_prediction.size(1)
-            if current_length < target_length:
-                # Pad predictions with padding_idx
-                pad_length = target_length - current_length
-                greedy_prediction = torch.nn.functional.pad(greedy_prediction, (0, pad_length), value=self.padding_idx)
-
-                # Pad logits with zeros (will be masked by ignore_index anyway)
-                logits = torch.nn.functional.pad(logits, (0, 0, 0, pad_length), value=0.0)
-
-                # Pad probs with ones (neutral for masked positions)
-                probs_tensor = torch.stack(all_probs, dim=1)
-                probs_tensor = torch.nn.functional.pad(probs_tensor, (0, pad_length), value=1.0)
-            elif current_length > target_length:
-                # Truncate to target length
-                greedy_prediction = greedy_prediction[:, :target_length]
-                logits = logits[:, :target_length, :]
-                probs_tensor = torch.stack(all_probs, dim=1)[:, :target_length]
-            else:
-                probs_tensor = torch.stack(all_probs, dim=1)
-        else:
-            probs_tensor = torch.stack(all_probs, dim=1)  # (batch_size, seq_len)
-
-        # Calculate confidence scores
-        mask = greedy_prediction != self.padding_idx
-        conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
-
-        return logits, greedy_prediction, conf
-
-    def inference_step(
-        self, batch: BatchDict, *, predict_greedy: bool = True, predict_generate: bool = True
-    ) -> InferenceOutput:
+    def inference_step(self, batch: BatchDict, *, prediction_method: str = "greedy") -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
 
@@ -440,39 +336,6 @@ class AlphaNovo(
             outputs.generate_prediction = self.generation_config.to_dict()
 
         return outputs
-
-    def _compute_beam_confidence(
-        self,
-        gen_output: Any,
-        batch_size: int,
-    ) -> torch.Tensor:
-        """
-        Compute final beam confidence from HuggingFace sequence scores.
-
-        Parameters
-        ----------
-        gen_output : Any
-            Generation output from HuggingFace's generate() method.
-        batch_size : int
-            Batch size.
-
-        Returns
-        -------
-        torch.Tensor
-            Confidence scores of shape (batch_size, num_return_sequences).
-        """
-        num_return_sequences = self.generation_config.num_return_sequences
-
-        scores_1d = gen_output.sequences_scores
-        if scores_1d is None:
-            raise ValueError(
-                "sequences_scores not available in generation output. Ensure GenerationConfig.output_scores=True "
-                "when calling generate()."
-            )
-
-        if num_return_sequences > 1:
-            return einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
-        return scores_1d[:batch_size].unsqueeze(1)
 
     def forward(
         self,
@@ -671,75 +534,3 @@ class AlphaNovo(
         # Apply learning rate scheduler per step.
         lr_scheduler = CosineWarmupScheduler(optimizer, self.warmup_iters, self.cosine_schedule_period_iters)
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step"}
-
-    def _create_generation_constraints(
-        self,
-        precursors: torch.Tensor,
-    ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
-        """
-        Create Casanovo-style generation constraints.
-
-        Parameters
-        ----------
-        precursors : torch.Tensor of shape (batch_size, 3)
-            Precursor information for each spectrum.
-
-        Returns
-        -------
-        logits_processor : LogitsProcessorList
-            List of logits processors for constraint enforcement.
-        stopping_criteria : StoppingCriteriaList
-            List of stopping criteria for generation.
-        """
-        processors = [
-            # Enforce minimum length before allowing EOS
-            MinimumLengthLogitsProcessor(
-                min_length=self.min_peptide_len,
-                bos_token_id=self.alphabet.cls_idx,
-                eos_token_id=self.alphabet.eos_idx,
-            ),
-            # Prevent invalid N-terminal modifications
-            NTerminalModificationLogitsProcessor(
-                n_term_indices=self.n_term,
-                bos_token_id=self.alphabet.cls_idx,
-            ),
-        ]
-
-        processors.append(
-            PrecursorMassLogitsProcessor(
-                precursors=precursors,
-                alphabet=self.alphabet,
-                precursor_mass_tol=self.precursor_mass_tol,
-                isotope_error_range=self.isotope_error_range,
-                aa_neg_mass=self.aa_neg_mass,
-                eos_token_id=self.alphabet.eos_idx,
-            )
-        )
-
-        logits_processor = LogitsProcessorList(processors)
-
-        stopping_criteria = StoppingCriteriaList(
-            [
-                PeptideStoppingCriteria(
-                    precursors=precursors,
-                    alphabet=self.alphabet,
-                    min_peptide_len=self.min_peptide_len,
-                    n_term_indices=self.n_term,
-                    precursor_mass_tol=self.precursor_mass_tol,
-                    isotope_error_range=self.isotope_error_range,
-                    padding_idx=self.padding_idx,
-                    eos_token_id=self.alphabet.eos_idx,
-                )
-            ]
-        )
-
-        return logits_processor, stopping_criteria
-
-    def _validate_forward_inputs(
-        self, encoder_outputs: BaseModelOutput | None, precursors: torch.Tensor | None
-    ) -> None:
-        """Validate the inputs to the forward method."""
-        if encoder_outputs is None:
-            raise ValueError("encoder_outputs must be provided.")
-        if precursors is None:
-            raise ValueError("precursors must be provided to condition generation.")
