@@ -4,16 +4,86 @@ from __future__ import annotations
 
 import pytest
 import torch
-from transformers.generation.beam_search import BeamHypotheses, BeamSearchScorer
+from transformers.generation.beam_search import BeamSearchScorer as HFBeamSearchScorer
 
 from alphanovo.tokenizers import Alphabet
 
 
-def test_hf_initialization_exposes_basic_config():
-    """BeamSearchScorer exposes fundamental configuration attributes."""
-    batch_size, num_beams = 2, 4
-    device = torch.device("cpu")
-    scorer = BeamSearchScorer(
+def _build_model(**kwargs) -> AlphaNovo:
+    alphabet = Alphabet()
+    torch.manual_seed(0)
+    return AlphaNovo(alphabet=alphabet, **kwargs)
+
+
+def test_compute_beam_confidence_requires_sequence_scores():
+    """Missing sequence scores raises a helpful error."""
+    model = _build_model()
+    gen_output = SimpleNamespace(sequences_scores=None)
+    precursors = torch.zeros((1, 3), dtype=torch.float32)
+    predictions = torch.zeros((1, model.generation_config.num_return_sequences, 1), dtype=torch.long)
+
+    with pytest.raises(ValueError, match="sequences_scores not available"):
+        _ = model._compute_beam_confidence(
+            gen_output=gen_output,
+            batch_size=1,
+            precursors=precursors,
+            predictions=predictions,
+        )
+
+
+def test_constrained_inference_uses_beam_scorer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """inference_step wires HuggingFace BeamSearchScorer into generate()."""
+    alphabet = Alphabet()
+    torch.manual_seed(0)
+    model = AlphaNovo(
+        alphabet=alphabet,
+        n_beams=2,
+        num_return_sequences=2,
+        use_constraints=False,
+        dim_model=32,
+        n_head=4,
+        dim_feedforward=64,
+        n_layers=1,
+        max_length=6,
+        min_peptide_len=1,
+    )
+    model.eval()
+    model.generation_config.max_length = 6
+    model.generation_config.min_length = 1
+
+    batch_size = 1
+    n_peaks = 4
+    spectra = torch.zeros(batch_size, n_peaks, 2)
+    precursors = torch.tensor([[500.0, 2.0, 1000.0]], dtype=torch.float32)
+    gt_tokens = torch.full((batch_size, model.max_length), alphabet.padding_idx, dtype=torch.long)
+    spec_idx = torch.arange(batch_size)
+    batch: BatchDict = {
+        "spectra": spectra,
+        "precursors": precursors,
+        "gt_tokens": gt_tokens,
+        "spec_idx": spec_idx,
+    }
+
+
+    class RecordingBeamSearchScorer(HFBeamSearchScorer):
+        created_count = 0
+
+        def __init__(self, *args, **kwargs):
+            RecordingBeamSearchScorer.created_count += 1
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr("alphanovo.model.alphanovo.BeamSearchScorer", RecordingBeamSearchScorer)
+
+    torch.manual_seed(0)
+    with torch.inference_mode():
+        outputs = model.inference_step(batch, prediction_method="constrained")
+
+    assert RecordingBeamSearchScorer.created_count >= 1
+
+    torch.manual_seed(0)
+    encoder_outputs, encoder_attention_mask = model.encode_inputs(spectra)
+    decoder_start = torch.full((batch_size, 1), alphabet.cls_idx, dtype=torch.long)
+    manual_scorer = RecordingBeamSearchScorer(
         batch_size=batch_size,
         num_beams=num_beams,
         device=device,
