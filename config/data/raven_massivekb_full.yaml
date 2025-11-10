@@ -3,3 +3,6 @@ training_data_path: ${data.raven_prefix}massive/training/
 validation_data_path: ${data.raven_prefix}massive/training/
 limit_loaded_files: null
 dataset_type: uniform
+context:
+  enable: false
+  json_path: ${data.raven_prefix}massive/contexts.json

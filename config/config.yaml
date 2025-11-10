@@ -1,5 +1,5 @@
 defaults:
-  - data: mpib_metaptcm_v07
+  - data: local
   - model: alphanovo
   - preprocessing: default
   - training: default

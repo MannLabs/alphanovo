@@ -1,6 +1,7 @@
-# Test data configuration
-# Uses paths relative to the test data directory
 training_data_path: tests/test_data/
 validation_data_path: tests/test_data/
 limit_loaded_files: null
 dataset_type: uniform
+context:
+  enable: true
+  json_path: tests/test_data/contexts.json
