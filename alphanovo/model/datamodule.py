@@ -2,6 +2,8 @@
 
 import functools
 import os
+from collections.abc import Iterator
+from pathlib import Path
 
 import lightning.pytorch as pl
 import numpy as np
@@ -9,13 +11,13 @@ import torch
 from loguru import logger
 from torch.utils.data import DataLoader
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import CustomCollator
 from alphanovo.dataset.dataset import (
     SpectraDataset,
     SpectraIterableDataset,
     UniformSpectraDataset,
 )
-from alphanovo.model.samplers import ResumableRandomSampler
+from alphanovo.model.context import ExperimentContext
 from alphanovo.tokenizers import Alphabet
 
 
@@ -92,6 +94,9 @@ class DeNovoDataModule(pl.LightningDataModule):
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
+        # Optional experiment context injection
+        context_enable: bool = False,
+        context_json_path: str | None = None,
     ) -> None:
         super().__init__()
         self.train_paths = train_paths
@@ -115,12 +120,17 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.dataset_type = dataset_type
         if alphabet is None:
             raise ValueError("Alphabet is required")
-        self.collate_fn = functools.partial(custom_collate, alphabet=alphabet)
+        self._alphabet = alphabet
+        self.collate_fn = CustomCollator(alphabet, context_map=None)
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
         self.seed = seed
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
+        # Context config
+        self.context_enable = context_enable
+        self.context_json_path = context_json_path
+        self._context_map: dict[str, torch.Tensor] | None = None
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
@@ -146,6 +156,16 @@ class DeNovoDataModule(pl.LightningDataModule):
                 f"Unknown dataset type: {self.dataset_type}, must be one of ['uniform', 'spectra', 'spectra_iterable']"
             )
 
+        include_experiment_id = self.context_enable
+
+        # Build context map if enabled
+        if self.context_enable and self._context_map is None and self.context_json_path is not None:
+            data_paths = [p for p in (self.train_paths, self.valid_paths, self.test_paths) if p]
+            ctx = ExperimentContext(Path(self.context_json_path), [Path(p) for p in data_paths])
+            self._context_map = ctx.vectors_by_experiment_id
+            # Pass context_map to collate
+            self.collate_fn = CustomCollator(self._alphabet, context_map=self._context_map)
+
         make_dataset_fn = functools.partial(
             dataset_class,
             limit_loaded_files=self.limit_loaded_files,
@@ -156,6 +176,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             remove_precursor_tol=self.remove_precursor_tol,
             is_preprocessed=self.is_preprocessed,
             min_sequence_coverage=self.min_sequence_coverage,
+            include_experiment_id=include_experiment_id,
         )
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:

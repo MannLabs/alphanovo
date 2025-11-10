@@ -537,6 +537,10 @@ class ModelRunner:
         """
         self._get_loader_state_from_ckpt()
 
+        ctx_cfg = omegaconf.OmegaConf.select(self.config, "data.context")
+        context_enable = bool(getattr(ctx_cfg, "enable", False)) if ctx_cfg else False
+        context_json_path = getattr(ctx_cfg, "json_path", None) if ctx_cfg else None
+
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -557,6 +561,8 @@ class ModelRunner:
             seed=self.config.training.seed.random_seed,
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
+            context_enable=context_enable,
+            context_json_path=context_json_path,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:

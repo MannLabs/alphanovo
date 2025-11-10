@@ -25,8 +25,9 @@ import typer
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import CustomCollator
 from alphanovo.dataset.dataset import SpectraDataset
+from alphanovo.tokenizers import Alphabet
 
 app = typer.Typer()
 
@@ -90,7 +91,7 @@ def main(  # noqa: PLR0913 # Too many arguments
             dataset,
             batch_size=batch_size,
             shuffle=False,
-            collate_fn=custom_collate,
+            collate_fn=CustomCollator(alphabet=Alphabet()),
             num_workers=num_workers,
             pin_memory=pin_memory,
         )

@@ -167,6 +167,8 @@ class AlphaNovo(
         if kwargs:
             logger.warning(f"Unknown keyword arguments: {kwargs}")
 
+        self.context_proj = torch.nn.LazyLinear(self.dim_model)
+
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
             dim_model=self.dim_model,
@@ -229,6 +231,30 @@ class AlphaNovo(
         )
         self.generation_config.length_penalty = 1.0
 
+    def _apply_context(self, memories: torch.Tensor, context: torch.Tensor | None) -> torch.Tensor:
+        """Project and add per-item context onto the encoder spectrum token.
+
+        Parameters
+        ----------
+        memories : torch.Tensor
+            Encoder outputs of shape (B, P+1, D).
+        context : torch.Tensor | None
+            Optional context matrix of shape (B, C). If None, returns
+            memories unchanged.
+
+        Returns
+        -------
+        torch.Tensor
+            Updated encoder outputs with context added to position 0.
+        """
+        if context is None:
+            return memories
+        ctx = context.to(device=self.device, dtype=torch.float32)
+        ctx_embed = self.context_proj(ctx)  # (B, D), lazy infers in_features on first call
+        memories = memories.clone()
+        memories[:, 0, :] = memories[:, 0, :] + ctx_embed
+        return memories
+
     def inference_step(self, batch: BatchDict, *, prediction_method: str = "greedy") -> InferenceOutput:
         """
         Perform inference on a batch of spectra.
@@ -265,7 +291,11 @@ class AlphaNovo(
             - gen_pred: Generated predictions from beam search (if predict_generate=True)
             - gen_config: Generation configuration (if predict_generate=True)
         """
-        encoder_outputs, encoder_attention_mask = self.encode_inputs(batch["spectra"])
+        # Encode spectra and inject optional experiment context onto the spectrum token
+        memories, mem_masks = self.encoder(batch["spectra"])
+        memories = self._apply_context(memories, batch.get("context"))
+        encoder_outputs = BaseModelOutput(last_hidden_state=memories)
+        encoder_attention_mask = mem_masks
 
         match prediction_method:
             case "greedy":
@@ -340,6 +370,7 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         memories, mem_masks = self.encoder(spectra)
+        memories = self._apply_context(memories, batch.get("context"))
         logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks)
 
         loss = self.train_teacher_forcing_loss(

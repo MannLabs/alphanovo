@@ -13,7 +13,7 @@ from loguru import logger
 from pyprojroot import here
 from torchmetrics.classification import MulticlassAccuracy, MulticlassF1Score, MulticlassPrecision, MulticlassRecall
 
-from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.collate import CustomCollator
 from alphanovo.dataset.dataset import UniformSpectraDataset
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.alphanovo import AlphaNovo
@@ -700,7 +700,7 @@ def create_test_batch(alphabet):
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
 
         # Use custom_collate to create a proper BatchDict
-        return custom_collate(batch, alphabet)
+        return CustomCollator(alphabet=alphabet)(batch)
 
     return _create_test_batch
 

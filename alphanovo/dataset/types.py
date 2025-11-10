@@ -20,9 +20,13 @@ class BatchDict(TypedDict, total=False):
     spec_idx : torch.Tensor
         Spectrum indices within the original file or library.
         Shape: (batch,).
+    context : torch.Tensor
+        Optional per-item context vectors. Shape: (batch, C). When present,
+        the model can use it to condition encoder outputs or decoding.
     """
 
     spectra: Required[torch.Tensor]
     precursors: Required[torch.Tensor]
     gt_tokens: Required[torch.Tensor]
     spec_idx: Required[torch.Tensor]
+    context: torch.Tensor

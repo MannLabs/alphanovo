@@ -2,6 +2,7 @@ import itertools
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import h5py
@@ -79,6 +80,7 @@ class BaseSpectraDataset(Dataset):
         item = {col: precursor[col] for col in columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
+        # Context vectors are added later in collate using experiment_id
         return item
 
 
@@ -140,6 +142,7 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         limit_loaded_files: int | None = None,
         *,
         is_preprocessed: bool = False,
+        include_experiment_id: bool = False,
     ) -> None:
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         self._file_handlers = [h5py.File(f, "r") for f in self._files]
@@ -164,6 +167,7 @@ class OOMSpectraDataset(BaseSpectraDataset, ABC):
         self._min_intensity = min_intensity
         self._remove_precursor_tol = remove_precursor_tol
         self._is_preprocessed = is_preprocessed
+        self._include_experiment_id = include_experiment_id
 
     def __getitem__(self, idx: int | list[int] | torch.Tensor) -> dict[str, np.ndarray]:
         """
@@ -240,6 +244,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
         random_state: np.random.Generator | None = None,
         *,
         is_preprocessed: bool = False,
+        include_experiment_id: bool = False,
     ) -> None:
         super().__init__(
             root_dir=root_dir,
@@ -253,6 +258,7 @@ class UniformSpectraDataset(OOMSpectraDataset):
             remove_precursor_tol=remove_precursor_tol,
             random_state=random_state,
             is_preprocessed=is_preprocessed,
+            include_experiment_id=include_experiment_id,
         )
         # validate the columns for each file
         for handler in self._file_handlers:
@@ -319,6 +325,13 @@ class UniformSpectraDataset(OOMSpectraDataset):
         result["mzs"] = mzs
         result["intensities"] = intensities
         result["spec_idx"] = spec_idx
+        # Provide the file stem for context lookup if requested
+        if getattr(self, "_include_experiment_id", False):
+            try:
+                result["experiment_id"] = Path(self._files[file_idx]).stem
+            except Exception:  # pragma: no cover - defensive only
+                pass
+        # Context vectors are added later in collate using experiment_id
         return result
 
 
@@ -346,6 +359,8 @@ class LibLoader:
         precursor_columns: list[str] | None = None,
         fragment_columns: list[str] | None = None,
         min_sequence_coverage: float = 0.0,
+        *,
+        include_experiment_id: bool = False,
     ) -> None:
         self._files = resolve_hdf_paths(root, limit=limit_loaded_files)
 
@@ -353,6 +368,8 @@ class LibLoader:
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
+        if include_experiment_id and "experiment_id" not in self._columns:
+            self._columns.append("experiment_id")
         self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
         self._min_sequence_coverage = min_sequence_coverage
 
@@ -361,6 +378,7 @@ class LibLoader:
             self._columns,
             self._fragment_columns,
             min_sequence_coverage=self._min_sequence_coverage,
+            add_experiment_id=include_experiment_id,
         )
 
         spec_col = self._accumulated_precursors["spec_idx"]
@@ -445,6 +463,7 @@ class SpectraDataset(BaseSpectraDataset):
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        include_experiment_id: bool = False,
     ) -> None:
         self.root_dir = root_dir
 
@@ -461,11 +480,16 @@ class SpectraDataset(BaseSpectraDataset):
             "sequence_coverage",
             "spec_idx",
         ]
+        # Optionally include experiment_id in precursor columns
+        if include_experiment_id and "experiment_id" not in self._columns:
+            self._columns.append("experiment_id")
+
         lib_loader = LibLoader(
             root_dir,
             limit_loaded_files=limit_loaded_files,
             precursor_columns=self._columns,
             min_sequence_coverage=min_sequence_coverage,
+            include_experiment_id=include_experiment_id,
         )
         self.speclib_flat = lib_loader.get_library()
         self._validate_columns(self.speclib_flat.precursor_df.columns)
@@ -570,6 +594,7 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         *,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
+        include_experiment_id: bool = False,
     ) -> None:
         super().__init__()
         self._files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
@@ -578,6 +603,8 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
             precursor_columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
+        if include_experiment_id and "experiment_id" not in self._columns:
+            self._columns.append("experiment_id")
         self._fragment_columns = _COLUMN_CONFIG.build_fragment_columns(fragment_columns)
         self._n_peaks = n_peaks
         self._min_mz = min_mz
@@ -588,6 +615,7 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         self._epoch = 0
         self._is_preprocessed = is_preprocessed
         self._min_sequence_coverage = min_sequence_coverage
+        self._include_experiment_id = include_experiment_id
 
     def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
         overall_workers, overall_worker_id = self.get_worker_info_and_rank()
@@ -600,6 +628,7 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
                 self._columns,
                 self._fragment_columns,
                 min_sequence_coverage=self._min_sequence_coverage,
+                add_experiment_id=self._include_experiment_id,
             )
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(

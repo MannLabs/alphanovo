@@ -51,7 +51,7 @@ def preallocate_arrays(
     fragment_data: dict[str, np.ndarray] = {}
 
     for col in precursor_columns:
-        if col in {"sequence", "mods", "mod_sites", "raw_name", "activation"}:
+        if col in {"sequence", "mods", "mod_sites", "raw_name", "activation", "experiment_id"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=object)
         elif col in {"flat_frag_start_idx", "flat_frag_stop_idx", "spec_idx", "nAA", "charge"}:
             precursor_data[col] = np.zeros(total_precursor_rows, dtype=int)
@@ -149,6 +149,7 @@ def load_precursors(  # noqa: PLR0913
     precursor_data: dict[str, np.ndarray],
     *,
     min_sequence_coverage: float = 0.0,
+    source_file_stem: str | None = None,
 ) -> tuple[int, int, dict[str, list[str]]]:
     """Copy precursor rows into the pre-allocated *precursor_data* arrays.
 
@@ -186,7 +187,14 @@ def load_precursors(  # noqa: PLR0913
 
     for col in precursor_columns:
         if col not in precursor_df_current:
-            missing_columns["missing_columns"].append(col)
+            # 'experiment_id' is synthetic and not expected in the HDF5 store
+            if col == "experiment_id" and source_file_stem is not None:
+                precursor_data[col][precursor_idx : precursor_idx + n_precursors] = np.array(
+                    [source_file_stem] * n_precursors,
+                    dtype=object,
+                )
+            else:
+                missing_columns["missing_columns"].append(col)
             continue
 
         raw = precursor_df_current[col][:][valid_indices]
@@ -206,6 +214,7 @@ def load_speclibs(
     fragment_columns: Sequence[str],
     *,
     min_sequence_coverage: float = 0.0,
+    add_experiment_id: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Load and merge multiple flat spectral libraries.
 
@@ -229,10 +238,14 @@ def load_speclibs(
     """
     total_precursor_rows, total_fragment_rows = calculate_total_rows(paths)
 
+    cols = list(precursor_columns)
+    if add_experiment_id and "experiment_id" not in cols:
+        cols.append("experiment_id")
+
     precursor_data, fragment_data = preallocate_arrays(
         total_precursor_rows,
         total_fragment_rows,
-        precursor_columns,
+        cols,
         fragment_columns,
     )
 
@@ -266,9 +279,10 @@ def load_speclibs(
                     f,
                     precursor_idx,
                     fragment_idx,
-                    precursor_columns,
+                    cols,
                     precursor_data,
                     min_sequence_coverage=min_sequence_coverage,
+                    source_file_stem=Path(p).stem,
                 )
                 for col in missing_columns["missing_columns"]:
                     missing_columns_all["path"].append(Path(p).name)
@@ -282,7 +296,7 @@ def load_speclibs(
                 )
 
     if precursor_idx < total_precursor_rows:
-        for col in precursor_columns:
+        for col in cols:
             precursor_data[col] = precursor_data[col][:precursor_idx]
 
     if fragment_idx < total_fragment_rows:
@@ -339,6 +353,7 @@ _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "mod_sites": _decode_utf8,
     "raw_name": _decode_utf8,
     "activation": _decode_utf8,
+    "experiment_id": _decode_utf8,
     "flat_frag_start_idx": lambda a: a.astype(int, copy=False),
     "flat_frag_stop_idx": lambda a: a.astype(int, copy=False),
     "precursor_mz": lambda a: a.astype(np.float32, copy=False),
