@@ -1,6 +1,8 @@
 # Agents Markdown specification.
 
-This a file intended for AI coding agents to instruct them how to interact with this codebase.
+
+This a file intended for AI coding agents to instruct them how to interact with this codebase. Its scope applies to the entire repository. 
+
 
 ## Project management
 We are using `uv` for managing dependencies.
@@ -81,7 +83,6 @@ pytest alphanovo/tokenizers/tokenizers.py --xdoctest-modules -v
 Use `loguru` for logging. I want the logs in the standard output and a file.
 
 
-
 ## Multi-GPU Support
 
 The pipeline is designed to run on multiple GPUs using PyTorch Lightning's distributed training capabilities.
@@ -114,3 +115,7 @@ When implementing new metrics:
 2. Keep tensors on their original device during `update()` - don't move to CPU
 3. Add corresponding multi-GPU consistency tests
 4. Document the distributed training behavior in the metric's docstring
+
+## Verification of enhancements
+
+Make sure tests and linters are run every time a code change is done. They should pass for you to stop your work.
