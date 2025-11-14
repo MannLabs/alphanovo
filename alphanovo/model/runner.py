@@ -455,6 +455,7 @@ class ModelRunner:
             "temperature": self.config.model.temperature,
             "num_return_sequences": self.config.model.num_return_sequences,
             "use_constraints": self.config.model.use_constraints,
+            "prediction_method": self.config.model.prediction_method,
         }
         return AlphaNovo(**model_params)
 
