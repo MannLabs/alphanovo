@@ -129,11 +129,13 @@ class PrecursorMassLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported
 class PadTokenLogitsProcessor(LogitsProcessor):  # type: ignore[unsupported-base]
     """Prevent generation of the padding token."""
 
-    def __init__(self, pad_token_id: int) -> None:
+    def __init__(self, pad_token_id: int, eos_token_id: int) -> None:
         self.pad_token_id = pad_token_id
+        self.eos_token_id = eos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        scores[..., self.pad_token_id] = float("-inf")
+        seen_eos = input_ids.eq(self.eos_token_id).any(dim=-1)
+        scores[~seen_eos, self.pad_token_id] = float("-inf")
         return scores
 
 
