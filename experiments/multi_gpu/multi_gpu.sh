@@ -11,6 +11,20 @@ set -euo pipefail
 SCRIPT_ARGS=("$@")
 
 # =============================================================================
+# PROJECT DIRECTORY SETUP
+# =============================================================================
+# Determine project root from this script's location (experiments/multi_gpu/)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+# Verify we're in the right place
+if [[ ! -f "${PROJECT_DIR}/pyproject.toml" ]]; then
+    echo "Error: Cannot find pyproject.toml in ${PROJECT_DIR}"
+    echo "Make sure this script is in experiments/multi_gpu/ within the project"
+    exit 1
+fi
+
+# =============================================================================
 # DEFAULTS (can be overridden per-experiment)
 # =============================================================================
 DEFAULT_GPU_TYPE="h200"
