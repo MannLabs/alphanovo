@@ -37,6 +37,8 @@ config_8g_lr5e4() {
     NUM_GPUS=8
     HYDRA_OVERRIDES=(
         "training.accumulate_grad_batches=1"
+        "data.limit_loaded_files=20"
+        "model=test"
         "loaders.train.batch_size=128"
     )
 }
@@ -46,6 +48,8 @@ config_1g() {
     NUM_GPUS=1
     HYDRA_OVERRIDES=(
         "loaders.train.batch_size=128"
+        "data.limit_loaded_files=20"
+        "model=test"
         "training.accumulate_grad_batches=8"
     )
 }
