@@ -33,8 +33,8 @@ DEFAULT_CPUS_PER_GPU=12
 DEFAULT_MEM_PER_GPU="243G"
 DEFAULT_TIME="1-00:00:00"
 
-# Base script template
-BASE_SCRIPT="scripts/training_run_dais.sh"
+# Base script template (absolute path)
+BASE_SCRIPT="${PROJECT_DIR}/scripts/training_run_dais.sh"
 
 # =============================================================================
 # EXPERIMENT CONFIGURATIONS
@@ -106,9 +106,16 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
     echo "  Hydra: ${HYDRA_OVERRIDES[*]:-none}"
 
     # Build sbatch args - add --exclusive BEFORE --gres for >4 GPUs
+    # Create logs directory if it doesn't exist
+    mkdir -p "${PROJECT_DIR}/logs/slurm_logs"
+
     SBATCH_ARGS=(
         --job-name="anovo_${NAME}"
         --nodes="${N_NODES}"
+        --chdir="${PROJECT_DIR}"
+        --export="ALL,ALPHANOVO_PROJECT_DIR=${PROJECT_DIR}"
+        --output="${PROJECT_DIR}/logs/slurm_logs/%x_%j.out"
+        --error="${PROJECT_DIR}/logs/slurm_logs/%x_%j.err"
     )
     if [[ "${NUM_GPUS}" -gt 4 ]]; then
         SBATCH_ARGS+=(--exclusive)
