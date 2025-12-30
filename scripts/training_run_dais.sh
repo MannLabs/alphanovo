@@ -158,3 +158,46 @@ run_training() {
     stop_requeue_timer
     echo "Training completed successfully at $(date)"
 }
+
+# =========================================================================
+# Main execution
+# =========================================================================
+
+set -euo pipefail
+
+# Determine project directory
+# When run via sbatch, the script is copied to /var/spool/slurmd/..., so BASH_SOURCE
+# won't point to the original location. Use ALPHANOVO_PROJECT_DIR if set (by multi_gpu.sh),
+# otherwise fall back to pwd (relies on --chdir being set correctly).
+if [[ -n "${ALPHANOVO_PROJECT_DIR:-}" ]]; then
+    PROJECT_DIR="${ALPHANOVO_PROJECT_DIR}"
+elif [[ -f "$(pwd)/pyproject.toml" ]]; then
+    # Assume we're already in the project directory (e.g., via --chdir)
+    PROJECT_DIR="$(pwd)"
+else
+    # Fallback for local execution: parent of scripts/
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+fi
+LOG_BASE_DIR="${PROJECT_DIR}/logs"
+
+# Log job start
+log_job_start
+
+# Check max requeues
+check_max_requeues
+
+# Setup training run
+setup_training_run "${PROJECT_DIR}" "${LOG_BASE_DIR}"
+
+# Set up error handler
+trap error_handler ERR
+
+# Start requeue timer
+start_requeue_timer
+
+# Build arguments: combine RESUME (if any) with all passed arguments
+TRAINING_ARGS=("${RESUME[@]}" "$@")
+
+# Run training
+run_training "${TRAINING_ARGS[@]}"
