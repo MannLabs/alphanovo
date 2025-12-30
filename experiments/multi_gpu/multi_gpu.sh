@@ -46,10 +46,12 @@ BASE_SCRIPT="${PROJECT_DIR}/scripts/training_run_dais.sh"
 #     - N_NODES, GPU_TYPE, CPUS_PER_GPU, MEM_PER_GPU, TIME (optional, uses defaults)
 # =============================================================================
 
-config_8g_lr5e4() {
-    NAME="8g_baseline"
-    NUM_GPUS=8
+config_2g_lr5e4() {
+    NAME="2g_baseline"
+    NUM_GPUS=2
+    TIME="0-01:00:00"
     HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
         "training.accumulate_grad_batches=1"
         "data.limit_loaded_files=20"
         "model=test"
@@ -60,7 +62,9 @@ config_8g_lr5e4() {
 config_1g() {
     NAME="1g_baseline"
     NUM_GPUS=1
+    TIME="0-01:00:00"
     HYDRA_OVERRIDES=(
+        "data=dais_metaptcm"
         "loaders.train.batch_size=128"
         "data.limit_loaded_files=20"
         "model=test"
