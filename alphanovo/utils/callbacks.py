@@ -573,3 +573,13 @@ class SaveOnPreemption(pl.Callback):
         # Fallback to default_root_dir/checkpoints
         root = Path(getattr(trainer, "default_root_dir", "."))
         return root / "checkpoints"
+
+
+class LogWorldSize(pl.Callback):
+    """A callback to log the world size during training.
+
+    It can only be computed after the trainer is initialized and training is about to start."""
+
+    def on_train_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        logger.info(f"World size: {trainer.world_size}")
+        pl_module.log("world_size", trainer.world_size)

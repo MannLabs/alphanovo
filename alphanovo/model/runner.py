@@ -29,6 +29,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import (
     GradCheck,
     LogDecodedPeptides,
+    LogWorldSize,
     MemoryUsage,
     SaveOnPreemption,
     SetEpoch,
@@ -74,6 +75,7 @@ class ModelRunner:
         self.callbacks = [
             LearningRateMonitor(logging_interval="step"),
             SetEpoch(),
+            LogWorldSize(),
         ]
         self._setup_callbacks()
 
