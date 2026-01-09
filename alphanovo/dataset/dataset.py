@@ -19,6 +19,12 @@ from torch.distributed import (
 from torch.utils.data import Dataset, IterableDataset, get_worker_info
 
 from alphanovo.dataset.column_config import ColumnConfig
+from alphanovo.dataset.context import (
+    ContextStore,
+    build_context_id_vector,
+    build_file_context_index,
+    context_key_from_hdf,
+)
 from alphanovo.dataset.spectra_utils import (
     calculate_total_rows,
     get_spectrum_data,
@@ -33,6 +39,8 @@ warnings.filterwarnings("ignore")
 
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
+
+    _context_enabled = False
 
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
@@ -76,6 +84,8 @@ class BaseSpectraDataset(Dataset):
         item = {col: precursor[col] for col in columns}
         item["mzs"] = mzs
         item["intensities"] = intensities
+        if self._context_enabled:
+            item["context_id"] = precursor["context_id"]
         return item
 
 
@@ -224,8 +234,23 @@ class UniformSpectraDataset(OOMSpectraDataset):
         remove_precursor_tol: float = 2.0,
         random_state: np.random.Generator | None = None,
         *,
+        context_enabled: bool = False,
+        context_path: str | None = None,
         is_preprocessed: bool = False,
     ) -> None:
+        self._context_enabled = context_enabled
+        self._context_store: ContextStore | None = None
+        self.contexts: np.ndarray | None = None
+        self._file_context_ids: list[int] | None = None
+        self.context_key_to_id: dict[str, int] | None = None
+
+        if self._context_enabled:
+            if context_path is None:
+                raise ValueError("context_path is required when context_enabled is True.")
+            self._context_store = ContextStore.from_json(context_path)
+            self.contexts = self._context_store.contexts
+            self.context_key_to_id = self._context_store.key_to_id
+
         super().__init__(
             root_dir=root_dir,
             limit_loaded_files=limit_loaded_files,
@@ -242,6 +267,11 @@ class UniformSpectraDataset(OOMSpectraDataset):
         # validate the columns for each file
         for handler in self._file_handlers:
             self._validate_columns(list(handler["library"]["precursor_df"].keys()))
+
+        if self._context_enabled and self._context_store is not None:
+            self._file_context_ids = [
+                self._context_store.context_id_for_key(context_key_from_hdf(handler)) for handler in self._file_handlers
+            ]
 
     def _create_index(self, file_handlers: list[h5py.File]) -> None:
         self._file_sizes = [
@@ -304,6 +334,10 @@ class UniformSpectraDataset(OOMSpectraDataset):
         result["mzs"] = mzs
         result["intensities"] = intensities
         result["spec_idx"] = spec_idx
+        if self._context_enabled:
+            if self._file_context_ids is None:
+                raise RuntimeError("Context IDs were not initialized.")
+            result["context_id"] = self._file_context_ids[file_idx]
         return result
 
 
@@ -355,6 +389,11 @@ class LibLoader:
         self.library = SpecLibFlat()
         self.library._precursor_df = self._accumulated_precursors
         self.library._fragment_df = self._accumulated_fragments
+
+    @property
+    def files(self) -> list[str]:
+        """Return the list of resolved HDF5 paths."""
+        return list(self._files)
 
     def get_library(self) -> SpecLibFlat:
         """
@@ -428,15 +467,30 @@ class SpectraDataset(BaseSpectraDataset):
         remove_precursor_tol: float = 2.0,
         random_state: int | None = None,
         *,
+        context_enabled: bool = False,
+        context_path: str | None = None,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ) -> None:
         self.root_dir = root_dir
+        self._context_enabled = context_enabled
+        self._context_store: ContextStore | None = None
+        self.contexts: np.ndarray | None = None
+        self.context_key_to_id: dict[str, int] | None = None
 
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
         )
+        self._min_sequence_coverage = min_sequence_coverage
+
+        if self._context_enabled:
+            if context_path is None:
+                raise ValueError("context_path is required when context_enabled is True.")
+            self._context_store = ContextStore.from_json(context_path)
+            self.contexts = self._context_store.contexts
+            self.context_key_to_id = self._context_store.key_to_id
+
         lib_loader = LibLoader(
             root_dir,
             limit_loaded_files=limit_loaded_files,
@@ -452,6 +506,24 @@ class SpectraDataset(BaseSpectraDataset):
         self._remove_precursor_tol = remove_precursor_tol
         logger.trace(f"SpectraDataset initialized with {len(self)} items")
         self._is_preprocessed = is_preprocessed
+
+        if self._context_enabled:
+            context_store = self._context_store
+            if context_store is None:
+                raise RuntimeError("Context store was not initialized.")
+            file_context_ids, file_precursor_counts = build_file_context_index(
+                lib_loader.files,
+                context_store,
+                min_sequence_coverage=self._min_sequence_coverage,
+            )
+            context_ids = build_context_id_vector(
+                lib_loader.files,
+                file_context_ids,
+                file_precursor_counts,
+            )
+            if len(context_ids) != len(self.speclib_flat.precursor_df):
+                raise ValueError("Context ID vector length does not match precursor table length.")
+            self.speclib_flat.precursor_df["context_id"] = context_ids
 
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
@@ -544,6 +616,8 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         random_state: np.random.Generator | None = None,
         num_files_in_batch: int = 10,
         *,
+        context_enabled: bool = False,
+        context_path: str | None = None,
         is_preprocessed: bool = False,
         min_sequence_coverage: float = 0.0,
     ) -> None:
@@ -564,6 +638,27 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
         self._epoch = 0
         self._is_preprocessed = is_preprocessed
         self._min_sequence_coverage = min_sequence_coverage
+        self._context_enabled = context_enabled
+        self._context_store: ContextStore | None = None
+        self.contexts: np.ndarray | None = None
+        self._file_context_ids: dict[str, int] = {}
+        self._file_precursor_counts: dict[str, int] = {}
+        self.context_key_to_id: dict[str, int] | None = None
+
+        if self._context_enabled:
+            if context_path is None:
+                raise ValueError("context_path is required when context_enabled is True.")
+            self._context_store = ContextStore.from_json(context_path)
+            self.contexts = self._context_store.contexts
+            self.context_key_to_id = self._context_store.key_to_id
+            context_store = self._context_store
+            if context_store is None:
+                raise RuntimeError("Context store was not initialized.")
+            self._file_context_ids, self._file_precursor_counts = build_file_context_index(
+                self._files,
+                context_store,
+                min_sequence_coverage=self._min_sequence_coverage,
+            )
 
     def __iter__(self) -> Iterator[dict[str, np.ndarray]]:
         overall_workers, overall_worker_id = self.get_worker_info_and_rank()
@@ -577,6 +672,15 @@ class SpectraIterableDataset(IterableAdapter, BaseSpectraDataset, IterableDatase
                 self._fragment_columns,
                 min_sequence_coverage=self._min_sequence_coverage,
             )
+            if self._context_enabled:
+                context_ids = build_context_id_vector(
+                    file_batch,
+                    self._file_context_ids,
+                    self._file_precursor_counts,
+                )
+                if len(context_ids) != len(precursor_df):
+                    raise ValueError("Context ID vector length does not match precursor table length.")
+                precursor_df["context_id"] = context_ids
             precursor_df = self._select_precursors(precursor_df)
             precursor_df, fragment_df = remove_unused_fragments(
                 precursor_df,
