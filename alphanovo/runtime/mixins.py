@@ -451,6 +451,8 @@ class TrainingMixin:
             fit_epoch_progress=self.fit_epoch_progress,
             fit_step_progress=self.fit_step_progress,
             include_rt=self.config.model.precursor_encoding.include_rt,
+            context_enabled=self.config.data.context_enabled,
+            context_path=self.config.data.context_path,
         )
 
     def _get_loader_state_from_ckpt(self) -> None:

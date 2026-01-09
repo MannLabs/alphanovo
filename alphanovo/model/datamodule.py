@@ -65,6 +65,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         The epoch to resume from.
     fit_step_progress : int
         The step to resume from.
+    context_enabled : bool
+        Whether to attach per-file context IDs to samples.
+    context_path : str, optional
+        Path to the JSON file containing context vectors.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -89,6 +93,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         fit_epoch_progress: int = 0,
         fit_step_progress: int = 0,
         *,
+        context_enabled: bool = False,
+        context_path: str | None = None,
         shuffle_train: bool = True,
         shuffle_val: bool = False,
         is_preprocessed: bool = False,
@@ -123,6 +129,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.fit_epoch_progress = fit_epoch_progress
         self.fit_step_progress = fit_step_progress
         self.include_rt = include_rt
+        self.context_enabled = context_enabled
+        self.context_path = context_path
 
     def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
@@ -157,6 +165,8 @@ class DeNovoDataModule(pl.LightningDataModule):
             "min_intensity": self.min_intensity,
             "remove_precursor_tol": self.remove_precursor_tol,
             "is_preprocessed": self.is_preprocessed,
+            "context_enabled": self.context_enabled,
+            "context_path": self.context_path,
         }
 
         # Only pass min_sequence_coverage to datasets that support it

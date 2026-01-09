@@ -20,9 +20,13 @@ class BatchDict(TypedDict, total=False):
     spec_idx : torch.Tensor
         Spectrum indices within the original file or library.
         Shape: (batch,).
+    context_id : torch.Tensor
+        Context IDs aligned with the batch samples.
+        Shape: (batch,).
     """
 
     spectra: Required[torch.Tensor]
     precursors: Required[torch.Tensor]
     gt_tokens: Required[torch.Tensor]
     spec_idx: Required[torch.Tensor]
+    context_id: torch.Tensor

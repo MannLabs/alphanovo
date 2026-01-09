@@ -28,6 +28,7 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet, *, include_r
         - 'mod_sites': Modification sites (list of strings)
         - 'sequence': Peptide sequence (list of strings)
         - 'nAA': Number of amino acids in the peptide (tensor of integers)
+        - 'context_id': Context ID for each sample (tensor of integers, optional)
         - 'mzs': Mass-to-charge ratios of fragment ions (tensor of floats)
         - 'intensities': Intensities of fragment ions (tensor of floats)
 
@@ -90,5 +91,10 @@ def custom_collate(batch: list[dict[str, Any]], alphabet: Alphabet, *, include_r
             "precursors": precursors,
             "gt_tokens": tokenized_sequence,
             "spec_idx": torch.tensor(fixed_data["spec_idx"], dtype=torch.long),
+            **(
+                {"context_id": torch.tensor(fixed_data["context_id"], dtype=torch.long)}
+                if "context_id" in fixed_data
+                else {}
+            ),
         },
     )
