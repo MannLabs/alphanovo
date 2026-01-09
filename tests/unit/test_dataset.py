@@ -1,10 +1,15 @@
 import functools
+from pathlib import Path
 
+import h5py
 import numpy as np
+import pytest
 import torch
 
 from alphanovo.dataset.collate import custom_collate
+from alphanovo.dataset.context import ContextStore, context_key_from_hdf
 from alphanovo.dataset.dataset import SpectraDataset, SpectraIterableDataset, UniformSpectraDataset
+from alphanovo.dataset.spectra_utils import resolve_hdf_paths
 
 
 def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, include_rt=False):
@@ -222,3 +227,39 @@ def test_iterable_dataset(test_data) -> None:
     assert any(not torch.equal(a, b) for a, b in zip(order_ep0, order_ep1, strict=False))
     assert len(order_ep0) == len(order_ep0_repeat)
     assert all(torch.equal(a, b) for a, b in zip(order_ep0, order_ep0_repeat, strict=False))
+
+
+def test_uniform_dataset_context_ids_local(alphabet) -> None:
+    """Test context IDs using local metaptcm data when available."""
+    context_path = Path("data/metaptcm/v0.7/contexts/contexts_PTCM598.json")
+    training_dir = Path("data/metaptcm/v0.7/training")
+    if not context_path.exists() or not training_dir.exists():
+        pytest.skip("Local metaptcm data not available.")
+
+    file_paths = resolve_hdf_paths(training_dir, limit=1)
+    if not file_paths:
+        pytest.skip("No local metaptcm HDF files found.")
+
+    context_store = ContextStore.from_json(context_path)
+    with h5py.File(file_paths[0], "r") as handle:
+        expected_key = context_key_from_hdf(handle)
+    expected_id = context_store.context_id_for_key(expected_key)
+
+    dataset = UniformSpectraDataset(
+        str(training_dir),
+        limit_loaded_files=1,
+        context_enabled=True,
+        context_path=str(context_path),
+    )
+    sample = dataset[0]
+
+    assert "context_id" in sample
+    assert sample["context_id"] == expected_id
+    assert dataset.contexts is not None
+    assert 0 <= sample["context_id"] < dataset.contexts.shape[0]
+
+    dataloader = _create_dataloader(dataset, batch_size=4, alphabet=alphabet)
+    batch = next(iter(dataloader))
+    assert "context_id" in batch
+    assert batch["context_id"].shape[0] == 4
+    assert torch.all(batch["context_id"] == batch["context_id"][0])
