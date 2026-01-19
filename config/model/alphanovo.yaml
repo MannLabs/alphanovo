@@ -27,10 +27,12 @@ dim_intensity: null
 max_length: 100
 max_charge: 10
 
-# Precursor encoding configuration
+# Precursor encoding configuration (flattened for direct model params)
 precursor_encoding:
   include_rt: false      # Include retention time feature (requires rt_norm in data)
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
+precursor_encoding_mode: ${model.precursor_encoding.mode}
+include_rt: ${model.precursor_encoding.include_rt}
 
 # Context conditioning configuration
 context_config:
@@ -47,3 +49,13 @@ top_k: 50
 top_p: null
 temperature: 1.0
 num_return_sequences: 1
+
+# Cross-config parameters (interpolated from other sections)
+precursor_mass_tol: ${inference.precursor_mass_tol}
+isotope_error_range: ${inference.isotope_error_range}
+min_peptide_len: ${inference.min_peptide_len}
+train_label_smoothing: ${training.train_label_smoothing}
+schedule_type: ${training.schedule_type}
+warmup_iters: ${training.warmup_iters}
+lr: ${training.learning_rate}
+weight_decay: ${training.weight_decay}

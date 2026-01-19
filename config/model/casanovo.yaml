@@ -23,3 +23,12 @@ max_charge: 10
 
 activation: relu
 norm_first: false
+
+# Cross-config parameters (interpolated from other sections)
+precursor_mass_tol: ${inference.precursor_mass_tol}
+isotope_error_range: ${inference.isotope_error_range}
+min_peptide_len: ${inference.min_peptide_len}
+train_label_smoothing: ${training.train_label_smoothing}
+schedule_type: ${training.schedule_type}
+warmup_iters: ${training.warmup_iters}
+reverse: ${preprocessing.reverse}
