@@ -1,0 +1,56 @@
+# Callbacks configuration
+# Static callbacks - always enabled
+static:
+  set_epoch:
+    _target_: alphanovo.utils.callbacks.SetEpoch
+
+# Optional callbacks - conditionally enabled based on their 'enable' flag
+optional:
+  lr_monitor:
+    enable: true  # Enabled when loggers are present (checked at runtime)
+    _target_: lightning.pytorch.callbacks.LearningRateMonitor
+    logging_interval: step
+
+  log_decoded_peptides:
+    enable: ${logs.wandb.log_decoded_peptides.enable}
+    _target_: alphanovo.utils.callbacks.LogDecodedPeptides
+    limit_rows: ${logs.wandb.log_decoded_peptides.limit_rows}
+
+  system_resource_logger:
+    enable: ${logs.system_resource_logger}
+    _target_: alphanovo.utils.callbacks.SystemResourceLogger
+
+  save_on_preemption:
+    enable: ${training.checkpoint.save_on_preemption}
+    _target_: alphanovo.utils.callbacks.SaveOnPreemption
+
+  model_summary:
+    enable: ${logs.model_summary.enable}
+    _target_: lightning.pytorch.callbacks.RichModelSummary
+    max_depth: ${logs.model_summary.max_depth}
+
+  grad_check:
+    enable: ${logs.grad_check.enable}
+    _target_: alphanovo.utils.callbacks.GradCheck
+
+  memory_usage:
+    enable: ${logs.memory_usage.enable}
+    _target_: alphanovo.utils.callbacks.MemoryUsage
+
+  progress_bar:
+    enable: true  # Disabled in debug mode (checked at runtime)
+    _target_: lightning.pytorch.callbacks.RichProgressBar
+
+# Checkpoint callback configuration
+checkpoint:
+  _target_: lightning.pytorch.callbacks.ModelCheckpoint
+  dirpath: ${training.checkpoint.model_save_folder_path}
+  monitor: val/valid_greedy_loss
+  mode: min
+  save_top_k: ${training.checkpoint.save_top_k}
+  filename: "model-epoch{epoch:02d}-step{step:06d}-vloss{val/valid_greedy_loss:.4f}"
+  save_last: true
+  auto_insert_metric_name: false
+  enable_version_counter: false
+  every_n_train_steps: ${training.checkpoint.every_n_train_steps}
+  save_on_train_epoch_end: ${training.checkpoint.save_on_train_epoch_end}

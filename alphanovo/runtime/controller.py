@@ -7,21 +7,24 @@ from collections.abc import Iterable
 from datetime import timedelta
 from pathlib import Path
 
-import lightning.pytorch as pl
 import torch
-from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
 from omegaconf import DictConfig
 
 from alphanovo.model.distributed import log_rank_zero
-from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
+from alphanovo.runtime.instantiate import (
+    instantiate_callbacks,
+    instantiate_datamodule,
+    instantiate_loggers,
+    instantiate_trainer,
+)
+from alphanovo.runtime.mixins import InferenceMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import SetEpoch
 from alphanovo.utils.data import Results
 
 
-class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
+class ModelController(TrainingMixin, InferenceMixin):
     """A class to run models with logging integration."""
 
     def __init__(
@@ -34,9 +37,6 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         ----------
         config : DictConfig object
             The casanovo configuration.
-        model_filename : str, optional
-            The model filename is required for eval and de novo modes,
-            but not for training a model from scratch.
         """
         self.config = config
         self.alphabet = Alphabet(reverse=self.config.preprocessing.reverse)
@@ -48,18 +48,12 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule = None
         self.writer = None
 
-        # Configure loggers
-        self.loggers = []
+        # Configure loggers using instantiate
         os.makedirs(config.logs.path, exist_ok=True)
-        self._setup_loggers()
+        self.loggers = instantiate_loggers(config)
 
-        # Configure callbacks
-        self.callbacks = [
-            SetEpoch(),
-        ]
-        if self.loggers:
-            self.callbacks.append(LearningRateMonitor(logging_interval="step"))
-        self._setup_callbacks()
+        # Configure callbacks using instantiate
+        self.callbacks = instantiate_callbacks(config, self.loggers)
 
         if torch.cuda.is_available():
             device_properties = torch.cuda.get_device_properties(0)
@@ -187,46 +181,53 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""
-        trainer_cfg = {
-            "accelerator": self.config.compute.accelerator,
-            "devices": 1,
-            "logger": self.loggers,
-            "callbacks": self.callbacks,
-            "log_every_n_steps": self.config.logs.log_every_n_steps,
-        }
+        strategy = self._get_strategy()
+        plugins = self._get_plugins()
 
-        devices = "auto" if self.config.compute.devices is None else self.config.compute.devices
+        self.trainer = instantiate_trainer(
+            self.config,
+            self.callbacks,
+            self.loggers,
+            strategy,
+            plugins,
+        )
+        self._log_hardware_configuration()
 
-        additional_cfg = {
-            "devices": devices,
-            "num_nodes": self.config.compute.num_nodes,
-            "callbacks": self.callbacks,
-            "limit_train_batches": self.config.debug.limit_train_batches if self.config.debug.enable else None,
-            "limit_val_batches": self.config.debug.limit_val_batches if self.config.debug.enable else None,
-            "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
-            "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
-            "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
-            "max_epochs": self.config.training.max_epochs,
-            "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
-            "strategy": self._get_strategy(),
-            "val_check_interval": self.config.training.val_check_interval,
-            "check_val_every_n_epoch": self.config.training.check_val_every_n_epoch,
-            "deterministic": self.config.training.deterministic,
-            "precision": self.config.training.precision,
-            "gradient_clip_val": self.config.training.gradient_clip_val,
-            "gradient_clip_algorithm": self.config.training.gradient_clip_algorithm,
-            "accumulate_grad_batches": self.config.training.accumulate_grad_batches,
-            "reload_dataloaders_every_n_epochs": self.config.training.reload_dataloaders_every_n_epochs,
-            "use_distributed_sampler": False,
-        }
-        trainer_cfg.update(additional_cfg)
+    def _get_plugins(self) -> list | None:
+        """Get plugins for the Trainer."""
         plugins = []
-
         if os.environ.get("SLURM_JOB_ID"):
             plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR1))
-        if plugins:
-            trainer_cfg["plugins"] = plugins
+        return plugins if plugins else None
 
-        logger.trace(f"Trainer configured with:\n{trainer_cfg}")
-        self.trainer = pl.Trainer(**trainer_cfg)
-        self._log_hardware_configuration()
+    def initialize_data_module(
+        self,
+        train_paths: Iterable[str] | None = None,
+        valid_paths: Iterable[str] | None = None,
+        test_paths: Iterable[str] | None = None,
+        resume_from_checkpoint: str | None = None,
+    ) -> None:
+        """Initialize the data module.
+
+        Parameters
+        ----------
+        train_paths : Iterable[str], optional
+            Paths to training data.
+        valid_paths : Iterable[str], optional
+            Paths to validation data.
+        test_paths : Iterable[str], optional
+            Paths to test data.
+        resume_from_checkpoint : str, optional
+            Path to checkpoint to resume from.
+        """
+        self._get_loader_state_from_ckpt(resume_from_checkpoint)
+
+        self.datamodule = instantiate_datamodule(
+            self.config,
+            self.alphabet,
+            train_paths=train_paths,
+            valid_paths=valid_paths,
+            test_paths=test_paths,
+            fit_epoch_progress=self.fit_epoch_progress,
+            fit_step_progress=self.fit_step_progress,
+        )

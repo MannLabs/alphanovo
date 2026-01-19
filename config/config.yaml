@@ -8,6 +8,10 @@ defaults:
   - loaders: h100
   - compute: default
   - debug: default
+  - trainer: default
+  - callbacks: default
+  - loggers: default
+  - datamodule: default
 
 
 hydra:

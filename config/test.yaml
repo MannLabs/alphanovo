@@ -9,6 +9,10 @@ defaults:
   - loaders: test
   - compute: test
   - debug: test
+  - trainer: test
+  - callbacks: test
+  - loggers: test
+  - datamodule: test
   - _self_
 
 # Hydra configuration for tests

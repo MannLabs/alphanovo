@@ -1,0 +1,53 @@
+# Test callbacks configuration - minimal for fast testing
+static:
+  set_epoch:
+    _target_: alphanovo.utils.callbacks.SetEpoch
+
+optional:
+  lr_monitor:
+    enable: false
+    _target_: lightning.pytorch.callbacks.LearningRateMonitor
+    logging_interval: step
+
+  log_decoded_peptides:
+    enable: false
+    _target_: alphanovo.utils.callbacks.LogDecodedPeptides
+    limit_rows: 10
+
+  system_resource_logger:
+    enable: false
+    _target_: alphanovo.utils.callbacks.SystemResourceLogger
+
+  save_on_preemption:
+    enable: false
+    _target_: alphanovo.utils.callbacks.SaveOnPreemption
+
+  model_summary:
+    enable: false
+    _target_: lightning.pytorch.callbacks.RichModelSummary
+    max_depth: 2
+
+  grad_check:
+    enable: false
+    _target_: alphanovo.utils.callbacks.GradCheck
+
+  memory_usage:
+    enable: false
+    _target_: alphanovo.utils.callbacks.MemoryUsage
+
+  progress_bar:
+    enable: false
+    _target_: lightning.pytorch.callbacks.RichProgressBar
+
+checkpoint:
+  _target_: lightning.pytorch.callbacks.ModelCheckpoint
+  dirpath: ${training.checkpoint.model_save_folder_path}
+  monitor: val/valid_greedy_loss
+  mode: min
+  save_top_k: ${training.checkpoint.save_top_k}
+  filename: "model-epoch{epoch:02d}-step{step:06d}-vloss{val/valid_greedy_loss:.4f}"
+  save_last: true
+  auto_insert_metric_name: false
+  enable_version_counter: false
+  every_n_train_steps: ${training.checkpoint.every_n_train_steps}
+  save_on_train_epoch_end: ${training.checkpoint.save_on_train_epoch_end}

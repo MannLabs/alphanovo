@@ -1,4 +1,7 @@
+# AlphaNovo model configuration
+_target_: alphanovo.model.alphanovo.AlphaNovo
 name: alphanovo
+
 # Enable Casanovo-style constraints during generation
 use_constraints: true
 
@@ -19,7 +22,7 @@ norm_first: false
 
 # Number of dimensions to use for encoding peak intensity.
 # Projected up to `dim_model` by default and summed with the peak m/z encoding.
-dim_intensity:
+dim_intensity: null
 
 max_length: 100
 max_charge: 10
@@ -30,7 +33,8 @@ precursor_encoding:
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
 
 # Context conditioning configuration
-context_conditioning:
+context_config:
+  _target_: alphanovo.model.context.ContextConfig
   enabled: false         # Toggle to enable/disable context conditioning
   dim: 16
   location: decoder      # "encoder", "decoder", or "encoder_decoder"
@@ -40,6 +44,6 @@ context_conditioning:
 prediction_method: greedy
 do_sample: false
 top_k: 50
-top_p:
+top_p: null
 temperature: 1.0
 num_return_sequences: 1

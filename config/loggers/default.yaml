@@ -1,0 +1,40 @@
+# Loggers configuration
+# Each logger has an 'enable' flag to control instantiation
+
+csv:
+  enable: ${logs.csv.enable}
+  _target_: lightning.pytorch.loggers.CSVLogger
+  save_dir: ${logs.csv.save_dir}
+  name: ${logs.csv.name}
+
+tensorboard:
+  enable: ${logs.tb.enable}
+  _target_: lightning.pytorch.loggers.TensorBoardLogger
+  save_dir: ${logs.tb.save_dir}
+  name: ${logs.tb.name}
+  version: ${logs.tb.version}
+
+wandb:
+  enable: ${logs.wandb.enable}
+  _target_: lightning.pytorch.loggers.WandbLogger
+  project: ${logs.wandb.project}
+  entity: ${logs.wandb.entity}
+  name: ${logs.wandb.name}
+  id: ${logs.wandb.id}
+  tags: ${logs.wandb.tags}
+  notes: ${logs.wandb.notes}
+  log_model: ${logs.wandb.log_model}
+  save_dir: ${logs.wandb.save_dir}
+  resume: ${logs.wandb.resume}
+
+comet:
+  enable: ${logs.comet.enable}
+  _target_: lightning.pytorch.loggers.CometLogger
+  api_key: null  # Set from environment at runtime
+  offline_directory: ${logs.comet.offline_directory}
+  project_name: ${logs.comet.project}
+  workspace: ${logs.comet.workspace}
+  experiment_name: ${logs.comet.name}
+  experiment_key: ${logs.comet.experiment_key}
+  online: ${logs.comet.online}
+  prefix: ${logs.comet.prefix}

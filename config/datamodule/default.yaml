@@ -1,0 +1,19 @@
+# DataModule configuration
+# Runtime values (train_paths, valid_paths, test_paths, alphabet, epoch/step progress)
+# are injected by instantiate_datamodule()
+_target_: alphanovo.model.datamodule.DeNovoDataModule
+limit_loaded_files: ${data.limit_loaded_files}
+min_mz: ${preprocessing.min_mz}
+max_mz: ${preprocessing.max_mz}
+min_intensity: ${preprocessing.min_intensity}
+remove_precursor_tol: ${preprocessing.remove_precursor_tol}
+n_workers: ${compute.n_workers}
+train_batch_size: ${loaders.train.batch_size}
+eval_batch_size: ${loaders.val.batch_size}
+dataset_type: ${data.dataset_type}
+is_preprocessed: ${loaders.is_preprocessed}
+min_sequence_coverage: ${preprocessing.min_sequence_coverage}
+n_peaks: ${preprocessing.n_peaks}
+seed: ${training.seed.random_seed}
+accumulate_grad_batches: ${training.accumulate_grad_batches}
+include_rt: ${model.precursor_encoding.include_rt}

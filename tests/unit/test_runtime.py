@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import omegaconf
 import pandas as pd
@@ -194,29 +193,26 @@ class TestModelInitialization:
         assert hasattr(controller.model, "encoder")
         assert hasattr(controller.model, "decoder")
 
-    def test_initialize_model_unknown_name(self, controller):
-        """Test that initializing with unknown model name raises error."""
-        controller.config.model.name = "unknown_model"
+    def test_initialize_model_unknown_target(self, controller):
+        """Test that initializing with invalid target raises error."""
+        from hydra.errors import InstantiationException
+
+        controller.config.model._target_ = "nonexistent.module.UnknownModel"
         controller.initialize_trainer()
-        with pytest.raises(ValueError, match="Unknown model name"):
+        with pytest.raises(InstantiationException):
             controller.initialize_model(load_weights=False)
 
     def test_model_receives_scheduler_config(self, controller):
         """Test that model initialization passes scheduler config parameters."""
         controller.initialize_trainer()
-        controller.config.model.name = "alphanovo"
         controller.config.training.schedule_type = "cosine"
         controller.config.training.warmup_iters = 0.1
 
-        with patch("alphanovo.runtime.mixins.AlphaNovo") as mock_alphanovo:
-            mock_alphanovo.return_value = MagicMock()
-            controller.initialize_model(load_weights=False)
+        controller.initialize_model(load_weights=False)
 
-        # Verify scheduler config params are passed
-        assert mock_alphanovo.called, "AlphaNovo should have been called"
-        call_kwargs = mock_alphanovo.call_args.kwargs
-        assert call_kwargs["schedule_type"] == "cosine"
-        assert call_kwargs["warmup_iters"] == 0.1
+        # Verify scheduler config params are passed to the model
+        assert controller.model.schedule_type == "cosine"
+        assert controller.model.warmup_iters == 0.1
 
 
 class TestDataModuleInitialization:

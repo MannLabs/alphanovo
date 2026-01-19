@@ -1,35 +1,32 @@
 """Mixin classes for the ModelController."""
 
+from __future__ import annotations
+
 import math
 import os
-from collections.abc import Callable
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import lightning.pytorch as pl
-import omegaconf
 import pandas as pd
 import torch
-from lightning.pytorch.callbacks import ModelCheckpoint, RichModelSummary, RichProgressBar
-from lightning.pytorch.loggers import CometLogger, CSVLogger, TensorBoardLogger, WandbLogger
 from lightning.pytorch.strategies import DDPStrategy
 from loguru import logger
-from torch.optim import Optimizer
 from torch.optim.lr_scheduler import LRScheduler
 
-from alphanovo.model.alphanovo import AlphaNovo, InferenceOutput
-from alphanovo.model.casanovo import Casanovo
-from alphanovo.model.context import ContextConfig
-from alphanovo.model.datamodule import DeNovoDataModule
+from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.distributed import rank_zero_only
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
-from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SaveOnPreemption, SystemResourceLogger
+from alphanovo.runtime.instantiate import instantiate_model
 from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
+
+if TYPE_CHECKING:
+    import lightning.pytorch as pl
+
+    from alphanovo.tokenizers import Alphabet
 
 
 def supports_compilation() -> bool:
@@ -78,124 +75,6 @@ def is_compiled(module: torch.nn.Module) -> bool:
     return hasattr(module, "_orig_mod") or any("_orig_mod." in k for k in module.state_dict())
 
 
-class SetupMixin:
-    """Mixin class for logger and callback setup methods."""
-
-    config: Any
-    loggers: list
-    callbacks: list
-
-    def _setup_loggers(self) -> None:
-        """Initialize all configured loggers."""
-        if self.config.logs.csv.enable:
-            self.loggers.append(self._create_csv_logger())
-        if self.config.logs.tb.enable:
-            self.loggers.append(self._create_tensorboard_logger())
-        if self.config.logs.wandb.enable:
-            self.loggers.append(self._create_wandb_logger())
-        if self.config.logs.comet.enable:
-            self.loggers.append(self._create_comet_logger())
-
-    def _create_csv_logger(self) -> CSVLogger:
-        """Create and return a CSV logger."""
-        return CSVLogger(
-            save_dir=self.config.logs.csv.save_dir,
-            name=self.config.logs.csv.name,
-        )
-
-    def _create_tensorboard_logger(self) -> TensorBoardLogger:
-        """Create and return a TensorBoard logger."""
-        tb_logger = TensorBoardLogger(
-            save_dir=self.config.logs.tb.save_dir,
-            name=self.config.logs.tb.name,
-            version=self.config.logs.tb.version,
-        )
-        tb_logger.log_hyperparams(
-            omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=True,
-            )
-        )
-        return tb_logger
-
-    def _create_wandb_logger(self) -> WandbLogger:
-        """Create and return a Weights & Biases logger."""
-        return WandbLogger(
-            project=self.config.logs.wandb.project,
-            entity=self.config.logs.wandb.entity,
-            name=self.config.logs.wandb.name,
-            id=self.config.logs.wandb.id,
-            tags=self.config.logs.wandb.tags,
-            notes=self.config.logs.wandb.notes,
-            config=omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=True,
-            ),
-            log_model=self.config.logs.wandb.log_model,
-            save_dir=self.config.logs.wandb.save_dir,
-            resume=self.config.logs.wandb.resume,
-        )
-
-    def _create_comet_logger(self) -> CometLogger:
-        """Create and return a Comet ML logger."""
-        comet_logger = CometLogger(
-            api_key=os.environ.get("COMET_API_KEY"),
-            offline_directory=self.config.logs.comet.offline_directory,
-            project=self.config.logs.comet.project,
-            workspace=self.config.logs.comet.workspace,
-            name=self.config.logs.comet.name,
-            experiment_key=self.config.logs.comet.experiment_key,
-            online=self.config.logs.comet.online,
-            prefix=self.config.logs.comet.prefix,
-        )
-        comet_logger.experiment.log_parameters(
-            omegaconf.OmegaConf.to_container(
-                self.config,
-                resolve=True,
-                throw_on_missing=True,
-            )
-        )
-        if self.config.logs.comet.tags:
-            comet_logger.experiment.add_tags(list(self.config.logs.comet.tags))
-        return comet_logger
-
-    def _setup_callbacks(self) -> None:
-        """Initialize all configured callbacks."""
-        if self.config.logs.wandb.log_decoded_peptides.enable:
-            self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
-        if self.config.logs.system_resource_logger:
-            self.callbacks.append(SystemResourceLogger())
-        if self.config.training.checkpoint.save_on_preemption:
-            self.callbacks.append(SaveOnPreemption())
-        if self.config.logs.model_summary.enable:
-            self.callbacks.append(RichModelSummary(max_depth=self.config.logs.model_summary.max_depth))
-        if self.config.logs.grad_check.enable:
-            self.callbacks.append(GradCheck())
-        if self.config.training.checkpoint.save_top_k is not None:
-            self.callbacks.append(self._create_checkpoint_callback())
-        if self.config.logs.memory_usage.enable:
-            self.callbacks.append(MemoryUsage())
-        if not self.config.debug.enable:
-            self.callbacks.append(RichProgressBar())
-
-    def _create_checkpoint_callback(self) -> ModelCheckpoint:
-        """Create and return a model checkpoint callback."""
-        return ModelCheckpoint(
-            dirpath=self.config.training.checkpoint.model_save_folder_path,
-            monitor="val/valid_greedy_loss",
-            mode="min",
-            save_top_k=self.config.training.checkpoint.save_top_k,
-            filename="model-epoch{epoch:02d}-step{step:06d}-vloss{val/valid_greedy_loss:.4f}",
-            save_last=True,
-            auto_insert_metric_name=False,
-            enable_version_counter=False,
-            every_n_train_steps=self.config.training.checkpoint.every_n_train_steps,
-            save_on_train_epoch_end=self.config.training.checkpoint.save_on_train_epoch_end,
-        )
-
-
 class TrainingMixin:
     """Mixin class for training-related methods including scheduler and model initialization."""
 
@@ -203,7 +82,7 @@ class TrainingMixin:
     trainer: Any
     model: Any
     datamodule: Any
-    alphabet: "Alphabet"
+    alphabet: Alphabet
     fit_epoch_progress: int
     fit_step_progress: int
 
@@ -252,12 +131,12 @@ class TrainingMixin:
         logger.info(f"Total iterations: {total_iters}, Warmup: {warmup_iters}, Decay: {non_warmup_iters}")
         return warmup_iters, non_warmup_iters
 
-    def _compute_training_schedule(self) -> Callable[[Optimizer], LRScheduler]:
+    def _compute_training_schedule(self) -> partial[LRScheduler]:
         """Compute the learning rate scheduler factory.
 
         Returns
         -------
-        Callable[[Optimizer], LRScheduler]
+        partial[LRScheduler]
             scheduler_factory
         """
         warmup_iters, non_warmup_iters = self._get_schedule_params()
@@ -278,88 +157,6 @@ class TrainingMixin:
             )
 
         raise ValueError(f"Invalid schedule type: {self.config.training.schedule_type}")
-
-    def _initialize_casanovo_model(self) -> Casanovo:
-        """Initialize Casanovo model with configuration.
-
-        Returns
-        -------
-        Casanovo
-            Initialized Casanovo model
-        """
-        model_params = {
-            "dim_model": self.config.model.dim_model,
-            "n_head": self.config.model.n_head,
-            "dim_feedforward": self.config.model.dim_feedforward,
-            "n_layers": self.config.model.n_layers,
-            "activation": self.config.model.activation,
-            "norm_first": self.config.model.norm_first,
-            "dropout": self.config.model.dropout,
-            "dim_intensity": self.config.model.dim_intensity,
-            "max_length": self.config.model.max_length,
-            "max_charge": self.config.model.max_charge,
-            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-            "isotope_error_range": self.config.inference.isotope_error_range,
-            "min_peptide_len": self.config.inference.min_peptide_len,
-            "n_beams": self.config.model.n_beams,
-            "top_match": self.config.model.top_match,
-            "train_label_smoothing": self.config.training.train_label_smoothing,
-            "schedule_type": self.config.training.schedule_type,
-            "warmup_iters": self.config.training.warmup_iters,
-            "lr": self.config.training.learning_rate,
-            "weight_decay": self.config.training.weight_decay,
-            "alphabet": self.alphabet,
-        }
-        return Casanovo(**model_params)
-
-    def _initialize_alphanovo_model(self) -> AlphaNovo:
-        """Initialize AlphaNovo model with configuration.
-
-        Returns
-        -------
-        AlphaNovo
-            Initialized AlphaNovo model
-        """
-        context_config = ContextConfig(
-            enabled=self.config.model.context_conditioning.enabled,
-            dim=self.config.model.context_conditioning.dim,
-            location=self.config.model.context_conditioning.location,
-            dropout=self.config.model.context_conditioning.dropout,
-        )
-
-        model_params = {
-            "dim_model": self.config.model.dim_model,
-            "n_head": self.config.model.n_head,
-            "dim_feedforward": self.config.model.dim_feedforward,
-            "n_layers": self.config.model.n_layers,
-            "activation": self.config.model.activation,
-            "dropout": self.config.model.dropout,
-            "dim_intensity": self.config.model.dim_intensity,
-            "max_length": self.config.model.max_length,
-            "max_charge": self.config.model.max_charge,
-            "precursor_mass_tol": self.config.inference.precursor_mass_tol,
-            "isotope_error_range": self.config.inference.isotope_error_range,
-            "min_peptide_len": self.config.inference.min_peptide_len,
-            "train_label_smoothing": self.config.training.train_label_smoothing,
-            "schedule_type": self.config.training.schedule_type,
-            "warmup_iters": self.config.training.warmup_iters,
-            "lr": self.config.training.learning_rate,
-            "weight_decay": self.config.training.weight_decay,
-            "norm_first": self.config.model.norm_first,
-            "do_sample": self.config.model.do_sample,
-            "alphabet": self.alphabet,
-            "n_beams": self.config.model.n_beams,
-            "top_k": self.config.model.top_k,
-            "top_p": self.config.model.top_p,
-            "temperature": self.config.model.temperature,
-            "num_return_sequences": self.config.model.num_return_sequences,
-            "use_constraints": self.config.model.use_constraints,
-            "prediction_method": self.config.model.prediction_method,
-            "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
-            "include_rt": self.config.model.precursor_encoding.include_rt,
-            "context_config": context_config,
-        }
-        return AlphaNovo(**model_params)
 
     def _compile_model(self, model: pl.LightningModule) -> None:
         """Compile model components if enabled in configuration.
@@ -399,71 +196,18 @@ class TrainingMixin:
 
     def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the model based on configuration."""
+        import lightning.pytorch as pl
+
         pl.seed_everything(
             self.config.training.seed.random_seed,
             workers=self.config.training.seed.workers,
         )
 
-        if self.config.model.name == "casanovo":
-            self.model = self._initialize_casanovo_model()
-        elif "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
-            self.model = self._initialize_alphanovo_model()
-        else:
-            raise ValueError(f"Unknown model name: {self.config.model.name}")
-
+        self.model = instantiate_model(self.config, self.alphabet)
         self._compile_model(self.model)
 
         if load_weights:
             self._load_model()
-
-    def initialize_data_module(
-        self,
-        train_paths: str | None = None,
-        valid_paths: str | None = None,
-        test_paths: str | None = None,
-        resume_from_checkpoint: str | None = None,
-    ) -> None:
-        """Initialize the data module.
-
-        Parameters
-        ----------
-        train_paths : str, optional
-            A spectrum index for model training.
-        valid_paths : str, optional
-            A spectrum index for validation.
-        test_paths : AnnotatedSpectrumIndex or SpectrumIndex, optional
-            A spectrum index for evaluation or inference.
-        resume_from_checkpoint : str | None, optional
-            Path to checkpoint to resume from. If provided, dataloader state
-            will be restored from the checkpoint.
-        """
-        self._get_loader_state_from_ckpt(resume_from_checkpoint)
-
-        self.datamodule = DeNovoDataModule(
-            train_paths=train_paths,
-            valid_paths=valid_paths,
-            test_paths=test_paths,
-            limit_loaded_files=self.config.data.limit_loaded_files,
-            min_mz=self.config.preprocessing.min_mz,
-            max_mz=self.config.preprocessing.max_mz,
-            min_intensity=self.config.preprocessing.min_intensity,
-            remove_precursor_tol=self.config.preprocessing.remove_precursor_tol,
-            n_workers=self.config.compute.n_workers,
-            train_batch_size=self.config.loaders.train.batch_size,
-            eval_batch_size=self.config.loaders.val.batch_size,
-            dataset_type=self.config.data.dataset_type,
-            is_preprocessed=self.config.loaders.is_preprocessed,
-            min_sequence_coverage=self.config.preprocessing.min_sequence_coverage,
-            alphabet=self.alphabet,
-            n_peaks=self.config.preprocessing.n_peaks,
-            seed=self.config.training.seed.random_seed,
-            fit_epoch_progress=self.fit_epoch_progress,
-            fit_step_progress=self.fit_step_progress,
-            accumulate_grad_batches=self.config.training.accumulate_grad_batches,
-            include_rt=self.config.model.precursor_encoding.include_rt,
-            context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
-            context_dim=self.config.model.context_conditioning.dim,
-        )
 
     def _get_loader_state_from_ckpt(self, resume_from_checkpoint: str | None = None) -> None:
         """Get the state of the dataloader.
@@ -496,7 +240,7 @@ class TrainingMixin:
 
         Returns
         -------
-        str | lightning.pytorch.strategies.DDPStrategy
+        str | DDPStrategy
             The strategy parameter for the Trainer.
         """
         timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "1800"))
@@ -624,7 +368,7 @@ class InferenceMixin:
 
     config: Any
     model: Any
-    alphabet: "Alphabet"
+    alphabet: Alphabet
 
     def _process_predictions(self, predictions: list) -> pd.DataFrame:
         """Process raw predictions into a DataFrame.

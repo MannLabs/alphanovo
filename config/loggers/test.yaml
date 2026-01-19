@@ -1,0 +1,38 @@
+# Test loggers configuration - all disabled for testing
+csv:
+  enable: false
+  _target_: lightning.pytorch.loggers.CSVLogger
+  save_dir: ${logs.csv.save_dir}
+  name: ${logs.csv.name}
+
+tensorboard:
+  enable: false
+  _target_: lightning.pytorch.loggers.TensorBoardLogger
+  save_dir: ${logs.tb.save_dir}
+  name: ${logs.tb.name}
+  version: ${logs.tb.version}
+
+wandb:
+  enable: false
+  _target_: lightning.pytorch.loggers.WandbLogger
+  project: test
+  entity: test
+  name: test
+  id: null
+  tags: []
+  notes: ""
+  log_model: false
+  save_dir: ${logs.wandb.save_dir}
+  resume: allow
+
+comet:
+  enable: false
+  _target_: lightning.pytorch.loggers.CometLogger
+  api_key: null
+  offline_directory: ${logs.comet.offline_directory}
+  project_name: test
+  workspace: test
+  experiment_name: null
+  experiment_key: null
+  online: false
+  prefix: ""

@@ -1,6 +1,8 @@
 # Test model configuration - minimal size for fast testing
+_target_: alphanovo.model.alphanovo.AlphaNovo
 name: alphanovo
 use_constraints: true
+
 # Number of PSMs for each spectrum
 top_match: 1
 
@@ -28,7 +30,8 @@ precursor_encoding:
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
 
 # Context conditioning configuration
-context_conditioning:
+context_config:
+  _target_: alphanovo.model.context.ContextConfig
   enabled: false         # Toggle to enable/disable context conditioning
   dim: 16
   location: decoder      # "encoder", "decoder", or "encoder_decoder"
