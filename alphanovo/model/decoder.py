@@ -68,6 +68,8 @@ class PeptideDecoder(nn.Module):
         pos_encoder: bool = True,
         reverse: bool = False,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
+        include_mass: bool = True,
+        include_charge: bool = True,
         include_rt: bool = False,
         use_context: bool = False,
         final_layer_norm: bool = False,
@@ -90,6 +92,8 @@ class PeptideDecoder(nn.Module):
 
         # Precursor encoding configuration
         self.precursor_encoding_mode = precursor_encoding_mode
+        self.include_mass = include_mass
+        self.include_charge = include_charge
         self.include_rt = include_rt
         valid_modes = {"sum", "concat"}
         if self.precursor_encoding_mode not in valid_modes:
@@ -176,12 +180,16 @@ class PeptideDecoder(nn.Module):
         torch.Tensor
             Encoded precursor embedding of shape (batch, 1, dim_model)
         """
-        # Encode mass
+        # Encode mass (zero out if include_mass is False for ablation)
         masses = self.mass_encoder(precursors[:, None, 0])  # (batch, 1, feature_dim)
+        if not self.include_mass:
+            masses = torch.zeros_like(masses)
 
-        # Encode charge
+        # Encode charge (zero out if include_charge is False for ablation)
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
         charges = self.charge_encoder(charges_int - 1)[:, None, :]  # (batch, 1, feature_dim)
+        if not self.include_charge:
+            charges = torch.zeros_like(charges)
 
         if self.precursor_encoding_mode == "sum":
             encoded = masses + charges

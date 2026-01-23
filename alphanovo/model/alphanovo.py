@@ -144,6 +144,8 @@ class AlphaNovo(
         schedule_type: Literal["cosine", "linear", "polynomial", "inverse_sqrt"] = "cosine",
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
+        include_mass: bool = True,
+        include_charge: bool = True,
         include_rt: bool = False,
         **kwargs: Any,
     ) -> None:
@@ -161,6 +163,8 @@ class AlphaNovo(
         self.dim_intensity = dim_intensity
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
+        self.include_mass = include_mass
+        self.include_charge = include_charge
         self.include_rt = include_rt
 
         # Context conditioning hyperparameters.
@@ -233,6 +237,8 @@ class AlphaNovo(
             alphabet=self.alphabet,
             reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
+            include_mass=self.include_mass,
+            include_charge=self.include_charge,
             include_rt=self.include_rt,
             use_context=use_context_decoder,
             final_layer_norm=final_layer_norm,

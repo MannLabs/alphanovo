@@ -368,6 +368,8 @@ class TrainingMixin:
             "use_constraints": self.config.model.use_constraints,
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
+            "include_mass": self.config.model.precursor_encoding.include_mass,
+            "include_charge": self.config.model.precursor_encoding.include_charge,
             "include_rt": self.config.model.precursor_encoding.include_rt,
             "context_config": context_config,
         }
