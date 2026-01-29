@@ -124,6 +124,7 @@ for config_func in "${EXPERIMENT_LIST[@]}"; do
             --time="${TIME}"
             --output="logs/slurm_logs/%j_%x.out"
             --error="logs/slurm_logs/%j_%x.err"
+            --export="ALL,CHECKPOINT_DIR=${CHECKPOINT_DIR}"
             # Requeueing support
             $(get_requeue_sbatch_args)
         )
