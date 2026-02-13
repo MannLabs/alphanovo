@@ -226,10 +226,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
 
-        _, rank = get_world_size_and_rank()
-        if torch.distributed.is_initialized():
-            torch.distributed.destroy_process_group()
-
+        rank = self._teardown_distributed()
         if rank != 0:
             return None
 
@@ -279,13 +276,26 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule.setup(stage="test", annotated=False)
         predictions = self.trainer.predict(self.model, self.datamodule)
 
-        _, rank = get_world_size_and_rank()
-        if torch.distributed.is_initialized():
-            torch.distributed.destroy_process_group()
-
+        rank = self._teardown_distributed()
         if rank == 0:
             predictions_df = self._process_predictions(predictions)
             predictions_df.to_csv(output, index=False)
+
+    def _teardown_distributed(self) -> int:
+        """Destroy the distributed process group and return the current rank.
+
+        Must be called after all distributed operations (e.g., ``trainer.predict``)
+        are complete. No distributed collectives should be issued after this call.
+
+        Returns
+        -------
+        int
+            The rank of the current process (0 for the main process).
+        """
+        _, rank = get_world_size_and_rank()
+        if torch.distributed.is_initialized():
+            torch.distributed.destroy_process_group()
+        return rank
 
     def initialize_trainer(self) -> None:
         """Initialize the lightning Trainer."""

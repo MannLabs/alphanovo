@@ -43,15 +43,15 @@ def main(config: DictConfig) -> None:
         return None
 
     logger.info(f"Evaluating species: {species_name}")
-    metrics = model_controller.evaluate(species_data_path)
+    evaluation = model_controller.evaluate(species_data_path)
 
-    metrics["species"] = species_name
-    metrics["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    # Non-rank-0 processes receive None in distributed settings.
+    if evaluation is None:
+        return None
 
-    results = {}
-    results[species_name] = metrics
+    metrics = {"species": species_name, "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")}
 
-    results_df = pd.DataFrame.from_dict(results, orient="index")
+    results_df = pd.DataFrame([metrics])
 
     output_dir = Path(species_config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -59,7 +59,7 @@ def main(config: DictConfig) -> None:
     results_df.to_csv(output_path)
     logger.info(f"Results saved to: {output_path}")
 
-    return results
+    return evaluation
 
 
 if __name__ == "__main__":
