@@ -154,11 +154,13 @@ def main() -> None:
 
     hdf_files = sorted(args.input_dir.glob("*.hdf"))
     if not hdf_files:
-        raise SystemExit(f"No .hdf files found in {args.input_dir}")
+        logger.error(f"No .hdf files found in {args.input_dir}")
+        return
 
     if args.file_index is not None:
-        if args.file_index < 0 or args.file_index >= len(hdf_files):
-            raise SystemExit(f"File index {args.file_index} out of range (0-{len(hdf_files) - 1})")
+        if args.file_index >= len(hdf_files):
+            logger.error(f"File index {args.file_index} out of range (0-{len(hdf_files) - 1})")
+            return
         hdf_files = [hdf_files[args.file_index]]
 
     logger.info(f"Processing {len(hdf_files)} file(s)")

@@ -41,11 +41,6 @@ def evaluate_species(
         return {"path_not_found": species_data_path}
 
     results = model_controller.evaluate(species_data_path, name=species_name)
-
-    # Non-rank-0 processes receive None in distributed settings.
-    if results is None:
-        return None
-
     results.log_results()
 
     results.save(Path(config.inference.results.path) / species_name)
@@ -99,7 +94,7 @@ def main(config: DictConfig) -> None:
             )
             jobs.append(job)
 
-    results_by_species = [r for r in (job.result() for job in jobs) if isinstance(r, Results)]
+    results_by_species = [job.result() for job in jobs]
 
     save_results(results_by_species, config)
 

@@ -494,14 +494,10 @@ class AminoAcidMetric(AbstractPeptideMetric):
     ) -> None:
         """Initialize the wrapper metric.
 
-        Parameters
-        ----------
-        metric_class : type
-            The torchmetrics class to wrap.
-        alphabet : Alphabet
-            The peptide alphabet.
-        **metric_kwargs : Any
-            Additional arguments passed to the metric class.
+        Args:
+            metric_class: The torchmetrics class to wrap
+            alphabet: The peptide alphabet
+            **metric_kwargs: Additional arguments passed to the metric class
         """
         super().__init__(alphabet=alphabet)
         self.metric_class = metric_class
@@ -517,12 +513,10 @@ class AminoAcidMetric(AbstractPeptideMetric):
         """Build a samplewise variant of the wrapped metric when supported."""
         try:
             return metric_class(**samplewise_kwargs)
-        except TypeError as e:
-            if "multidim_average" not in str(e):
-                raise
+        except TypeError:
             warnings.warn(
-                f"{metric_class.__name__} does not support multidim_average parameter. "
-                "Falling back to per-sequence AminoAcidMetric updates.",
+                "Falling back to per-sequence AminoAcidMetric updates because the metric "
+                "does not support multidim_average='samplewise'.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -547,22 +541,17 @@ class AminoAcidMetric(AbstractPeptideMetric):
     def _compute_sequence_metric(self, pred: torch.Tensor, tgt: torch.Tensor) -> torch.Tensor:
         """Compute metric for a single sequence pair after masking padding tokens.
 
-        Parameters
-        ----------
-        pred : torch.Tensor
-            Predicted sequence tensor.
-        tgt : torch.Tensor
-            Target sequence tensor.
+        Args:
+            pred: Predicted sequence tensor
+            tgt: Target sequence tensor
 
         Returns
         -------
-        torch.Tensor
-            Computed metric value, or 0.0 if either sequence is empty.
+            torch.Tensor: Computed metric value, or 0.0 if either sequence is empty
 
         Raises
         ------
-        ValueError
-            If either sequence is empty.
+            ValueError: If either sequence is empty
 
         Notes
         -----
@@ -585,23 +574,17 @@ class AminoAcidMetric(AbstractPeptideMetric):
     ) -> None:
         """Update state after removing special tokens.
 
-        Parameters
-        ----------
-        preds : torch.Tensor | list[torch.Tensor]
-            Predicted sequence tensor or list of tensors.
-        targets : torch.Tensor | list[torch.Tensor]
-            Target sequence tensor or list of tensors.
-        prec_mz : torch.Tensor | None, optional
-            Precursor m/z values (not used by this metric).
-        prec_charge : torch.Tensor | None, optional
-            Precursor charge values (not used by this metric).
-        conf : torch.Tensor | None, optional
-            Confidence scores (not used by this metric).
+        Args:
+            preds: Predicted sequence tensor
+            target: Target sequence tensor
+
+        Returns
+        -------
+            None
 
         Raises
         ------
-        ValueError
-            If input tensors are empty or invalid.
+            ValueError: If input tensors are empty or invalid
         """
         preds, targets = self.pad_and_stack_sequences(preds, targets)
 

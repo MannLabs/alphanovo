@@ -108,18 +108,6 @@ class TestModelControllerInit:
         callback_types = [type(cb).__name__ for cb in controller.callbacks]
         assert "ModelCheckpoint" in callback_types
 
-    def test_checkpoint_monitor_uses_valid_greedy_loss(self, minimal_config):
-        """Test best checkpoint callback monitors validation greedy loss."""
-        minimal_config.training.checkpoint.save_top_k = 3
-        controller = ModelController(minimal_config)
-
-        checkpoint_callbacks = [cb for cb in controller.callbacks if type(cb).__name__ == "ModelCheckpoint"]
-        monitored_callbacks = [cb for cb in checkpoint_callbacks if cb.monitor is not None]
-
-        assert len(monitored_callbacks) == 1
-        assert monitored_callbacks[0].monitor == "val/valid_greedy_loss"
-        assert monitored_callbacks[0].mode == "min"
-
     def test_init_with_memory_usage_callback(self, minimal_config):
         """Test initialization with memory usage callback."""
         minimal_config.logs.memory_usage.enable = True
@@ -473,83 +461,6 @@ class TestPredictWorkflow:
         output_file = tmp_path / "predictions.csv"
         controller.predict(test_files, str(output_file))
         assert output_file.exists()
-
-
-class TestDistributedTeardown:
-    """Test distributed teardown and rank-gating logic."""
-
-    def test_evaluate_returns_none_for_non_rank_zero(self, controller):
-        """Test that evaluate() returns None for non-rank-0 processes."""
-        checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
-        controller.config.inference.model.checkpoint = str(checkpoint_path)
-        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-
-        with (
-            patch.object(controller, "initialize_trainer"),
-            patch.object(controller, "initialize_model"),
-            patch.object(controller, "initialize_data_module"),
-            patch.object(controller, "_process_predictions"),
-            patch("alphanovo.runtime.controller.get_world_size_and_rank", return_value=(2, 1)),
-            patch("torch.distributed.is_initialized", return_value=True),
-            patch("torch.distributed.destroy_process_group"),
-        ):
-            controller.datamodule = MagicMock()
-            controller.trainer = MagicMock()
-            controller.trainer.predict.return_value = []
-
-            results = controller.evaluate(test_files, name="test")
-
-        assert results is None
-
-    def test_evaluate_returns_results_for_rank_zero(self, controller):
-        """Test that evaluate() returns Results for rank-0 process."""
-        checkpoint_path = here() / "tests/test_data/tiny_alphanovo.ckpt"
-        controller.config.inference.model.checkpoint = str(checkpoint_path)
-        test_files = [str(here() / "tests/test_data/Homo_sapiens.hdf")]
-
-        mock_df = pd.DataFrame({"col": [1]})
-
-        with (
-            patch.object(controller, "initialize_trainer"),
-            patch.object(controller, "initialize_model"),
-            patch.object(controller, "initialize_data_module"),
-            patch.object(controller, "_process_predictions", return_value=mock_df),
-            patch("alphanovo.runtime.controller.get_world_size_and_rank", return_value=(1, 0)),
-            patch("torch.distributed.is_initialized", return_value=False),
-        ):
-            controller.datamodule = MagicMock()
-            controller.trainer = MagicMock()
-            controller.trainer.predict.return_value = []
-            controller.config.inference.compute_metrics = False
-
-            results = controller.evaluate(test_files, name="test")
-
-        assert results is not None
-        assert results.name == "test"
-
-    def test_teardown_distributed_destroys_process_group(self, controller):
-        """Test that _teardown_distributed calls destroy_process_group when initialized."""
-        with (
-            patch("alphanovo.runtime.controller.get_world_size_and_rank", return_value=(4, 2)),
-            patch("torch.distributed.is_initialized", return_value=True),
-            patch("torch.distributed.destroy_process_group") as mock_destroy,
-        ):
-            rank = controller._teardown_distributed()
-
-        assert rank == 2
-        mock_destroy.assert_called_once()
-
-    def test_teardown_distributed_skips_when_not_initialized(self, controller):
-        """Test that _teardown_distributed skips destroy when not initialized."""
-        with (
-            patch("alphanovo.runtime.controller.get_world_size_and_rank", return_value=(1, 0)),
-            patch("torch.distributed.is_initialized", return_value=False),
-            patch("torch.distributed.destroy_process_group") as mock_destroy,
-        ):
-            rank = controller._teardown_distributed()
-
-        assert rank == 0
-        mock_destroy.assert_not_called()
 
 
 @pytest.mark.skipif(
