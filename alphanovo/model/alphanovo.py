@@ -144,6 +144,9 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        include_pif: bool = False,
+        use_ms1: bool = False,
+        ms1_dropout: float = 0.0,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -162,6 +165,7 @@ class AlphaNovo(
         self.max_charge = max_charge
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        self.include_pif = include_pif
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -218,6 +222,8 @@ class AlphaNovo(
             rope_lambda_max=rope_lambda_max,
             rope_lambda_min=rope_lambda_min,
             partial_rotary_factor=partial_rotary_factor,
+            use_ms1=use_ms1,
+            ms1_dropout=ms1_dropout,
         )
         self.decoder = PeptideDecoder(
             dim_model=self.dim_model,
@@ -232,6 +238,7 @@ class AlphaNovo(
             reverse=self.alphabet.reverse,
             precursor_encoding_mode=self.precursor_encoding_mode,
             include_rt=self.include_rt,
+            include_pif=self.include_pif,
             use_context=use_context_decoder,
             final_layer_norm=final_layer_norm,
             scale_embeddings=scale_embeddings,
@@ -376,8 +383,12 @@ class AlphaNovo(
             - generate_prediction: Generation configuration (only if prediction_method="constrained")
         """
         context = self._get_context(batch)
+        ms_levels = batch.get("ms_levels")
+        precursor_mz = batch["precursors"][:, 2] if ms_levels is not None else None
 
-        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(batch["spectra"], context=context)
+        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
+            batch["spectra"], context=context, ms_levels=ms_levels, precursor_mz=precursor_mz
+        )
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,
@@ -456,8 +467,12 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
 
         context = self._get_context(batch)
+        ms_levels = batch.get("ms_levels")
+        precursor_mz = precursors[:, 2] if ms_levels is not None else None
 
-        memories, mem_masks, encoder_mz = self.encoder(spectra, context=context)
+        memories, mem_masks, encoder_mz = self.encoder(
+            spectra, context=context, ms_levels=ms_levels, precursor_mz=precursor_mz
+        )
         logits, _ = self.decoder(gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context)
 
         loss = self.train_teacher_forcing_loss(

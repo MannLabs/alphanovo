@@ -2,9 +2,44 @@
 
 import torch
 import torch.nn.functional as F  # noqa: N812
-from depthcharge.components.encoders import PeakEncoder
+from depthcharge.components.encoders import FloatEncoder, PeakEncoder
 
 from alphanovo.model.rope import MassBasis, RoPEEncoderLayer, negate_rope
+
+
+class TraceEncoder(torch.nn.Module):
+    """Encode XIC trace tokens (intensity, delta_RT) into dim_model space.
+
+    Trace tokens carry two channels: normalised intensity and delta retention
+    time (seconds relative to the MS2 trigger).  Each channel is independently
+    encoded with a sinusoidal ``FloatEncoder`` and the results are summed.
+
+    Parameters
+    ----------
+    dim_model : int
+        Output embedding dimensionality.
+    """
+
+    def __init__(self, dim_model: int) -> None:
+        super().__init__()
+        self.intensity_encoder = FloatEncoder(dim_model, min_wavelength=1e-6, max_wavelength=1.0)
+        self.delta_rt_encoder = FloatEncoder(dim_model, min_wavelength=0.01, max_wavelength=100.0)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Encode trace tokens.
+
+        Parameters
+        ----------
+        x : torch.Tensor of shape (B, P, 2)
+            Channel 0: intensity, Channel 1: delta_RT.
+
+        Returns
+        -------
+        torch.Tensor of shape (B, P, dim_model)
+        """
+        intensity = self.intensity_encoder(x[:, :, 0])
+        delta_rt = self.delta_rt_encoder(x[:, :, 1])
+        return intensity + delta_rt
 
 
 class SpectrumEncoder(torch.nn.Module):
@@ -53,6 +88,12 @@ class SpectrumEncoder(torch.nn.Module):
     partial_rotary_factor : float, optional
         Fraction of head dimensions that receive RoPE (0, 1]. The remaining
         dimensions are position-free content channels. Default: 1.0 (full RoPE).
+    use_ms1 : bool, optional
+        If True, create MS level embedding and trace encoder for MS1/trace tokens.
+        Default: False.
+    ms1_dropout : float, optional
+        Per-item probability of masking all MS1 and trace tokens during training.
+        Default: 0.0.
 
     Attributes
     ----------
@@ -75,6 +116,12 @@ class SpectrumEncoder(torch.nn.Module):
     context : torch.Tensor, optional
         Shape (B, D). Projected context vectors to add to the spectrum token.
         Only used if use_context=True.
+    ms_levels : torch.Tensor, optional
+        Shape (B, P). Integer tensor with 0=MS2, 1=MS1, 2=trace.
+        Only used if use_ms1=True.
+    precursor_mz : torch.Tensor, optional
+        Shape (B,). Precursor m/z values used as RoPE position for trace tokens.
+        Required when ms_levels contains trace tokens (value 2).
 
     Output
     ------
@@ -124,11 +171,15 @@ class SpectrumEncoder(torch.nn.Module):
         rope_lambda_max: float = 1e4,
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
+        use_ms1: bool = False,
+        ms1_dropout: float = 0.0,
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
 
         self.use_context = use_context
+        self.use_ms1 = use_ms1
+        self.ms1_dropout = ms1_dropout
         self.latent_spectrum = torch.nn.Parameter(torch.randn(1, 1, dim_model))
 
         if peak_encoder:
@@ -138,6 +189,10 @@ class SpectrumEncoder(torch.nn.Module):
             )
         else:
             self.peak_encoder = torch.nn.Linear(2, dim_model)
+
+        if use_ms1:
+            self.ms_level_embedding = torch.nn.Embedding(3, dim_model)
+            self.trace_encoder = TraceEncoder(dim_model)
 
         head_dim = dim_model // n_head
         rotary_dim = int(head_dim * partial_rotary_factor) // 2 * 2
@@ -159,7 +214,11 @@ class SpectrumEncoder(torch.nn.Module):
         self.final_norm = torch.nn.LayerNorm(dim_model) if final_layer_norm else None
 
     def forward(
-        self, spectra: torch.Tensor, context: torch.Tensor | None = None
+        self,
+        spectra: torch.Tensor,
+        context: torch.Tensor | None = None,
+        ms_levels: torch.Tensor | None = None,
+        precursor_mz: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """The forward pass.
 
@@ -174,6 +233,13 @@ class SpectrumEncoder(torch.nn.Module):
         context : torch.Tensor of shape (n_spectra, dim_model), optional
             Projected context vectors to add to the spectrum token. Only used
             if use_context=True was set during initialization.
+        ms_levels : torch.Tensor of shape (n_spectra, n_peaks), optional
+            Integer tensor indicating peak type: 0=MS2, 1=MS1, 2=trace.
+            Only used if use_ms1=True was set during initialization.
+        precursor_mz : torch.Tensor of shape (n_spectra,), optional
+            Precursor m/z values. Used as the RoPE position for trace tokens
+            (ms_level=2), since all trace points measure intensity at the
+            precursor m/z across different retention times.
 
         Returns
         -------
@@ -187,14 +253,38 @@ class SpectrumEncoder(torch.nn.Module):
             needed by the decoder for cross-attention RoPE.
         """
         zeros = ~spectra.sum(dim=2).bool()
-        mask = [
-            torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
-            zeros,
-        ]
-        mask = torch.cat(mask, dim=1)
+
+        # MS1 dropout: during training, with per-item probability ms1_dropout,
+        # mask all MS1 and trace token positions in the attention mask.
+        if self.use_ms1 and ms_levels is not None and self.training and self.ms1_dropout > 0:
+            ms1_trace_mask = ms_levels > 0  # (B, P) — True for MS1 and trace
+            dropout_mask = torch.rand(spectra.shape[0], 1, device=spectra.device) < self.ms1_dropout
+            zeros = zeros | (ms1_trace_mask & dropout_mask)
+
+        mask = torch.cat(
+            [
+                torch.zeros((spectra.shape[0], 1), dtype=torch.bool, device=zeros.device),
+                zeros,
+            ],
+            dim=1,
+        )
+
         peaks = self.peak_encoder(spectra)
 
+        if self.use_ms1 and ms_levels is not None:
+            trace_mask = (ms_levels == 2).unsqueeze(-1)  # (B, P, 1)
+            trace_embeddings = self.trace_encoder(spectra)
+            peaks = torch.where(trace_mask, trace_embeddings, peaks)
+            peaks = peaks + self.ms_level_embedding(ms_levels)
+
         peak_mz = spectra[:, :, 0]  # (B, P)
+
+        # For trace tokens, channel 0 is intensity (not m/z). Override with
+        # precursor_mz so RoPE uses the physically correct m/z position.
+        if self.use_ms1 and ms_levels is not None and precursor_mz is not None:
+            trace_positions = ms_levels == 2  # (B, P)
+            peak_mz = torch.where(trace_positions, precursor_mz.unsqueeze(1), peak_mz)
+
         encoder_mz = F.pad(peak_mz, (1, 0), value=0.0)  # (B, P+1) — 0 for spectrum token
         rope_embed = self.mass_basis(encoder_mz)  # (B, P+1, head_dim)
         rope_embed_neg = negate_rope(rope_embed)

@@ -31,6 +31,16 @@ class ColumnConfig:
         "flat_frag_stop_idx",
     )
 
+    ms1_index_columns: Sequence[str] = (
+        "flat_ms1_start_idx",
+        "flat_ms1_stop_idx",
+    )
+
+    trace_index_columns: Sequence[str] = (
+        "flat_trace_start_idx",
+        "flat_trace_stop_idx",
+    )
+
     sequence_coverage_col: str = "sequence_coverage"
 
     context_metadata_columns: Sequence[str] = (
@@ -39,14 +49,19 @@ class ColumnConfig:
         "metadata_raw_name",
     )
 
+    pif_column: str = "pif"
+
     @classmethod
-    def build_precursor_columns(
+    def build_precursor_columns(  # noqa: PLR0913, C901, PLR0912
         cls,
         custom: list[str] | None = None,
         *,
         include_sequence_coverage: bool = False,
         include_context_metadata: bool = False,
         include_fragment_indices: bool = True,
+        include_ms1_indices: bool = False,
+        include_trace_indices: bool = False,
+        include_pif: bool = False,
     ) -> list[str]:
         """Return a new list of precursor columns.
 
@@ -61,6 +76,14 @@ class ColumnConfig:
         include_fragment_indices
             Whether to append ``flat_frag_start_idx`` / ``flat_frag_stop_idx``.
             Materialized datasets with embedded spectra don't need them.
+        include_ms1_indices
+            Whether to append ``flat_ms1_start_idx`` / ``flat_ms1_stop_idx``
+            for loading parent MS1 peaks.
+        include_trace_indices
+            Whether to append ``flat_trace_start_idx`` / ``flat_trace_stop_idx``
+            for loading precursor XIC traces.
+        include_pif
+            Whether to append the ``pif`` (Precursor Intensity Fraction) column.
         """
         cols: list[str] = list(custom) if custom is not None else list(cls.default_precursor)
 
@@ -69,6 +92,16 @@ class ColumnConfig:
                 if mandatory not in cols:
                     cols.append(mandatory)
 
+        if include_ms1_indices:
+            for col in cls.ms1_index_columns:
+                if col not in cols:
+                    cols.append(col)
+
+        if include_trace_indices:
+            for col in cls.trace_index_columns:
+                if col not in cols:
+                    cols.append(col)
+
         if include_sequence_coverage and cls.sequence_coverage_col not in cols:
             cols.append(cls.sequence_coverage_col)
 
@@ -76,6 +109,9 @@ class ColumnConfig:
             for col in cls.context_metadata_columns:
                 if col not in cols:
                     cols.append(col)
+
+        if include_pif and cls.pif_column not in cols:
+            cols.append(cls.pif_column)
 
         return cols
 

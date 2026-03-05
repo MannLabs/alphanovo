@@ -82,6 +82,10 @@ class DeNovoDataModule(pl.LightningDataModule):
         include_rt: bool = False,
         hf_shuffle_buffer_size: int,
         augmentation_config: AugmentationConfig | None = None,
+        use_ms1: bool = False,
+        ms1_window_da: float = 5.0,
+        ms1_n_peaks: int = 200,
+        include_pif: bool = False,
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -105,10 +109,16 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise ValueError("Alphabet is required")
         self.context_path = context_path
         self.context_dim = context_dim
+        self.use_ms1 = use_ms1
+        self.ms1_window_da = ms1_window_da
+        self.ms1_n_peaks = ms1_n_peaks
+        self.include_pif = include_pif
         self.collate_fn = Collator(
             alphabet=alphabet,
             include_rt=include_rt,
+            include_pif=include_pif,
             include_context=context_path is not None,
+            use_ms1=use_ms1,
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage
@@ -119,7 +129,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
 
-    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912
+    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912, PLR0915
         """
         Set up the PyTorch Datasets.
 
@@ -140,12 +150,21 @@ class DeNovoDataModule(pl.LightningDataModule):
             "min_sequence_coverage": self.min_sequence_coverage,
             "context_path": self.context_path,
             "context_dim": self.context_dim,
+            "include_pif": self.include_pif,
         }
         if self.dataset_type == "streaming":
             dataset_kwargs["shuffle_buffer_size"] = self.hf_shuffle_buffer_size
             dataset_kwargs["seed"] = self.seed
+            if self.use_ms1:
+                dataset_kwargs["use_ms1"] = True
+                dataset_kwargs["ms1_window_da"] = self.ms1_window_da
+                dataset_kwargs["ms1_n_peaks"] = self.ms1_n_peaks
         else:
             dataset_kwargs["limit_loaded_files"] = self.limit_loaded_files
+            if self.use_ms1:
+                dataset_kwargs["use_ms1"] = True
+                dataset_kwargs["ms1_window_da"] = self.ms1_window_da
+                dataset_kwargs["ms1_n_peaks"] = self.ms1_n_peaks
 
         make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)
 

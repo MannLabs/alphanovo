@@ -19,6 +19,7 @@ from array import array
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import h5py
 import numpy as np
 import pyteomics
 import pytest
@@ -26,10 +27,11 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
+from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig, ModificationParser
-from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
+from alphanovo.utils.converters.mzml_to_speclib import MS1ExtractionState, MS1Scan, MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
 
 # Test data paths
@@ -425,7 +427,7 @@ class TestModificationParser:
     def test_parse_modifications_multiple_mods(self):
         """Test parsing sequence with multiple modifications."""
         sequence = "+42.011PEPTM+15.995IDE"
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+        aa_seq, mods, mod_sites, _n_aa = ModificationParser.parse_modifications(sequence)
 
         assert aa_seq == "PEPTMIDE"
         assert len(mods) == 2
@@ -451,7 +453,7 @@ class TestModificationParser:
     def test_parse_modifications_negative_mass(self):
         """Test parsing with negative mass shift."""
         sequence = "+42.011Q-17.027PEPTIDE"
-        aa_seq, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+        aa_seq, mods, _mod_sites, _n_aa = ModificationParser.parse_modifications(sequence)
 
         assert aa_seq == "QPEPTIDE"
         assert len(mods) == 2
@@ -1259,3 +1261,246 @@ class TestReferenceFileComparison:
                         reference_lib.precursor_df[col].values,
                         err_msg=f"Column {col} values don't match",
                     )
+
+
+class TestMS1ExtractionState:
+    """Test MS1ExtractionState bookkeeping."""
+
+    def test_cache_and_store_ms1(self):
+        state = MS1ExtractionState()
+        mz = np.array([100.0, 200.0, 300.0])
+        intensity = np.array([10.0, 20.0, 30.0])
+        scan = MS1Scan(scan_id=1, rt=1.0, mz_array=mz, intensity_array=intensity)
+        state.cache_ms1(scan)
+        assert 1 in state.ms1_cache
+
+        start, stop = state.store_ms1_peaks(1, mz, intensity)
+        assert start == 0
+        assert stop == 3
+        assert len(state.ms1_flat_mz) == 3
+
+    def test_ms1_deduplication(self):
+        state = MS1ExtractionState()
+        mz = np.array([100.0, 200.0])
+        intensity = np.array([10.0, 20.0])
+        start1, stop1 = state.store_ms1_peaks(1, mz, intensity)
+        start2, stop2 = state.store_ms1_peaks(1, mz, intensity)
+        assert (start1, stop1) == (start2, stop2)
+        assert len(state.ms1_flat_mz) == 2
+
+    def test_store_trace(self):
+        state = MS1ExtractionState()
+        intensities = np.array([0.5, 1.0, 0.3])
+        delta_rts = np.array([-5.0, 0.0, 5.0])
+        start, stop = state.store_trace(intensities, delta_rts)
+        assert start == 0
+        assert stop == 3
+        assert len(state.trace_flat_intensity) == 3
+
+    def test_prune_old_ms1_scans(self):
+        state = MS1ExtractionState()
+        for i in range(5):
+            state.cache_ms1(
+                MS1Scan(scan_id=i, rt=float(i), mz_array=np.array([100.0]), intensity_array=np.array([1.0]))
+            )
+        assert len(state.ms1_cache) == 5
+        state.prune_old_ms1_scans(min_rt=2.5)
+        assert len(state.ms1_cache) == 2
+        assert set(state.ms1_cache.keys()) == {3, 4}
+
+
+class TestMzMLParserMS1Helpers:
+    """Test MzMLParser static/class methods for MS1 extraction."""
+
+    def test_parse_spectrum_ref_valid(self):
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "spectrumRef": "controllerType=0 controllerNumber=1 scan=42",
+                    "selectedIonList": {"selectedIon": {"selected ion m/z": 500.0, "charge state": 2}},
+                }
+            },
+        }
+        assert MzMLParser._parse_spectrum_ref(spectrum) == 42
+
+    def test_parse_spectrum_ref_missing(self):
+        spectrum = {"precursorList": {"precursor": {"selectedIonList": {"selectedIon": {}}}}}
+        assert MzMLParser._parse_spectrum_ref(spectrum) is None
+
+    def test_parse_spectrum_ref_negative(self):
+        spectrum = {
+            "precursorList": {
+                "precursor": {
+                    "spectrumRef": "scan=-1",
+                    "selectedIonList": {"selectedIon": {}},
+                }
+            },
+        }
+        assert MzMLParser._parse_spectrum_ref(spectrum) is None
+
+    def test_extract_xic_trace(self):
+        state = MS1ExtractionState()
+        precursor_mz = 500.0
+        for i in range(10):
+            mz = np.array([499.99, 500.001, 600.0])
+            intensity = np.array([100.0, 200.0, 50.0])
+            state.cache_ms1(MS1Scan(scan_id=i, rt=float(i), mz_array=mz, intensity_array=intensity))
+
+        intensities, delta_rts = MzMLParser._extract_xic_trace(
+            state,
+            trigger_rt=5.0,
+            precursor_mz=precursor_mz,
+            rt_window=600.0,
+            mz_tolerance_ppm=10.0,
+            max_points=50,
+        )
+        assert len(intensities) == 10
+        assert len(delta_rts) == 10
+        assert intensities.max() == pytest.approx(1.0)
+        assert all(intensities >= 0)
+        np.testing.assert_array_equal(delta_rts, np.sort(delta_rts))
+
+    def test_extract_xic_trace_empty(self):
+        state = MS1ExtractionState()
+        intensities, delta_rts = MzMLParser._extract_xic_trace(
+            state, trigger_rt=5.0, precursor_mz=500.0, rt_window=30.0, mz_tolerance_ppm=10.0, max_points=50
+        )
+        assert len(intensities) == 0
+        assert len(delta_rts) == 0
+
+    def test_extract_xic_trace_max_points(self):
+        state = MS1ExtractionState()
+        for i in range(100):
+            mz = np.array([500.0])
+            intensity = np.array([float(i)])
+            state.cache_ms1(MS1Scan(scan_id=i, rt=float(i), mz_array=mz, intensity_array=intensity))
+
+        intensities, _delta_rts = MzMLParser._extract_xic_trace(
+            state, trigger_rt=50.0, precursor_mz=500.0, rt_window=6000.0, mz_tolerance_ppm=10.0, max_points=20
+        )
+        assert len(intensities) == 20
+
+    def test_find_nearest_preceding_ms1(self):
+        state = MS1ExtractionState()
+        for i in [1, 3, 5, 7]:
+            state.cache_ms1(
+                MS1Scan(scan_id=i, rt=float(i), mz_array=np.array([100.0]), intensity_array=np.array([1.0]))
+            )
+        result = MzMLParser._find_nearest_preceding_ms1(state, trigger_rt=4.0)
+        assert result is not None
+        assert result.scan_id == 3
+
+        result = MzMLParser._find_nearest_preceding_ms1(state, trigger_rt=0.5)
+        assert result is None
+
+
+class TestMzMLMS1Integration:
+    """Integration tests for mzML converter with MS1 extraction."""
+
+    def test_mzml_with_ms1_extraction(self):
+        if not SMALL_MZML.exists():
+            pytest.skip("Test data file not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            num_spectra = MzMLParser.process_single_file(
+                SMALL_MZML, output_folder, extract_ms1=True, trace_rt_window=30.0
+            )
+            output_file = output_folder / "small.hdf"
+            assert output_file.exists()
+            assert num_spectra > 0
+
+            with h5py.File(str(output_file), "r") as f:
+                assert "library/ms1_df/mz" in f
+                assert "library/ms1_df/intensity" in f
+                assert "library/trace_df/intensity" in f
+                assert "library/trace_df/delta_rt" in f
+
+                prec = f["library/precursor_df"]
+                assert "flat_ms1_start_idx" in prec
+                assert "flat_ms1_stop_idx" in prec
+                assert "flat_trace_start_idx" in prec
+                assert "flat_trace_stop_idx" in prec
+
+                ms1_starts = prec["flat_ms1_start_idx"][:]
+                ms1_stops = prec["flat_ms1_stop_idx"][:]
+                ms1_lengths = ms1_stops - ms1_starts
+
+                assert all(ms1_lengths >= 0)
+
+                ms1_mz = f["library/ms1_df/mz"][:]
+                ms1_int = f["library/ms1_df/intensity"][:]
+                assert len(ms1_mz) == len(ms1_int)
+                assert len(ms1_mz) > 0
+
+                trace_int = f["library/trace_df/intensity"][:]
+                trace_drt = f["library/trace_df/delta_rt"][:]
+                assert len(trace_int) == len(trace_drt)
+
+    def test_mzml_ms1_deduplication(self):
+        if not SMALL_MZML.exists():
+            pytest.skip("Test data file not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            MzMLParser.process_single_file(SMALL_MZML, output_folder, extract_ms1=True)
+            output_file = output_folder / "small.hdf"
+
+            with h5py.File(str(output_file), "r") as f:
+                prec = f["library/precursor_df"]
+                ms1_starts = prec["flat_ms1_start_idx"][:]
+                ms1_stops = prec["flat_ms1_stop_idx"][:]
+                unique_ranges = set(zip(ms1_starts.tolist(), ms1_stops.tolist(), strict=False))
+                assert len(unique_ranges) < len(ms1_starts)
+
+    def test_mzml_without_ms1_extraction(self):
+        if not SMALL_MZML.exists():
+            pytest.skip("Test data file not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            num_spectra = MzMLParser.process_single_file(SMALL_MZML, output_folder, extract_ms1=False)
+            output_file = output_folder / "small.hdf"
+            assert output_file.exists()
+            assert num_spectra > 0
+
+            with h5py.File(str(output_file), "r") as f:
+                assert "library/ms1_df" not in f
+                assert "library/trace_df" not in f
+                prec = f["library/precursor_df"]
+                assert "flat_ms1_start_idx" not in prec
+                assert "flat_ms1_stop_idx" not in prec
+
+    def test_trace_normalization(self):
+        if not SMALL_MZML.exists():
+            pytest.skip("Test data file not found")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_folder = Path(temp_dir)
+            MzMLParser.process_single_file(SMALL_MZML, output_folder, extract_ms1=True)
+            output_file = output_folder / "small.hdf"
+
+            with h5py.File(str(output_file), "r") as f:
+                trace_int = f["library/trace_df/intensity"][:]
+                if len(trace_int) > 0:
+                    assert trace_int.min() >= 0.0
+                    assert trace_int.max() <= 1.0
+
+
+class TestColumnConfig:
+    """Test ColumnConfig MS1/trace index columns."""
+
+    def test_build_precursor_columns_with_ms1(self):
+        cols = ColumnConfig.build_precursor_columns(include_ms1_indices=True)
+        assert "flat_ms1_start_idx" in cols
+        assert "flat_ms1_stop_idx" in cols
+
+    def test_build_precursor_columns_with_trace(self):
+        cols = ColumnConfig.build_precursor_columns(include_trace_indices=True)
+        assert "flat_trace_start_idx" in cols
+        assert "flat_trace_stop_idx" in cols
+
+    def test_build_precursor_columns_default_no_ms1(self):
+        cols = ColumnConfig.build_precursor_columns()
+        assert "flat_ms1_start_idx" not in cols
+        assert "flat_trace_start_idx" not in cols

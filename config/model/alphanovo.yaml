@@ -40,6 +40,7 @@ max_charge: 10
 # Precursor encoding configuration
 precursor_encoding:
   include_rt: false      # Include retention time feature (requires rt_norm in data)
+  include_pif: false     # Include precursor intensity fraction (requires pif in data)
   mode: sum              # "sum" (sum embeddings) or "concat" (concat + project)
 
 # Context conditioning configuration
@@ -48,6 +49,13 @@ context_conditioning:
   dim: 16
   location: decoder      # "encoder", "decoder", or "encoder_decoder"
   dropout: 0.1           # Context dropout rate during training
+
+# MS1 input configuration
+ms1:
+  enabled: false           # Enable MS1 survey scan + trace input
+  window_da: 5.0           # Half-width of m/z window around precursor for MS1 peaks
+  n_peaks: 200             # Maximum number of MS1 peaks to keep
+  dropout: 0.0             # Per-item probability of masking all MS1/trace tokens during training
 
 # Generation parameters
 prediction_method: greedy

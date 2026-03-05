@@ -43,6 +43,13 @@ context_conditioning:
   location: decoder      # "encoder", "decoder", or "encoder_decoder"
   dropout: 0.1           # Context dropout rate during training
 
+# MS1 input configuration
+ms1:
+  enabled: false
+  window_da: 5.0
+  n_peaks: 200
+  dropout: 0.0
+
 # Generation parameters
 prediction_method: greedy
 do_sample: false

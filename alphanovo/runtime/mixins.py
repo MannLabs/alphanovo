@@ -336,11 +336,16 @@ class TrainingMixin:
             "prediction_method": self.config.model.prediction_method,
             "precursor_encoding_mode": self.config.model.precursor_encoding.mode,
             "include_rt": self.config.model.precursor_encoding.include_rt,
+            "include_pif": omegaconf.OmegaConf.select(
+                self.config, "model.precursor_encoding.include_pif", default=False
+            ),
             "rope_lambda_max": self.config.model.rope_lambda_max,
             "rope_lambda_min": self.config.model.rope_lambda_min,
             "partial_rotary_factor": self.config.model.partial_rotary_factor,
             "context_config": context_config,
             "token_dropout": self.config.model.token_dropout,
+            "use_ms1": omegaconf.OmegaConf.select(self.config, "model.ms1.enabled", default=False),
+            "ms1_dropout": omegaconf.OmegaConf.select(self.config, "model.ms1.dropout", default=0.0),
         }
         return AlphaNovo(**model_params)
 
@@ -397,6 +402,9 @@ class TrainingMixin:
             precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
         )
 
+        ms1_enabled = omegaconf.OmegaConf.select(self.config, "model.ms1.enabled", default=False)
+        ms1_window_da = omegaconf.OmegaConf.select(self.config, "model.ms1.window_da", default=5.0)
+        ms1_n_peaks = omegaconf.OmegaConf.select(self.config, "model.ms1.n_peaks", default=200)
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
             valid_paths=valid_paths,
@@ -412,12 +420,16 @@ class TrainingMixin:
             alphabet=self.alphabet,
             seed=self.config.training.seed.random_seed,
             include_rt=self.config.model.precursor_encoding.include_rt,
+            include_pif=omegaconf.OmegaConf.select(self.config, "model.precursor_encoding.include_pif", default=False),
             context_path=(self.config.data.context_path if self.config.model.context_conditioning.enabled else None),
             context_dim=self.config.model.context_conditioning.dim,
             shuffle_train=self.config.loaders.train_shuffle,
             shuffle_val=self.config.loaders.val_shuffle,
             hf_shuffle_buffer_size=hf_shuffle_buffer_size,
             augmentation_config=augmentation_config,
+            use_ms1=ms1_enabled,
+            ms1_window_da=float(ms1_window_da),
+            ms1_n_peaks=int(ms1_n_peaks),
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
@@ -534,9 +546,24 @@ class TrainingMixin:
         # This ensures PyTorch Lightning can properly place tensors on correct devices
         state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
-        result = self.model.load_state_dict(state_dict)
-        logger.info(f"Missing keys: {result.missing_keys}")
-        logger.info(f"Unexpected keys: {result.unexpected_keys}")
+        result = self.model.load_state_dict(state_dict, strict=False)
+
+        new_feature_key_prefixes = (
+            "encoder.ms_level_embedding.",
+            "encoder.trace_encoder.",
+            "decoder.pif_encoder.",
+        )
+        new_feature_missing = [k for k in result.missing_keys if k.startswith(new_feature_key_prefixes)]
+        other_missing = [k for k in result.missing_keys if not k.startswith(new_feature_key_prefixes)]
+
+        if other_missing:
+            raise RuntimeError(f"Unexpected missing keys in checkpoint: {other_missing}")
+
+        if new_feature_missing:
+            logger.info(f"New feature parameters initialized from scratch: {new_feature_missing}")
+
+        if result.unexpected_keys:
+            logger.warning(f"Unexpected keys in checkpoint: {result.unexpected_keys}")
 
 
 class InferenceMixin:

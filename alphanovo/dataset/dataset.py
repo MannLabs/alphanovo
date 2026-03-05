@@ -8,7 +8,15 @@ from torch.utils.data import Dataset
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.dataset.spectra_utils import get_spectrum_data, load_speclibs, preprocess_spectrum, resolve_hdf_paths
+from alphanovo.dataset.spectra_utils import (
+    get_ms1_spectrum_data,
+    get_spectrum_data,
+    get_trace_data,
+    load_speclibs,
+    preprocess_ms1_peaks,
+    preprocess_spectrum,
+    resolve_hdf_paths,
+)
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.utils.io import get_worker_rng
 
@@ -21,6 +29,10 @@ class BaseSpectraDataset(Dataset):
         self._context_lookup: ContextLookup | None = None
         self._augmentation: SpectrumTransform | None = None
         self._precursor_mz_noise_ppm: float = 0.0
+        self._ms1_data: dict[str, np.ndarray] | None = None
+        self._trace_data: dict[str, np.ndarray] | None = None
+        self._ms1_window_da: float = 5.0
+        self._ms1_n_peaks: int = 200
 
     def _validate_columns(self, available_columns: list[str]) -> None:
         missing_columns = set(self._columns) - set(available_columns)
@@ -54,8 +66,48 @@ class BaseSpectraDataset(Dataset):
             noisy = precursor_mz + rng.normal(loc=0.0, scale=sigma_abs)
             item["precursor_mz"] = np.float32(max(noisy, np.finfo(np.float32).tiny))
 
+        self._attach_ms1_trace(item, row)
         item["context"] = self._lookup_context(item)
         return item
+
+    def _attach_ms1_trace(self, item: dict[str, Any], row: Any) -> None:
+        """Attach MS1 peaks and trace data to item if available."""
+        empty_f32 = np.array([], dtype=np.float32)
+
+        if self._ms1_data is not None and "flat_ms1_start_idx" in self._columns:
+            ms1_start = int(row["flat_ms1_start_idx"])
+            ms1_stop = int(row["flat_ms1_stop_idx"])
+            if ms1_stop > ms1_start:
+                ms1_mzs, ms1_intensities = get_ms1_spectrum_data(self._ms1_data, ms1_start, ms1_stop)
+                ms1_mzs, ms1_intensities = preprocess_ms1_peaks(
+                    ms1_mzs,
+                    ms1_intensities,
+                    float(item["precursor_mz"]),
+                    window_da=self._ms1_window_da,
+                    n_peaks=self._ms1_n_peaks,
+                )
+                item["ms1_mzs"] = ms1_mzs
+                item["ms1_intensities"] = ms1_intensities
+            else:
+                item["ms1_mzs"] = empty_f32
+                item["ms1_intensities"] = empty_f32
+        else:
+            item["ms1_mzs"] = empty_f32
+            item["ms1_intensities"] = empty_f32
+
+        if self._trace_data is not None and "flat_trace_start_idx" in self._columns:
+            trace_start = int(row["flat_trace_start_idx"])
+            trace_stop = int(row["flat_trace_stop_idx"])
+            if trace_stop > trace_start:
+                trace_intensities, trace_delta_rts = get_trace_data(self._trace_data, trace_start, trace_stop)
+                item["trace_intensities"] = trace_intensities
+                item["trace_delta_rts"] = trace_delta_rts
+            else:
+                item["trace_intensities"] = empty_f32
+                item["trace_delta_rts"] = empty_f32
+        else:
+            item["trace_intensities"] = empty_f32
+            item["trace_delta_rts"] = empty_f32
 
     def _preprocess_if_needed(
         self,
@@ -149,27 +201,40 @@ class InMemoryDataset(BaseSpectraDataset):
         min_sequence_coverage: float = 0.0,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        use_ms1: bool = False,
+        ms1_window_da: float = 5.0,
+        ms1_n_peaks: int = 200,
+        include_pif: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
+        self._ms1_window_da = ms1_window_da
+        self._ms1_n_peaks = ms1_n_peaks
 
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._columns = ColumnConfig.build_precursor_columns(
             columns,
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
+            include_ms1_indices=use_ms1,
+            include_trace_indices=use_ms1,
+            include_pif=include_pif,
         )
 
         files = resolve_hdf_paths(root_dir, limit=limit_loaded_files)
         fragment_columns = ColumnConfig.build_fragment_columns()
-        accumulated_precursors, accumulated_fragments = load_speclibs(
+        accumulated_precursors, accumulated_fragments, ms1_data, trace_data = load_speclibs(
             files,
             self._columns,
             fragment_columns,
             min_sequence_coverage=min_sequence_coverage,
+            load_ms1=use_ms1,
         )
+        self._ms1_data = ms1_data
+        self._trace_data = trace_data
+
         spec_col = accumulated_precursors["spec_idx"]
         if (spec_col == 0).all():
             accumulated_precursors["spec_idx"] = np.arange(len(accumulated_precursors), dtype=int)

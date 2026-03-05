@@ -12,6 +12,7 @@ from array import array
 from pathlib import Path
 from typing import Annotated
 
+import h5py
 import numpy as np
 import pandas as pd
 import typer
@@ -89,12 +90,14 @@ class BaseSpectrumConverter(ABC):
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
-    def save_results(
+    def save_results(  # noqa: PLR0913
         precursor_list: list[dict],
         fragment_mz: array,
         fragment_intensity: array,
         output_folder: Path,
         output_filename: str,
+        ms1_data: tuple[np.ndarray, np.ndarray] | None = None,
+        trace_data: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> None:
         """
         Save processed data as a spectral library.
@@ -111,6 +114,14 @@ class BaseSpectrumConverter(ABC):
             Output directory path
         output_filename : str
             Name for output file
+        ms1_data : tuple of np.ndarray, optional
+            (mz, intensity) arrays for the flat ms1_df table. If provided,
+            precursor_list entries must contain flat_ms1_start_idx and
+            flat_ms1_stop_idx.
+        trace_data : tuple of np.ndarray, optional
+            (intensity, delta_rt) arrays for the flat trace_df table. If
+            provided, precursor_list entries must contain flat_trace_start_idx
+            and flat_trace_stop_idx.
         """
         if len(precursor_list) == 0 or len(fragment_mz) == 0:
             raise ValueError("No precursor or fragment data to save.")
@@ -145,7 +156,24 @@ class BaseSpectrumConverter(ABC):
         speclib._fragment_df = fragment_df
         speclib._protein_df = pd.DataFrame()
 
-        speclib.save_hdf(str(output_folder / output_filename))
+        output_path = str(output_folder / output_filename)
+        speclib.save_hdf(output_path)
+
+        if ms1_data is not None or trace_data is not None:
+            with h5py.File(output_path, "a") as f:
+                if ms1_data is not None:
+                    ms1_mz, ms1_intensity = ms1_data
+                    ms1_group = f.require_group("library/ms1_df")
+                    ms1_group.create_dataset("mz", data=ms1_mz.astype(np.float32))
+                    ms1_group.create_dataset("intensity", data=ms1_intensity.astype(np.float32))
+                    logger.info(f"Number of MS1 peaks: {len(ms1_mz)}")
+
+                if trace_data is not None:
+                    trace_intensity, trace_delta_rt = trace_data
+                    trace_group = f.require_group("library/trace_df")
+                    trace_group.create_dataset("intensity", data=trace_intensity.astype(np.float32))
+                    trace_group.create_dataset("delta_rt", data=trace_delta_rt.astype(np.float32))
+                    logger.info(f"Number of trace points: {len(trace_intensity)}")
 
         logger.info(f"\nSaved {output_filename}:")
         logger.info(f"Number of precursors: {len(precursor_df)}")

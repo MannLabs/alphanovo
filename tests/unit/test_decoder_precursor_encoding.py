@@ -134,6 +134,79 @@ class TestPrecursorEncodingInit:
                 max_length=100,
             )
 
+    def test_sum_with_pif(self, alphabet):
+        """Test sum mode with PIF feature enabled."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_pif=True,
+            max_length=100,
+        )
+        assert decoder.include_pif is True
+        assert decoder.pif_encoder is not None
+        assert decoder._feature_dim == 64
+        assert decoder._n_precursor_features == 3
+
+    def test_sum_with_rt_and_pif(self, alphabet):
+        """Test sum mode with both RT and PIF."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_rt=True,
+            include_pif=True,
+            max_length=100,
+        )
+        assert decoder.include_rt is True
+        assert decoder.include_pif is True
+        assert decoder._n_precursor_features == 4
+
+    def test_concat_with_pif(self, alphabet):
+        """Test concat mode with PIF (3 features: mass + charge + pif)."""
+        decoder = PeptideDecoder(
+            dim_model=72,
+            n_head=6,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="concat",
+            include_pif=True,
+            max_length=100,
+        )
+        assert decoder._n_precursor_features == 3
+        assert decoder._feature_dim == 24
+
+    def test_concat_with_rt_and_pif(self, alphabet):
+        """Test concat mode with all 4 features."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="concat",
+            include_rt=True,
+            include_pif=True,
+            max_length=100,
+        )
+        assert decoder._n_precursor_features == 4
+        assert decoder._feature_dim == 16
+
+    def test_pif_encoder_absent_when_disabled(self, alphabet):
+        """Test that pif_encoder is None when include_pif=False."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            include_pif=False,
+            max_length=100,
+        )
+        assert decoder.pif_encoder is None
+
 
 class TestPrecursorEncodingForward:
     """Tests for forward pass with different precursor encoding configurations."""
@@ -157,7 +230,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_concat_output_shape(self, alphabet):
@@ -178,7 +251,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_sum_with_rt(self, alphabet):
@@ -205,7 +278,7 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_concat_with_rt(self, alphabet):
@@ -231,7 +304,88 @@ class TestPrecursorEncodingForward:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        assert logits.shape == (batch_size, 1, alphabet.vocab_size)
+
+    def test_forward_sum_with_pif(self, alphabet):
+        """Test forward pass with PIF feature in sum mode."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_pif=True,
+            max_length=100,
+        )
+
+        batch_size = 2
+        # precursors: [neutral_mass, charge, precursor_mz, pif]
+        precursors = torch.tensor(
+            [
+                [500.0, 2.0, 250.0, 0.85],
+                [600.0, 3.0, 200.0, 0.42],
+            ]
+        )
+        memory = torch.randn(batch_size, 10, 64)
+        memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
+        encoder_mz = torch.randn(batch_size, 10)
+
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        assert logits.shape == (batch_size, 1, alphabet.vocab_size)
+
+    def test_forward_sum_with_rt_and_pif(self, alphabet):
+        """Test forward pass with both RT and PIF in sum mode."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_rt=True,
+            include_pif=True,
+            max_length=100,
+        )
+
+        batch_size = 2
+        # precursors: [neutral_mass, charge, precursor_mz, rt_norm, pif]
+        precursors = torch.tensor(
+            [
+                [500.0, 2.0, 250.0, 0.5, 0.85],
+                [600.0, 3.0, 200.0, 0.7, 0.42],
+            ]
+        )
+        memory = torch.randn(batch_size, 10, 64)
+        memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
+        encoder_mz = torch.randn(batch_size, 10)
+
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        assert logits.shape == (batch_size, 1, alphabet.vocab_size)
+
+    def test_forward_concat_with_pif(self, alphabet):
+        """Test forward pass with PIF in concat mode."""
+        decoder = PeptideDecoder(
+            dim_model=72,
+            n_head=6,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="concat",
+            include_pif=True,
+            max_length=100,
+        )
+
+        batch_size = 2
+        precursors = torch.tensor(
+            [
+                [500.0, 2.0, 250.0, 0.85],
+                [600.0, 3.0, 200.0, 0.42],
+            ]
+        )
+        memory = torch.randn(batch_size, 10, 72)
+        memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
+        encoder_mz = torch.randn(batch_size, 10)
+
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
     def test_forward_with_sequences(self, alphabet):
@@ -256,7 +410,7 @@ class TestPrecursorEncodingForward:
         # Create some random token sequences
         sequences = torch.randint(0, alphabet.vocab_size, (batch_size, seq_len))
 
-        logits, tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz)
+        logits, _tokens = decoder(sequences, precursors, memory, memory_mask, encoder_mz)
         # Output should be (batch, seq_len + 1, vocab_size) - +1 for precursor position
         assert logits.shape == (batch_size, seq_len + 1, alphabet.vocab_size)
 
@@ -307,7 +461,7 @@ class TestBackwardCompatibility:
         memory_mask = torch.zeros(batch_size, 10, dtype=torch.bool)
         encoder_mz = torch.randn(batch_size, 10)
 
-        logits, tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
+        logits, _tokens = decoder(None, precursors, memory, memory_mask, encoder_mz)
         assert logits.shape == (batch_size, 1, alphabet.vocab_size)
 
 
@@ -367,3 +521,84 @@ class TestEncodePrecursorsMethod:
         )
         encoded = decoder._encode_precursors(precursors)
         assert encoded.shape == (2, 1, 72)
+
+    def test_encode_precursors_with_pif_sum(self, alphabet):
+        """Test _encode_precursors with PIF in sum mode."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_pif=True,
+            max_length=100,
+        )
+
+        # [neutral_mass, charge, precursor_mz, pif]
+        precursors = torch.tensor([[500.0, 2.0, 250.0, 0.85], [600.0, 3.0, 200.0, 0.42]])
+        encoded = decoder._encode_precursors(precursors)
+        assert encoded.shape == (2, 1, 64)
+
+    def test_encode_precursors_with_rt_and_pif_sum(self, alphabet):
+        """Test _encode_precursors with RT and PIF in sum mode."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_rt=True,
+            include_pif=True,
+            max_length=100,
+        )
+
+        # [neutral_mass, charge, precursor_mz, rt_norm, pif]
+        precursors = torch.tensor([[500.0, 2.0, 250.0, 0.5, 0.85], [600.0, 3.0, 200.0, 0.7, 0.42]])
+        encoded = decoder._encode_precursors(precursors)
+        assert encoded.shape == (2, 1, 64)
+
+    def test_pif_changes_output(self, alphabet):
+        """Test that different PIF values produce different precursor embeddings."""
+        decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            precursor_encoding_mode="sum",
+            include_pif=True,
+            max_length=100,
+        )
+
+        precursors_high = torch.tensor([[500.0, 2.0, 250.0, 0.95]])
+        precursors_low = torch.tensor([[500.0, 2.0, 250.0, 0.10]])
+        enc_high = decoder._encode_precursors(precursors_high)
+        enc_low = decoder._encode_precursors(precursors_low)
+        assert not torch.allclose(enc_high, enc_low)
+
+    def test_old_checkpoint_loads_with_pif_model(self, alphabet):
+        """Test that old checkpoint without PIF keys loads into PIF-enabled model."""
+        old_decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            include_pif=False,
+            max_length=100,
+        )
+        old_state = old_decoder.state_dict()
+
+        new_decoder = PeptideDecoder(
+            dim_model=64,
+            n_head=4,
+            n_layers=1,
+            alphabet=alphabet,
+            include_pif=True,
+            max_length=100,
+        )
+        result = new_decoder.load_state_dict(old_state, strict=False)
+
+        pif_missing = [k for k in result.missing_keys if k.startswith("pif_encoder.")]
+        other_missing = [k for k in result.missing_keys if not k.startswith("pif_encoder.")]
+        assert len(pif_missing) > 0
+        assert len(other_missing) == 0
+        assert len(result.unexpected_keys) == 0

@@ -16,6 +16,15 @@ import numpy as np
 import pandas as pd
 import spectrum_utils.spectrum as sus
 from loguru import logger
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    TaskProgressColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 
@@ -94,6 +103,10 @@ def preallocate_arrays(
     integer_columns = {
         "flat_frag_start_idx",
         "flat_frag_stop_idx",
+        "flat_ms1_start_idx",
+        "flat_ms1_stop_idx",
+        "flat_trace_start_idx",
+        "flat_trace_stop_idx",
         "spec_idx",
         "nAA",
         "charge",
@@ -192,6 +205,8 @@ def load_precursors(  # noqa: PLR0913
     precursor_data: dict[str, np.ndarray],
     *,
     min_sequence_coverage: float = 0.0,
+    ms1_idx: int = 0,
+    trace_idx: int = 0,
 ) -> tuple[int, int, dict[str, list[str]]]:
     """Copy precursor rows into the pre-allocated *precursor_data* arrays.
 
@@ -207,6 +222,10 @@ def load_precursors(  # noqa: PLR0913
         Buffer returned by `preallocate_arrays` - modified **in-place**.
     min_sequence_coverage
         Optional filter. Rows with coverage < threshold are skipped.
+    ms1_idx
+        Current write offset for the ms1_df flat table.
+    trace_idx
+        Current write offset for the trace_df flat table.
 
     Returns
     -------
@@ -240,16 +259,25 @@ def load_precursors(  # noqa: PLR0913
     precursor_data["flat_frag_start_idx"][precursor_idx : precursor_idx + n_precursors] += fragment_idx
     precursor_data["flat_frag_stop_idx"][precursor_idx : precursor_idx + n_precursors] += fragment_idx
 
+    if "flat_ms1_start_idx" in precursor_data and ms1_idx > 0:
+        precursor_data["flat_ms1_start_idx"][precursor_idx : precursor_idx + n_precursors] += ms1_idx
+        precursor_data["flat_ms1_stop_idx"][precursor_idx : precursor_idx + n_precursors] += ms1_idx
+
+    if "flat_trace_start_idx" in precursor_data and trace_idx > 0:
+        precursor_data["flat_trace_start_idx"][precursor_idx : precursor_idx + n_precursors] += trace_idx
+        precursor_data["flat_trace_stop_idx"][precursor_idx : precursor_idx + n_precursors] += trace_idx
+
     return precursor_idx + n_precursors, fragment_idx, missing_columns
 
 
-def load_speclibs(
+def load_speclibs(  # noqa: C901
     paths: Sequence[str | Path],
     precursor_columns: Sequence[str],
     fragment_columns: Sequence[str],
     *,
     min_sequence_coverage: float = 0.0,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+    load_ms1: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, np.ndarray] | None, dict[str, np.ndarray] | None]:
     """Load and merge multiple flat spectral libraries.
 
     Parameters
@@ -261,11 +289,16 @@ def load_speclibs(
     min_sequence_coverage
         Optional filtering threshold - precursors with sequence coverage below
         the given value are skipped.
+    load_ms1
+        Whether to load ms1_df and trace_df flat tables alongside fragments.
 
     Returns
     -------
-    tuple[pd.DataFrame, pd.DataFrame]
-        The merged precursor and fragment DataFrames.
+    tuple[pd.DataFrame, pd.DataFrame, dict | None, dict | None]
+        The merged precursor DataFrame, fragment DataFrame, ms1 data dict
+        (with 'mz' and 'intensity' keys), and trace data dict (with
+        'intensity' and 'delta_rt' keys). MS1/trace are None when not
+        requested or absent from all files.
     """
     total_precursor_rows, total_fragment_rows = scan_hdf_files(paths, set(precursor_columns))
 
@@ -276,18 +309,12 @@ def load_speclibs(
         fragment_columns,
     )
 
-    from rich.progress import (
-        BarColumn,
-        MofNCompleteColumn,
-        Progress,
-        TaskProgressColumn,
-        TextColumn,
-        TimeElapsedColumn,
-        TimeRemainingColumn,
-    )
-
     precursor_idx = 0
     fragment_idx = 0
+    ms1_chunks: dict[str, list[np.ndarray]] = {"mz": [], "intensity": []}
+    trace_chunks: dict[str, list[np.ndarray]] = {"intensity": [], "delta_rt": []}
+    ms1_idx = 0
+    trace_idx = 0
     missing_columns_all: dict[str, list[str]] = {"path": [], "missing_columns": []}
 
     with Progress(
@@ -309,6 +336,8 @@ def load_speclibs(
                     precursor_columns,
                     precursor_data,
                     min_sequence_coverage=min_sequence_coverage,
+                    ms1_idx=ms1_idx,
+                    trace_idx=trace_idx,
                 )
                 for col in missing_columns["missing_columns"]:
                     missing_columns_all["path"].append(Path(p).name)
@@ -320,6 +349,20 @@ def load_speclibs(
                     fragment_data,
                     fragment_columns,
                 )
+
+                if load_ms1 and "library/ms1_df" in f:
+                    ms1_grp = f["library/ms1_df"]
+                    ms1_mz = ms1_grp["mz"][:]
+                    ms1_chunks["mz"].append(ms1_mz)
+                    ms1_chunks["intensity"].append(ms1_grp["intensity"][:])
+                    ms1_idx += len(ms1_mz)
+
+                if load_ms1 and "library/trace_df" in f:
+                    trace_grp = f["library/trace_df"]
+                    trace_int = trace_grp["intensity"][:]
+                    trace_chunks["intensity"].append(trace_int)
+                    trace_chunks["delta_rt"].append(trace_grp["delta_rt"][:])
+                    trace_idx += len(trace_int)
 
     if precursor_idx < total_precursor_rows:
         for col in precursor_columns:
@@ -333,7 +376,15 @@ def load_speclibs(
         missing_df = pd.DataFrame(missing_columns_all)
         logger.warning(f"Missing columns across libraries:\n{missing_df}")
 
-    return pd.DataFrame(precursor_data, copy=False), pd.DataFrame(fragment_data, copy=False)
+    ms1_data = None
+    if ms1_chunks["mz"]:
+        ms1_data = {col: np.concatenate(arrays) for col, arrays in ms1_chunks.items()}
+
+    trace_data = None
+    if trace_chunks["intensity"]:
+        trace_data = {col: np.concatenate(arrays) for col, arrays in trace_chunks.items()}
+
+    return pd.DataFrame(precursor_data, copy=False), pd.DataFrame(fragment_data, copy=False), ms1_data, trace_data
 
 
 def resolve_hdf_paths(
@@ -381,6 +432,10 @@ _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "activation": _decode_utf8,
     "flat_frag_start_idx": lambda a: a.astype(int, copy=False),
     "flat_frag_stop_idx": lambda a: a.astype(int, copy=False),
+    "flat_ms1_start_idx": lambda a: a.astype(int, copy=False),
+    "flat_ms1_stop_idx": lambda a: a.astype(int, copy=False),
+    "flat_trace_start_idx": lambda a: a.astype(int, copy=False),
+    "flat_trace_stop_idx": lambda a: a.astype(int, copy=False),
     "precursor_mz": lambda a: a.astype(np.float32, copy=False),
 }
 
@@ -388,3 +443,111 @@ _COLUMN_CONVERTERS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
 def _convert_column(col: str, arr: np.ndarray) -> np.ndarray:
     """Apply the converter registered for *col* or return *arr* unchanged."""
     return _COLUMN_CONVERTERS.get(col, lambda x: x)(arr)
+
+
+def load_flat_table(
+    paths: Sequence[str | Path],
+    group_key: str,
+    columns: Sequence[str],
+) -> dict[str, np.ndarray] | None:
+    """Load and merge a flat HDF table (e.g. ms1_df, trace_df) across files.
+
+    Parameters
+    ----------
+    paths
+        HDF5 library paths to load from.
+    group_key
+        HDF group path, e.g. ``"library/ms1_df"``.
+    columns
+        Column names within the group to load.
+
+    Returns
+    -------
+    dict[str, np.ndarray] or None
+        Merged arrays, or None if the group is absent from all files.
+    """
+    chunks: dict[str, list[np.ndarray]] = {col: [] for col in columns}
+    found_any = False
+
+    for p in paths:
+        with h5py.File(p, "r") as f:
+            if group_key not in f:
+                continue
+            found_any = True
+            grp = f[group_key]
+            for col in columns:
+                chunks[col].append(grp[col][:])
+
+    if not found_any:
+        return None
+
+    return {col: np.concatenate(arrays) if arrays else np.array([], dtype=np.float32) for col, arrays in chunks.items()}
+
+
+def get_ms1_spectrum_data(
+    ms1_data: dict[str, np.ndarray],
+    start: int,
+    stop: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Slice MS1 mz and intensity arrays between start and stop indices."""
+    return ms1_data["mz"][start:stop], ms1_data["intensity"][start:stop]
+
+
+def get_trace_data(
+    trace_data: dict[str, np.ndarray],
+    start: int,
+    stop: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Slice trace intensity and delta_rt arrays between start and stop indices."""
+    return trace_data["intensity"][start:stop], trace_data["delta_rt"][start:stop]
+
+
+def preprocess_ms1_peaks(
+    mzs: np.ndarray,
+    intensities: np.ndarray,
+    precursor_mz: float,
+    window_da: float = 5.0,
+    n_peaks: int = 200,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Apply MS1-specific preprocessing: windowing, top-N, sqrt+L2 normalization.
+
+    Parameters
+    ----------
+    mzs : np.ndarray
+        MS1 m/z values.
+    intensities : np.ndarray
+        MS1 intensity values.
+    precursor_mz : float
+        Precursor m/z for windowing.
+    window_da : float
+        Half-width of the m/z window in Daltons.
+    n_peaks : int
+        Maximum number of peaks to keep (by intensity).
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Filtered and normalized (mzs, intensities).
+    """
+    if len(mzs) == 0:
+        return mzs, intensities
+
+    mask = np.abs(mzs - precursor_mz) <= window_da
+    mzs = mzs[mask]
+    intensities = intensities[mask]
+
+    if len(mzs) == 0:
+        return mzs, intensities
+
+    if len(mzs) > n_peaks:
+        top_idx = np.argpartition(intensities, -n_peaks)[-n_peaks:]
+        sort_idx = top_idx[np.argsort(mzs[top_idx])]
+        mzs = mzs[sort_idx]
+        intensities = intensities[sort_idx]
+
+    intensities = np.sqrt(intensities)
+    norm = np.linalg.norm(intensities)
+    if norm > 0:
+        intensities = intensities / norm
+
+    return mzs, intensities

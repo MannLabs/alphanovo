@@ -27,6 +27,10 @@ _COLUMNS_EXCLUDED_FROM_ARROW = {
     "frag_stop_idx",
     "mod_seq_hash",
     "mod_seq_charge_hash",
+    "flat_ms1_start_idx",
+    "flat_ms1_stop_idx",
+    "flat_trace_start_idx",
+    "flat_trace_stop_idx",
 }
 
 _STRING_COLUMNS = {
@@ -129,7 +133,7 @@ def _prepare_arrow_split_dir(split_dir: Path, *, overwrite: bool) -> None:
     split_dir.mkdir(parents=True, exist_ok=True)
 
 
-def hdf_to_arrow(
+def hdf_to_arrow(  # noqa: C901, PLR0915
     hdf_path: Path,
     output_dir: Path,
     *,
@@ -168,10 +172,35 @@ def hdf_to_arrow(
         frag_intensity = fragment_grp["intensity"][:]
         n_precursors = len(start_idx)
 
+        has_ms1 = "ms1_df" in f["library"] and "flat_ms1_start_idx" in precursor_grp
+        has_trace = "trace_df" in f["library"] and "flat_trace_start_idx" in precursor_grp
+
+        if has_ms1:
+            ms1_grp = f["library"]["ms1_df"]
+            ms1_start_idx = precursor_grp["flat_ms1_start_idx"][:]
+            ms1_stop_idx = precursor_grp["flat_ms1_stop_idx"][:]
+            ms1_mz = ms1_grp["mz"][:]
+            ms1_intensity = ms1_grp["intensity"][:]
+            logger.info(f"MS1 data found: {len(ms1_mz)} peaks")
+
+        if has_trace:
+            trace_grp = f["library"]["trace_df"]
+            trace_start_idx = precursor_grp["flat_trace_start_idx"][:]
+            trace_stop_idx = precursor_grp["flat_trace_stop_idx"][:]
+            trace_intensity = trace_grp["intensity"][:]
+            trace_delta_rt = trace_grp["delta_rt"][:]
+            logger.info(f"Trace data found: {len(trace_intensity)} points")
+
         col_dtypes = {col: precursor_grp[col].dtype for col in all_cols}
         schema_fields = [pa.field(col, _pa_type_for_column(col, col_dtypes[col])) for col in all_cols]
         schema_fields.append(pa.field("mzs", pa.list_(pa.float32())))
         schema_fields.append(pa.field("intensities", pa.list_(pa.float32())))
+        if has_ms1:
+            schema_fields.append(pa.field("ms1_mzs", pa.list_(pa.float32())))
+            schema_fields.append(pa.field("ms1_intensities", pa.list_(pa.float32())))
+        if has_trace:
+            schema_fields.append(pa.field("trace_intensities", pa.list_(pa.float32())))
+            schema_fields.append(pa.field("trace_delta_rts", pa.list_(pa.float32())))
         schema = pa.schema(schema_fields)
 
         precursor_data = {col: precursor_grp[col][:] for col in all_cols}
@@ -193,6 +222,16 @@ def hdf_to_arrow(
                 s, e = int(start_idx[i]), int(stop_idx[i])
                 buffers["mzs"].append(frag_mz[s:e].astype(np.float32).tolist())
                 buffers["intensities"].append(frag_intensity[s:e].astype(np.float32).tolist())
+
+                if has_ms1:
+                    s1, e1 = int(ms1_start_idx[i]), int(ms1_stop_idx[i])
+                    buffers["ms1_mzs"].append(ms1_mz[s1:e1].astype(np.float32).tolist())
+                    buffers["ms1_intensities"].append(ms1_intensity[s1:e1].astype(np.float32).tolist())
+
+                if has_trace:
+                    st, et = int(trace_start_idx[i]), int(trace_stop_idx[i])
+                    buffers["trace_intensities"].append(trace_intensity[st:et].astype(np.float32).tolist())
+                    buffers["trace_delta_rts"].append(trace_delta_rt[st:et].astype(np.float32).tolist())
 
             shard_path = split_dir / f"data-{shard_idx:05d}.arrow"
             shard_paths.append(shard_path)

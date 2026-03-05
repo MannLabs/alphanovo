@@ -69,6 +69,7 @@ class PeptideDecoder(nn.Module):
         reverse: bool = False,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        include_pif: bool = False,
         use_context: bool = False,
         final_layer_norm: bool = False,
         scale_embeddings: bool = False,
@@ -98,13 +99,14 @@ class PeptideDecoder(nn.Module):
 
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
+        self.include_pif = include_pif
         valid_modes = {"sum", "concat"}
         if self.precursor_encoding_mode not in valid_modes:
             raise ValueError(
                 f"precursor_encoding_mode must be one of {sorted(valid_modes)}, got '{self.precursor_encoding_mode}'"
             )
 
-        n_precursor_features = 2 + (1 if include_rt else 0)  # mass + charge + (optional rt)
+        n_precursor_features = 2 + (1 if include_rt else 0) + (1 if include_pif else 0)
 
         if precursor_encoding_mode == "concat":
             if dim_model % n_precursor_features != 0:
@@ -123,6 +125,7 @@ class PeptideDecoder(nn.Module):
         self.max_charge = max_charge
         self.mass_encoder = FloatEncoder(feature_dim)
         self.rt_encoder = FloatEncoder(feature_dim) if include_rt else None
+        self.pif_encoder = FloatEncoder(feature_dim) if include_pif else None
 
         if precursor_encoding_mode == "concat":
             self.precursor_projection = nn.Linear(dim_model, dim_model)
@@ -172,6 +175,7 @@ class PeptideDecoder(nn.Module):
             - [:, 1]: charge
             - [:, 2]: precursor_mz (ignored)
             - [:, 3]: rt_norm (optional, only used if include_rt=True)
+            - [:, 3 or 4]: pif (optional, only used if include_pif=True)
 
         Returns
         -------
@@ -182,14 +186,20 @@ class PeptideDecoder(nn.Module):
         charges_int = torch.clamp(precursors[:, 1].int(), 1, self.max_charge)
         charges = self.charge_encoder(charges_int - 1)[:, None, :]  # (batch, 1, feature_dim)
 
+        pif_idx = 3 + (1 if self.include_rt else 0)
+
         if self.precursor_encoding_mode == "sum":
             encoded = masses + charges
             if self.include_rt:
                 encoded = encoded + self.rt_encoder(precursors[:, None, 3])
+            if self.include_pif:
+                encoded = encoded + self.pif_encoder(precursors[:, None, pif_idx])
         elif self.precursor_encoding_mode == "concat":
             embeddings = [masses, charges]
             if self.include_rt:
                 embeddings.append(self.rt_encoder(precursors[:, None, 3]))
+            if self.include_pif:
+                embeddings.append(self.pif_encoder(precursors[:, None, pif_idx]))
             encoded = torch.cat(embeddings, dim=-1)
             encoded = self.precursor_projection(encoded)
         else:
@@ -240,11 +250,12 @@ class PeptideDecoder(nn.Module):
             - If None: decoding is conditioned only on the precursor embedding (no sequence tokens).
             - Note: The list[str] case is not fully implemented in the current code.
         precursors : torch.Tensor
-            Precursor features of shape (B, 3) or (B, 4) with columns:
+            Precursor features of shape (B, 3+) with columns:
             - [:, 0]: neutral_mass
             - [:, 1]: charge
             - [:, 2]: precursor_mz (ignored)
             - [:, 3]: rt_norm (optional, only used if include_rt=True)
+            - [:, 3 or 4]: pif (optional, only used if include_pif=True)
         memory : torch.Tensor
             Encoder outputs of shape (B, P+1, D), where:
             - P+1 = n_peaks + 1 (the extra position is the learned latent spectrum token)

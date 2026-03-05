@@ -16,6 +16,7 @@ from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.dataset.spectra_utils import preprocess_ms1_peaks
 from alphanovo.dataset.transforms import SpectrumTransform
 
 
@@ -87,6 +88,10 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         Base shuffle seed.
     """
 
+    _MS1_ARROW_COLUMNS: frozenset[str] = frozenset(
+        {"ms1_mzs", "ms1_intensities", "trace_intensities", "trace_delta_rts"}
+    )
+
     def __init__(  # noqa: PLR0913
         self,
         root_dir: str | Path,
@@ -102,6 +107,10 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         shuffle: bool = False,
         augmentation: SpectrumTransform | None = None,
         precursor_mz_noise_ppm: float = 0.0,
+        use_ms1: bool = False,
+        ms1_window_da: float = 5.0,
+        ms1_n_peaks: int = 200,
+        include_pif: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -113,6 +122,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             include_sequence_coverage=min_sequence_coverage > 0,
             include_context_metadata=context_path is not None,
             include_fragment_indices=False,
+            include_pif=include_pif,
         )
 
         self._preprocessing = preprocessing
@@ -122,6 +132,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._shuffle_buffer_size = int(shuffle_buffer_size)
         self._seed = int(seed)
         self._epoch = 0
+        self._use_ms1 = use_ms1
+        self._ms1_window_da = ms1_window_da
+        self._ms1_n_peaks = ms1_n_peaks
 
         shard_paths = _discover_shards(self.root_dir)
         self._num_examples = read_hf_split_num_examples(self.root_dir)
@@ -132,6 +145,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             streaming=True,
         )
         self._validate_schema()
+        self._has_ms1_columns = self._MS1_ARROW_COLUMNS.issubset(set(self._base_iterable.column_names))
 
     def _validate_schema(self) -> None:
         required = set(self._columns) | {"mzs", "intensities"}
@@ -189,4 +203,22 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                 int(row["charge"]),
             )
 
-            yield self._build_item(row, mzs, intensities)
+            item = self._build_item(row, mzs, intensities)
+
+            if self._use_ms1 and self._has_ms1_columns:
+                ms1_mzs = np.asarray(row["ms1_mzs"], dtype=np.float32)
+                ms1_intensities = np.asarray(row["ms1_intensities"], dtype=np.float32)
+                if len(ms1_mzs) > 0:
+                    ms1_mzs, ms1_intensities = preprocess_ms1_peaks(
+                        ms1_mzs,
+                        ms1_intensities,
+                        float(row["precursor_mz"]),
+                        window_da=self._ms1_window_da,
+                        n_peaks=self._ms1_n_peaks,
+                    )
+                item["ms1_mzs"] = ms1_mzs
+                item["ms1_intensities"] = ms1_intensities
+                item["trace_intensities"] = np.asarray(row["trace_intensities"], dtype=np.float32)
+                item["trace_delta_rts"] = np.asarray(row["trace_delta_rts"], dtype=np.float32)
+
+            yield item
