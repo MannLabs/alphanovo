@@ -28,9 +28,47 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.schedulers import CosineWarmupScheduler, LinearWarmupScheduler
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
+from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, RecompilationGuard, SystemResourceLogger
 from alphanovo.utils.data import _tensor_to_list, coerce_token_sequences, flatten_lists
 from alphanovo.utils.progress import create_progress_bar
+
+
+def supports_compilation() -> bool:
+    """Check if the hardware supports PyTorch compilation.
+
+    PyTorch's torch.compile requires CUDA compute capability 7.0 or higher
+    (Volta architecture and newer).
+
+    Returns
+    -------
+    bool
+        True if compilation is supported, False otherwise.
+    """
+    if not torch.cuda.is_available():
+        return False
+    try:
+        capability = torch.cuda.get_device_capability(0)
+        return capability[0] >= 7
+    except (RuntimeError, IndexError):
+        return False
+
+
+def is_compiled(module: torch.nn.Module) -> bool:
+    """Check if a module is already compiled.
+
+    Parameters
+    ----------
+    module : torch.nn.Module
+        Module to check.
+
+    Returns
+    -------
+    bool
+        True if the module is already compiled, False otherwise.
+    """
+    if not isinstance(module, torch.nn.Module):
+        return False
+    return hasattr(module, "_orig_mod") or any("_orig_mod." in k for k in module.state_dict())
 
 
 class SetupMixin:
@@ -153,6 +191,7 @@ class SetupMixin:
             self.callbacks.append(MemoryUsage())
         if self.config.logs.rich_progress_bar:
             self.callbacks.append(RichProgressBar())
+        self.callbacks.append(RecompilationGuard(max_recompilations=15, check_every_n_steps=50))
         if self.config.logs.stonks.enable:
             from stonks.lightning import StonksDistributedCallback
 
@@ -374,6 +413,29 @@ class TrainingMixin:
         }
         return AlphaNovo(**model_params)
 
+    def _compile_model(self, model: pl.LightningModule) -> None:
+        """Compile model components if enabled in configuration.
+
+        Parameters
+        ----------
+        model : pl.LightningModule
+            Model to compile.
+        """
+        if not self.config.compute.compile:
+            return
+
+        if not supports_compilation():
+            logger.warning(
+                "Model compilation requested but hardware does not support it "
+                "(requires CUDA compute capability >= 7.0). Skipping compilation."
+            )
+            return
+
+        if hasattr(model, "encoder") and isinstance(model.encoder, torch.nn.Module) and not is_compiled(model.encoder):
+            model.encoder = torch.compile(model.encoder)
+        if hasattr(model, "decoder") and isinstance(model.decoder, torch.nn.Module) and not is_compiled(model.decoder):
+            model.decoder = torch.compile(model.decoder)
+
     def initialize_model(self, *, load_weights: bool = False) -> None:
         """Initialize the model based on configuration."""
         pl.seed_everything(
@@ -385,6 +447,8 @@ class TrainingMixin:
             self.model = self._initialize_alphanovo_model()
         else:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
+
+        self._compile_model(self.model)
 
         if load_weights:
             self._load_model()

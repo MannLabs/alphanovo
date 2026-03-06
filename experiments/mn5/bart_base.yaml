@@ -34,6 +34,7 @@ optimizer:
 compute:
   devices: 4
   num_nodes: 8
+  compile: true
 
 training:
   schedule_type: polynomial

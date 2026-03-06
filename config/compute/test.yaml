@@ -3,3 +3,4 @@ devices: 1
 accelerator: cpu
 n_workers: 0  # Single worker for deterministic testing
 num_nodes: 1
+compile: false

@@ -243,6 +243,50 @@ class EmptyCache(pl.Callback):
             torch.cuda.empty_cache()
 
 
+class RecompilationGuard(pl.Callback):
+    """Cancel training if torch.dynamo recompilations exceed a threshold.
+
+    Parameters
+    ----------
+    max_recompilations : int
+        Maximum number of recompilations before the run is cancelled.
+    check_every_n_steps : int
+        How often to check the recompilation count.
+    """
+
+    def __init__(self, max_recompilations: int = 15, check_every_n_steps: int = 50) -> None:
+        super().__init__()
+        self.max_recompilations = max_recompilations
+        self.check_every_n_steps = check_every_n_steps
+        self._initial_count: int | None = None
+
+    def _get_recompilation_count(self) -> int:
+        try:
+            from torch._dynamo.utils import counters
+            return counters["frames"]["ok"] + counters["frames"]["not_ok"]
+        except (ImportError, KeyError):
+            return 0
+
+    def on_train_start(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        self._initial_count = self._get_recompilation_count()
+        logger.info(f"RecompilationGuard: baseline compilation count = {self._initial_count}")
+
+    def on_train_batch_end(
+        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    ) -> None:
+        if trainer.global_step % self.check_every_n_steps != 0:
+            return
+        current = self._get_recompilation_count()
+        delta = current - (self._initial_count or 0)
+        pl_module.log("dynamo/recompilations", float(delta), on_step=True, on_epoch=False)
+        if delta > self.max_recompilations:
+            logger.error(
+                f"RecompilationGuard: {delta} recompilations exceed threshold "
+                f"({self.max_recompilations}). Stopping training."
+            )
+            trainer.should_stop = True
+
+
 class CheckUnusedParameters(pl.Callback):
     """Callback to check for unused parameters after backward pass."""
 
