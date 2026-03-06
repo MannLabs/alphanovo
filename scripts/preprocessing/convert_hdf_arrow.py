@@ -101,7 +101,23 @@ def _write_shard(
 
 
 def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) -> None:
-    """Write HF dataset metadata files."""
+    """Write HF dataset metadata files.
+
+    Two metadata files are written:
+
+    * ``dataset_info.json`` — consumed by the training pipeline
+      (``read_hf_split_num_examples``) to determine dataset size.
+    * ``dataset_dict.json`` — used by downstream preprocessing scripts
+      (e.g. ``cap_psm_per_group``, ``split_materialized_hf_dataset``) to
+      track per-split example counts for train/validation/test partitioning.
+
+    Parameters
+    ----------
+    output_dir : Path
+        Directory where the metadata files are written.
+    split_num_examples : dict[str, int]
+        Mapping of split name to number of examples.
+    """
     dataset_dict = {
         "splits": {split: {"num_examples": int(num_examples)} for split, num_examples in split_num_examples.items()}
     }

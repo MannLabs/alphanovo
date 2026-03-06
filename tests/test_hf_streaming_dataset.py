@@ -2,18 +2,11 @@ import itertools
 from pathlib import Path
 
 import numpy as np
-import pyarrow as pa
 import pytest
 from datasets import DatasetInfo
-from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
-
-
-def _write_stream(path: Path, data: dict[str, list]) -> None:
-    table = pa.Table.from_pydict(data)
-    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
-        writer.write_table(table)
+from tests.arrow_test_utils import write_arrow_stream
 
 
 @pytest.fixture
@@ -21,7 +14,7 @@ def hf_split_with_metadata(tmp_path: Path) -> Path:
     root = tmp_path / "hf_dataset"
     split_dir = root / "train"
     split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
+    write_arrow_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
     dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 2, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
     return split_dir
@@ -70,8 +63,8 @@ def hf_split_with_metadata_many(tmp_path: Path) -> Path:
     data = _sample_shard_data_many(10)
     first_shard = {key: values[:5] for key, values in data.items()}
     second_shard = {key: values[5:] for key, values in data.items()}
-    _write_stream(split_dir / "data-00000-of-00002.arrow", first_shard)
-    _write_stream(split_dir / "data-00001-of-00002.arrow", second_shard)
+    write_arrow_stream(split_dir / "data-00000-of-00002.arrow", first_shard)
+    write_arrow_stream(split_dir / "data-00001-of-00002.arrow", second_shard)
 
     dataset_info = DatasetInfo(splits={"train": {"name": "train", "num_examples": 10, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))
@@ -122,7 +115,7 @@ def test_read_hf_split_num_examples_reads_dataset_metadata(hf_split_with_metadat
 def test_read_hf_split_num_examples_requires_dataset_info(tmp_path: Path) -> None:
     split_dir = tmp_path / "train"
     split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
+    write_arrow_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
 
     with pytest.raises(FileNotFoundError):
         read_hf_split_num_examples(split_dir)
@@ -132,7 +125,7 @@ def test_read_hf_split_num_examples_requires_split_entry(tmp_path: Path) -> None
     root = tmp_path / "hf_dataset"
     split_dir = root / "train"
     split_dir.mkdir(parents=True)
-    _write_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
+    write_arrow_stream(split_dir / "data-00000-of-00001.arrow", _sample_shard_data())
 
     dataset_info = DatasetInfo(splits={"validation": {"name": "validation", "num_examples": 1, "num_bytes": 0}})
     dataset_info.write_to_directory(str(root))

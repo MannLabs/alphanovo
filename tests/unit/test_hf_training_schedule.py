@@ -35,7 +35,7 @@ def test_resolve_hf_schedule_fractional_val_interval(hf_schedule_inputs: dict[st
 
 
 def test_resolve_hf_schedule_rejects_integer_val_interval(hf_schedule_inputs: dict[str, int | float]) -> None:
-    with pytest.raises(ValueError, match="must be a float"):
+    with pytest.raises(TypeError, match="must be a float"):
         resolve_hf_training_schedule(
             train_examples=int(hf_schedule_inputs["train_examples"]),
             max_epochs=int(hf_schedule_inputs["max_epochs"]),

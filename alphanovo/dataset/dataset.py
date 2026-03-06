@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -23,6 +24,10 @@ from alphanovo.utils.io import get_worker_rng
 
 class BaseSpectraDataset(Dataset):
     """Common behaviour for all spectra dataset variants."""
+
+    _columns: list[str]
+    _preprocessing: PreprocessingConfig
+    _is_preprocessed: bool
 
     def __init__(self) -> None:
         super().__init__()
@@ -165,7 +170,7 @@ class InMemoryDataset(BaseSpectraDataset):
 
     Parameters
     ----------
-    root_dir : str
+    root_dir : str | Path
         Path to the directory containing spectral library files.
     columns : list[str], optional
         List of column names to include in the dataset. If None, default columns are used.
@@ -179,7 +184,7 @@ class InMemoryDataset(BaseSpectraDataset):
 
     Attributes
     ----------
-    root_dir : str
+    root_dir : str | Path
         Path to the directory containing spectral library files.
     speclib_flat : SpecLibFlat
         Merged spectral library data.
@@ -190,7 +195,7 @@ class InMemoryDataset(BaseSpectraDataset):
 
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
-        root_dir: str,
+        root_dir: str | Path,
         limit_loaded_files: int | None = None,
         columns: list[str] | None = None,
         preprocessing: PreprocessingConfig = PreprocessingConfig(),

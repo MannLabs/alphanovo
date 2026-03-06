@@ -12,7 +12,7 @@ import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
 from loguru import logger
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
@@ -71,6 +71,30 @@ def _validate_hf_schedule_inputs(  # noqa: PLR0913
     accumulate_grad_batches: int,
     world_size: int,
 ) -> None:
+    """Validate inputs for HuggingFace dataset training schedule resolution.
+
+    Parameters
+    ----------
+    train_examples : int
+        Number of training examples in the dataset.
+    max_epochs : int
+        Maximum number of training epochs.
+    val_check_interval : float
+        Fraction of training epoch between validation checks, in (0, 1].
+    train_batch_size : int
+        Per-device training batch size.
+    accumulate_grad_batches : int
+        Number of batches to accumulate before an optimizer step.
+    world_size : int
+        Number of distributed training processes.
+
+    Raises
+    ------
+    ValueError
+        If any numeric input is out of range.
+    TypeError
+        If ``val_check_interval`` is not a float.
+    """
     if train_examples <= 0:
         raise ValueError("HF scheduling requires train_examples > 0.")
     if max_epochs <= 0:
@@ -81,8 +105,8 @@ def _validate_hf_schedule_inputs(  # noqa: PLR0913
         raise ValueError("HF scheduling requires accumulate_grad_batches > 0.")
     if world_size <= 0:
         raise ValueError("HF scheduling requires world_size > 0.")
-    if type(val_check_interval) is not float:
-        raise ValueError(
+    if isinstance(val_check_interval, int) or not isinstance(val_check_interval, float):
+        raise TypeError(
             "For HF datasets, training.val_check_interval must be a float in (0, 1]. "
             "Integer batch-count intervals are not supported."
         )
@@ -97,6 +121,29 @@ def _resolve_hf_train_batches_per_epoch(
     accumulate_grad_batches: int,
     world_size: int,
 ) -> tuple[int, int]:
+    """Compute optimizer steps and raw training batches per epoch for an HF streaming dataset.
+
+    Parameters
+    ----------
+    train_examples : int
+        Total number of training examples.
+    train_batch_size : int
+        Per-device training batch size.
+    accumulate_grad_batches : int
+        Gradient accumulation factor.
+    world_size : int
+        Number of distributed processes.
+
+    Returns
+    -------
+    tuple[int, int]
+        ``(steps_per_epoch, train_batches_per_epoch)``.
+
+    Raises
+    ------
+    ValueError
+        If the computed steps_per_epoch is zero.
+    """
     global_examples_per_step = train_batch_size * world_size * accumulate_grad_batches
     steps_per_epoch = train_examples // global_examples_per_step
     if steps_per_epoch <= 0:
@@ -112,6 +159,26 @@ def _resolve_effective_hf_train_batches(
     train_batches_per_epoch: int,
     limit_train_batches: float | None,
 ) -> int:
+    """Apply an optional ``limit_train_batches`` cap to the raw batch count.
+
+    Parameters
+    ----------
+    train_batches_per_epoch : int
+        Raw training batches per epoch.
+    limit_train_batches : float | None
+        Optional cap. If int, clamps the count. If float in (0, 1], scales
+        proportionally.
+
+    Returns
+    -------
+    int
+        Effective number of training batches per epoch.
+
+    Raises
+    ------
+    ValueError
+        If ``limit_train_batches`` has an invalid type or value.
+    """
     if limit_train_batches is None:
         return train_batches_per_epoch
 
@@ -226,6 +293,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         self.config = config
         self.alphabet = Alphabet(reverse=self.config.preprocessing.reverse)
+
+        # Resolved at trainer initialization; -1 means "use config default".
+        self._resolved_max_steps: int = -1
 
         # Initialized later:
         self.tmp_dir = None
@@ -467,19 +537,16 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             )
             trainer_val_check_interval = int(val_check_interval)
             computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
-            with open_dict(self.config.training):
-                if "max_steps" not in self.config.training:
-                    self.config.training.max_steps = computed_max_steps
-                else:
-                    self.config.training.max_steps = min(
-                        int(self.config.training.max_steps),
-                        computed_max_steps,
-                    )
+            config_max_steps = int(self.config.training.max_steps)
+            if config_max_steps > 0:
+                self._resolved_max_steps = min(config_max_steps, computed_max_steps)
+            else:
+                self._resolved_max_steps = computed_max_steps
             logger.info(
                 "Resolved HF schedule: "
                 f"train_examples={train_examples}, world_size={world_size}, "
                 f"steps_per_epoch={steps_per_epoch}, max_epochs={self.config.training.max_epochs}, "
-                f"max_steps={self.config.training.max_steps}, "
+                f"max_steps={self._resolved_max_steps}, "
                 f"val_check_interval={trainer_val_check_interval} (train batches)"
             )
 
@@ -503,7 +570,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             "limit_test_batches": self.config.debug.limit_test_batches if self.config.debug.enable else None,
             "limit_predict_batches": self.config.debug.limit_predict_batches if self.config.debug.enable else None,
             "enable_checkpointing": self.config.training.checkpoint.save_top_k is not None,
-            "max_steps": self.config.training.max_steps,
+            "max_steps": self._resolved_max_steps if self._resolved_max_steps > 0 else self.config.training.max_steps,
             "max_epochs": self.config.training.max_epochs,
             "num_sanity_val_steps": self.config.training.num_sanity_val_steps,
             "strategy": self._get_strategy(),

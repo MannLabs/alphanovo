@@ -8,22 +8,15 @@ from typing import Any
 import h5py
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
 from datasets import DatasetInfo
-from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
+from tests.arrow_test_utils import write_arrow_stream
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts" / "preprocessing"
-
-
-def _write_stream(path: Path, data: dict[str, list]) -> None:
-    table = pa.Table.from_pydict(data)
-    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
-        writer.write_table(table)
 
 
 def _sample_precursor_data() -> dict[str, Any]:
@@ -134,7 +127,7 @@ def sample_arrow_split(tmp_path: Path, sample_data: dict[str, Any]) -> Path:
         "intensities": [ints.tolist() for ints in sample_data["all_intensities"]],
     }
 
-    _write_stream(split_dir / "data-00000-of-00001.arrow", shard_data)
+    write_arrow_stream(split_dir / "data-00000-of-00001.arrow", shard_data)
 
     n = len(sample_data["sequences"])
     dataset_info = DatasetInfo(splits={"validation": {"name": "validation", "num_examples": n, "num_bytes": 0}})

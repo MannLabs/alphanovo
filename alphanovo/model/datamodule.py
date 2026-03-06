@@ -59,6 +59,8 @@ class DeNovoDataModule(pl.LightningDataModule):
         Dimension of the context vectors stored in the JSON file.
     """
 
+    _MAX_ITERABLE_WORKERS = 4
+
     def __init__(  # noqa: PLR0913 # Too many arguments
         self,
         train_paths: str | None = None,
@@ -129,7 +131,29 @@ class DeNovoDataModule(pl.LightningDataModule):
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
 
-    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:  # noqa: C901, PLR0912, PLR0915
+    def _create_and_log_dataset(
+        self,
+        name: str,
+        paths: str,
+        make_dataset_fn: Any,
+        *,
+        shuffle: bool = False,
+        **extra_kwargs: Any,
+    ) -> torch.utils.data.Dataset:
+        """Create a dataset instance and log its size."""
+        logger.trace(f"Creating {name} dataset")
+        if self.dataset_type == "streaming":
+            extra_kwargs["shuffle"] = shuffle
+        ds = make_dataset_fn(paths, **extra_kwargs)
+        if self.dataset_type == "streaming":
+            logger.info(f"{name} dataset (global examples): {ds.global_num_examples}")
+        elif hasattr(ds, "__len__"):
+            logger.info(f"{name} dataset: {len(ds)}")
+        else:
+            logger.info(f"{name} dataset (Iterable) created.")
+        return ds
+
+    def setup(self, stage: str | None = None, *, annotated: bool = True) -> None:
         """
         Set up the PyTorch Datasets.
 
@@ -169,48 +193,39 @@ class DeNovoDataModule(pl.LightningDataModule):
         make_dataset_fn = functools.partial(dataset_class, **dataset_kwargs)
 
         if (stage == "fit" or stage is None) and self.train_paths is not None and self.train_dataset is None:
-            logger.trace("Creating training dataset")
             train_kwargs: dict[str, Any] = {}
-            if self.dataset_type == "streaming":
-                train_kwargs["shuffle"] = self.shuffle_train
             if self.augmentation_config is not None:
                 train_kwargs["augmentation"] = build_augmentation(self.augmentation_config)
                 train_kwargs["precursor_mz_noise_ppm"] = (
                     self.augmentation_config.precursor_mz_noise_sigma_ppm if self.augmentation_config.enabled else 0.0
                 )
-            self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
-            if self.dataset_type == "streaming":
-                logger.info(f"Training dataset (global examples): {self.train_dataset.global_num_examples}")
-            else:
-                logger.info(f"Training dataset: {len(self.train_dataset)}")
+            self.train_dataset = self._create_and_log_dataset(
+                "Training",
+                self.train_paths,
+                make_dataset_fn,
+                shuffle=self.shuffle_train,
+                **train_kwargs,
+            )
 
         if (stage in ("fit", "validate") or stage is None) and (
             self.valid_paths is not None and self.valid_dataset is None
         ):
-            logger.trace("Creating validation dataset")
-            valid_kwargs: dict[str, Any] = {}
-            if self.dataset_type == "streaming":
-                valid_kwargs["shuffle"] = self.shuffle_val
-            self.valid_dataset = make_dataset_fn(self.valid_paths, **valid_kwargs)
-            if self.dataset_type == "streaming":
-                logger.info(f"Validation dataset (global examples): {self.valid_dataset.global_num_examples}")
-            else:
-                logger.info(f"Validation dataset: {len(self.valid_dataset)}")
+            self.valid_dataset = self._create_and_log_dataset(
+                "Validation",
+                self.valid_paths,
+                make_dataset_fn,
+                shuffle=self.shuffle_val,
+            )
 
         if (stage in ("test", "predict") or stage is None) and (
             self.test_paths is not None and self.test_dataset is None
         ):
-            logger.trace("Creating test/predict dataset")
-            test_kwargs: dict[str, Any] = {}
-            if self.dataset_type == "streaming":
-                test_kwargs["shuffle"] = self.shuffle_val
-            self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
-            if self.dataset_type == "streaming":
-                logger.info(f"Test/Predict dataset (global examples): {self.test_dataset.global_num_examples}")
-            elif hasattr(self.test_dataset, "__len__"):  # Iterable datasets might not have len immediately
-                logger.info(f"Test/Predict dataset: {len(self.test_dataset)}")
-            else:
-                logger.info("Test/Predict dataset (Iterable) created.")
+            self.test_dataset = self._create_and_log_dataset(
+                "Test/Predict",
+                self.test_paths,
+                make_dataset_fn,
+                shuffle=self.shuffle_val,
+            )
 
     def _distributed_sampler(
         self,
@@ -221,28 +236,15 @@ class DeNovoDataModule(pl.LightningDataModule):
     ) -> DistributedSampler | None:
         if isinstance(dataset, torch.utils.data.IterableDataset):
             return None
-
-        if dist.is_initialized():
-            world_size = int(dist.get_world_size())
-            rank = int(dist.get_rank())
-        elif self.trainer is not None:
-            world_size = int(self.trainer.world_size)
-            rank = int(self.trainer.global_rank)
-            if world_size > 1:
-                raise RuntimeError(
-                    "Distributed sampler requested before torch.distributed initialization. "
-                    "World size must come from initialized distributed runtime."
-                )
-        else:
+        if not dist.is_initialized():
             return None
-
+        world_size = int(dist.get_world_size())
         if world_size <= 1:
             return None
-
         return DistributedSampler(
             dataset,
             num_replicas=world_size,
-            rank=rank,
+            rank=int(dist.get_rank()),
             shuffle=shuffle,
             seed=self.seed,
             drop_last=drop_last,
@@ -251,13 +253,43 @@ class DeNovoDataModule(pl.LightningDataModule):
     def _resolve_num_workers(self, dataset: torch.utils.data.Dataset) -> int:
         """Return an effective worker count for the given dataset type."""
         num_workers = self.n_workers
-        if isinstance(dataset, torch.utils.data.IterableDataset) and num_workers > 4:
+        if isinstance(dataset, torch.utils.data.IterableDataset) and num_workers > self._MAX_ITERABLE_WORKERS:
             logger.warning(
-                "Large number of workers degrades the performance of "
-                "IterableDatasets. Number of workers is set to 4. Consider reducing."
+                f"IterableDataset num_workers capped from {num_workers} to "
+                f"{self._MAX_ITERABLE_WORKERS} to avoid performance degradation."
             )
-            num_workers = 4
+            num_workers = self._MAX_ITERABLE_WORKERS
         return num_workers
+
+    def _make_dataloader(
+        self,
+        dataset: torch.utils.data.Dataset,
+        batch_size: int,
+        *,
+        shuffle: bool,
+        drop_last: bool,
+        use_distributed_sampler: bool = True,
+    ) -> DataLoader:
+        """Build a DataLoader with optional distributed sampling."""
+        sampler = (
+            self._distributed_sampler(dataset, shuffle=shuffle, drop_last=drop_last)
+            if use_distributed_sampler
+            else None
+        )
+        num_workers = self._resolve_num_workers(dataset)
+        return DataLoader(
+            dataset,
+            sampler=sampler,
+            batch_size=batch_size,
+            collate_fn=self.collate_fn,
+            pin_memory=True,
+            num_workers=num_workers,
+            persistent_workers=num_workers > 0,
+            worker_init_fn=seed_worker,
+            generator=self._generator,
+            drop_last=drop_last,
+            shuffle=shuffle if sampler is None and not isinstance(dataset, torch.utils.data.IterableDataset) else False,
+        )
 
     def train_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the training DataLoader."""
@@ -265,87 +297,43 @@ class DeNovoDataModule(pl.LightningDataModule):
             raise RuntimeError(
                 "Training dataset is not initialized. Call setup(stage='fit') before train_dataloader()."
             )
-
-        sampler = self._distributed_sampler(self.train_dataset, shuffle=self.shuffle_train, drop_last=True)
-        num_workers = self._resolve_num_workers(self.train_dataset)
-
-        return DataLoader(
+        return self._make_dataloader(
             self.train_dataset,
-            sampler=sampler,
-            batch_size=self.train_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=num_workers,
-            persistent_workers=num_workers > 0,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
+            self.train_batch_size,
+            shuffle=self.shuffle_train,
             drop_last=True,
-            shuffle=self.shuffle_train
-            if sampler is None and not isinstance(self.train_dataset, torch.utils.data.IterableDataset)
-            else False,
         )
 
     def val_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the validation DataLoader."""
         if self.valid_dataset is None:
             raise RuntimeError("Validation dataset is not initialized. Call setup(stage='fit'|'validate') first.")
-
-        sampler = self._distributed_sampler(self.valid_dataset, shuffle=self.shuffle_val, drop_last=False)
-        num_workers = self._resolve_num_workers(self.valid_dataset)
-        return DataLoader(
+        return self._make_dataloader(
             self.valid_dataset,
-            batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=num_workers,
-            persistent_workers=num_workers > 0,
-            sampler=sampler,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
+            self.eval_batch_size,
+            shuffle=self.shuffle_val,
             drop_last=False,
-            shuffle=self.shuffle_val
-            if sampler is None and not isinstance(self.valid_dataset, torch.utils.data.IterableDataset)
-            else False,
         )
 
     def test_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the test DataLoader."""
         if self.test_dataset is None:
             raise RuntimeError("Test dataset is not initialized. Call setup(stage='test') before test_dataloader().")
-
-        sampler = self._distributed_sampler(self.test_dataset, shuffle=False, drop_last=False)
-        num_workers = self._resolve_num_workers(self.test_dataset)
-        return DataLoader(
+        return self._make_dataloader(
             self.test_dataset,
-            batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=num_workers,
-            persistent_workers=num_workers > 0,
-            sampler=sampler,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
-            drop_last=False,
+            self.eval_batch_size,
             shuffle=False,
+            drop_last=False,
         )
 
     def predict_dataloader(self) -> torch.utils.data.DataLoader:
         """Get the predict DataLoader."""
         if self.test_dataset is None:
             raise RuntimeError("Predict dataset is not initialized. Call setup(stage='predict') first.")
-
-        sampler = None
-        num_workers = self._resolve_num_workers(self.test_dataset)
-        return DataLoader(
+        return self._make_dataloader(
             self.test_dataset,
-            batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
-            pin_memory=True,
-            num_workers=num_workers,
-            persistent_workers=num_workers > 0,
-            sampler=sampler,
-            worker_init_fn=seed_worker,
-            generator=self._generator,
-            drop_last=False,
+            self.eval_batch_size,
             shuffle=False,
+            drop_last=False,
+            use_distributed_sampler=False,
         )
