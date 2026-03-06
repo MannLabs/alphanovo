@@ -4,7 +4,7 @@
 # Effective batch size: 32 GPUs x 128 batch/GPU x 1 grad_accum = 4096
 #
 # Usage:
-#   sbatch experiments/mn5/train_bart_base_miracle.sh
+#   sbatch experiments/mn5/train_bart_base.sh
 
 defaults:
   - override /data: mn5_metaptcm_v08_hf
@@ -14,6 +14,7 @@ defaults:
   - override /logs: default
 
 model:
+  varlen: true
   dim_model: 768
   dim_feedforward: 3072
   n_layers: 6
@@ -56,6 +57,13 @@ logs:
       - bart-base
   comet:
     name: bart_base_hf
+    tags:
+      - mn5
+      - h100
+      - bart-base
+  stonks:
+    enable: true
+    experiment: bart_base
     tags:
       - mn5
       - h100

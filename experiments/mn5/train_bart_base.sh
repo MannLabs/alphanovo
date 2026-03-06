@@ -1,6 +1,6 @@
 #!/bin/bash
 # =============================================================================
-# BART-base + hf_miracle on MareNostrum 5
+# BART-base on MareNostrum 5
 # =============================================================================
 #
 # 8-node training on 32x H100 64GB GPUs (4 per node) using Singularity.
@@ -11,11 +11,11 @@
 #   ./containers/setup_mn5.sh
 #
 # Usage:
-#   sbatch experiments/mn5/train_bart_base_miracle.sh
-#   sbatch experiments/mn5/train_bart_base_miracle.sh data.limit_loaded_files=20 training.max_epochs=2  # smoke test
+#   sbatch experiments/mn5/train_bart_base.sh
+#   sbatch experiments/mn5/train_bart_base.sh data.limit_loaded_files=20 training.max_epochs=2  # smoke test
 #
 # =============================================================================
-#SBATCH --job-name=bart_miracle
+#SBATCH --job-name=bart_base
 #SBATCH --account=ehpc608
 #SBATCH --qos=acc_ehpc
 #SBATCH --partition=acc
@@ -24,8 +24,8 @@
 #SBATCH --cpus-per-task=20
 #SBATCH --gres=gpu:4
 #SBATCH --time=3-00:00:00
-#SBATCH --output=logs/mn5/bart_base_miracle_%j.out
-#SBATCH --error=logs/mn5/bart_base_miracle_%j.err
+#SBATCH --output=logs/mn5/bart_base_%j.out
+#SBATCH --error=logs/mn5/bart_base_%j.err
 
 set -euo pipefail
 
@@ -91,7 +91,7 @@ srun singularity exec \
         mkdir -p /tmp/${USER}_singularity
         source ${VENV_DIR}/bin/activate
         python scripts/train.py \
-            +mn5=bart_base_miracle \
+            +mn5=bart_base \
             training.checkpoint.model_save_folder_path=${CHECKPOINT_DIR} \
             logs.prefix=${LOG_DIR} \
             $*
