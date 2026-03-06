@@ -1,0 +1,62 @@
+# @package _global_
+#
+# BART-base on MareNostrum 5 with standard HF dataset (8 nodes, 32x H100 64GB)
+# Effective batch size: 32 GPUs x 128 batch/GPU x 1 grad_accum = 4096
+#
+# Usage:
+#   sbatch experiments/mn5/train_bart_base_miracle.sh
+
+defaults:
+  - override /data: mn5_metaptcm_v08_hf
+  - override /optimizer: adamw
+  - override /compute: default
+  - override /loaders: h100
+  - override /logs: default
+
+model:
+  dim_model: 768
+  dim_feedforward: 3072
+  n_layers: 6
+  n_head: 12
+  dropout: 0.1
+  activation: gelu
+  final_layer_norm: true
+  scale_embeddings: true
+  tie_embeddings: true
+
+optimizer:
+  lr: 3e-4
+  weight_decay: 0.01
+  betas: [0.9, 0.98]
+  eps: 1e-6
+
+compute:
+  devices: 4
+  num_nodes: 8
+
+training:
+  schedule_type: polynomial
+  polynomial_power: 1.0
+  warmup_iters: 2500
+  max_steps: 500000
+  max_epochs: -1
+  train_label_smoothing: 0.1
+  gradient_clip_val: 0.1
+  init_std: 0.02
+  accumulate_grad_batches: 1
+  validate_before_training: true
+
+logs:
+  path: ${logs.prefix}/${oc.env:SLURM_JOB_ID,local}/${now:%Y-%m-%d_%H-%M-%S}
+  wandb:
+    name: bart_base_hf
+    tags:
+      - mn5
+      - h100
+      - bart-base
+  comet:
+    name: bart_base_hf
+    tags:
+      - mn5
+      - h100
+      - bart-base
