@@ -48,25 +48,6 @@ version = {attr = "alphanovo.__version__"}
 flash = [
     "flash-attn>=2.7.0",
 ]
-dev = [
-    "pytest",
-    "pytest-xdist",
-    "ruff",
-    "pre-commit",
-    "ipython",
-    "commitizen",
-    "scalene",
-    "uv",
-    "ty==0.0.1-alpha.11",
-    "pytest-cov>=6.2.1",
-    "ipykernel>=6.29.5",
-    "matplotlib",
-    "upsetplot",
-    "seaborn",
-    "matplotlib_venn",
-    "textual>=6.2.1",
-    "xdoctest>=1.1.0",
-]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -183,3 +164,27 @@ version_scheme = "pep440"
 version_provider = "pep621"
 update_changelog_on_bump = true
 major_version_zero = true
+
+[dependency-groups]
+dev = [
+    "commitizen",
+    "ipykernel>=6.29.5",
+    "ipython",
+    "marimo>=0.21.1",
+    "matplotlib",
+    "matplotlib_venn",
+    "plotly>=6.6.0",
+    "pre-commit",
+    "pytest",
+    "pytest-cov>=6.2.1",
+    "pytest-xdist",
+    "pyzmq>=27.1.0",
+    "ruff",
+    "scalene",
+    "seaborn",
+    "textual>=6.2.1",
+    "ty==0.0.1-alpha.11",
+    "upsetplot",
+    "uv",
+    "xdoctest>=1.1.0",
+]
