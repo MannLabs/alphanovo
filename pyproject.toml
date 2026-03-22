@@ -57,6 +57,7 @@ include = ["alphanovo*"]
 [tool.ruff]
 line-length = 120
 target-version = "py313"
+exclude = ["experiments"]
 # output-format = "concise"  # for LLM agents
 
 [tool.ruff.lint.pydocstyle]
