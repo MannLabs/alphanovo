@@ -9,7 +9,7 @@ For each dataset:
 6. Save per-dataset results and a cross-dataset summary
 
 Usage:
-    python run_pipeline.py [--output-dir DIR] [--min-len N] [--max-len N]
+    python run_pipeline.py [--output-dir DIR]
     python run_pipeline.py --datasets peter_swissprot dark_elledge
 """
 
@@ -149,21 +149,13 @@ def expand_peter_per_individual(
     return configs
 
 
-def extract_peptides_from_predictions(
-    query_dir: Path,
-    min_len: int,
-    max_len: int,
-) -> list[str]:
+def extract_peptides_from_predictions(query_dir: Path) -> list[str]:
     """Extract unique peptide sequences from AlphaNovo prediction CSVs.
 
     Parameters
     ----------
     query_dir : Path
         Directory (searched recursively) containing ``*_predictions.csv``.
-    min_len : int
-        Minimum peptide length to include.
-    max_len : int
-        Maximum peptide length to include.
 
     Returns
     -------
@@ -180,27 +172,17 @@ def extract_peptides_from_predictions(
         seqs = df["peptide_prediction_detokenized_unmodified"].dropna().unique()
         peptides.update(seqs)
 
-    logger.info("Read {} prediction files, {} raw unique peptides", len(csv_files), len(peptides))
-    filtered = sorted(p for p in peptides if min_len <= len(p) <= max_len)
-    logger.info("After length filter [{}, {}]: {} peptides", min_len, max_len, len(filtered))
-    return filtered
+    logger.info("Read {} prediction files, {} unique peptides", len(csv_files), len(peptides))
+    return sorted(peptides)
 
 
-def extract_peptides_from_prediction_file(
-    csv_path: Path,
-    min_len: int,
-    max_len: int,
-) -> list[str]:
+def extract_peptides_from_prediction_file(csv_path: Path) -> list[str]:
     """Extract unique peptide sequences from a single AlphaNovo prediction CSV.
 
     Parameters
     ----------
     csv_path : Path
         Path to a single ``*_predictions.csv`` file.
-    min_len : int
-        Minimum peptide length to include.
-    max_len : int
-        Maximum peptide length to include.
 
     Returns
     -------
@@ -209,27 +191,17 @@ def extract_peptides_from_prediction_file(
     """
     df = pd.read_csv(csv_path, usecols=["peptide_prediction_detokenized_unmodified"])
     peptides = df["peptide_prediction_detokenized_unmodified"].dropna().unique().tolist()
-    logger.info("Read {}, {} raw unique peptides", csv_path.name, len(peptides))
-    filtered = sorted(p for p in peptides if min_len <= len(p) <= max_len)
-    logger.info("After length filter [{}, {}]: {} peptides", min_len, max_len, len(filtered))
-    return filtered
+    logger.info("Read {}, {} unique peptides", csv_path.name, len(peptides))
+    return sorted(peptides)
 
 
-def extract_peptides_from_chemo_csv(
-    csv_path: Path,
-    min_len: int,
-    max_len: int,
-) -> list[str]:
+def extract_peptides_from_chemo_csv(csv_path: Path) -> list[str]:
     """Extract unique AlphaNovo peptide sequences from a chemo-immunopeptidome CSV.
 
     Parameters
     ----------
     csv_path : Path
         Path to the merged chemo-immunopeptidome CSV.
-    min_len : int
-        Minimum peptide length to include.
-    max_len : int
-        Maximum peptide length to include.
 
     Returns
     -------
@@ -240,9 +212,7 @@ def extract_peptides_from_chemo_csv(
     an_mask = df["Proteins"].str.contains("alphanovo", na=False)
     peptides = df.loc[an_mask, "Stripped.Sequence"].dropna().unique()
     logger.info("{} AlphaNovo entries, {} unique sequences", an_mask.sum(), len(peptides))
-    filtered = sorted(p for p in peptides if min_len <= len(p) <= max_len)
-    logger.info("After length filter [{}, {}]: {} peptides", min_len, max_len, len(filtered))
-    return filtered
+    return sorted(peptides)
 
 
 def reference_fasta_from_parquet(parquet_path: Path, output_fasta: Path) -> None:
@@ -392,8 +362,6 @@ def summarize_results(data: AlignmentData, fdr: FDRResult, name: str) -> dict:
 def process_dataset(
     config: DatasetConfig,
     output_dir: Path,
-    min_len: int,
-    max_len: int,
     n_shuffles: int,
 ) -> dict:
     """Run the full pipeline for a single dataset.
@@ -404,10 +372,6 @@ def process_dataset(
         Dataset configuration.
     output_dir : Path
         Root output directory. Results go into ``output_dir / config.name``.
-    min_len : int
-        Minimum peptide length.
-    max_len : int
-        Maximum peptide length.
     n_shuffles : int
         Number of decoy shuffles per peptide.
 
@@ -429,11 +393,11 @@ def process_dataset(
     target_db_dir = ds_dir / "mmseqs_targetdb"
 
     if config.query_type == QueryType.PREDICTIONS_DIR:
-        peptides = extract_peptides_from_predictions(config.query_path, min_len, max_len)
+        peptides = extract_peptides_from_predictions(config.query_path)
     elif config.query_type == QueryType.PREDICTION_FILE:
-        peptides = extract_peptides_from_prediction_file(config.query_path, min_len, max_len)
+        peptides = extract_peptides_from_prediction_file(config.query_path)
     else:
-        peptides = extract_peptides_from_chemo_csv(config.query_path, min_len, max_len)
+        peptides = extract_peptides_from_chemo_csv(config.query_path)
 
     write_peptide_fasta(peptides, query_fasta)
     query_list.write_text("\n".join(peptides) + "\n")
@@ -498,8 +462,6 @@ def verify_paths(datasets: list[DatasetConfig]) -> bool:
 
 def analyze_peter_individuals(
     output_dir: Path,
-    min_len: int,
-    max_len: int,
     peter_query_dir: Path,
     peter_references: dict[str, Path],
 ) -> None:
@@ -519,10 +481,6 @@ def analyze_peter_individuals(
     ----------
     output_dir : Path
         Root results directory containing ``peter_<ref>/`` subdirectories.
-    min_len : int
-        Minimum peptide length filter (must match the aggregate run).
-    max_len : int
-        Maximum peptide length filter (must match the aggregate run).
     peter_query_dir : Path
         Directory containing per-individual prediction CSVs.
     peter_references : dict[str, Path]
@@ -538,7 +496,7 @@ def analyze_peter_individuals(
 
     for csv_path in csv_files:
         ind_id = csv_path.stem.split("Neat_")[1].replace("_predictions", "")
-        peptides = set(extract_peptides_from_prediction_file(csv_path, min_len, max_len))
+        peptides = set(extract_peptides_from_prediction_file(csv_path))
         ind_peptides[ind_id] = peptides
         pep_counter.update(peptides)
 
@@ -632,8 +590,6 @@ def analyze_peter_individuals(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output-dir", type=Path, default=SCRIPT_DIR / "results")
-    parser.add_argument("--min-len", type=int, default=8)
-    parser.add_argument("--max-len", type=int, default=14)
     parser.add_argument("--n-shuffles", type=int, default=10)
     parser.add_argument("--datasets", nargs="*", help="Run only these datasets (by name)")
     parser.add_argument("--peter-per-individual", action="store_true", help="Expand Peter datasets per individual")
@@ -666,7 +622,7 @@ def main() -> None:
 
     summaries = []
     for config in datasets:
-        summary = process_dataset(config, args.output_dir, args.min_len, args.max_len, args.n_shuffles)
+        summary = process_dataset(config, args.output_dir, args.n_shuffles)
         summaries.append(summary)
 
     cross_summary_path = args.output_dir / "summary_all.json"
@@ -679,7 +635,7 @@ def main() -> None:
     )
     if peter_refs_present:
         logger.info("Running per-individual sharing analysis for Peter datasets")
-        analyze_peter_individuals(args.output_dir, args.min_len, args.max_len, peter_query_dir, peter_references)
+        analyze_peter_individuals(args.output_dir, peter_query_dir, peter_references)
 
     logger.info("All done.")
 
