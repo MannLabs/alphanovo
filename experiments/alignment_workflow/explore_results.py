@@ -289,7 +289,7 @@ def _(mo):
 
 
 @app.cell
-def _(pd, yaml, here):
+def _(here, pd, yaml):
     with open(here() / "experiments" / "alignment_workflow" / "datasets.yaml") as _f:
         _cfg = yaml.safe_load(_f)
     chemo_df = pd.read_csv(_cfg["datasets"]["dark_elledge"]["query_path"])
