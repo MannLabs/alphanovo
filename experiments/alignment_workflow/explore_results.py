@@ -12,6 +12,7 @@ def _():
     import matplotlib.pyplot as plt
     import pandas as pd
     import seaborn as sns
+    import yaml
     from pyprojroot import here
     from scipy import stats
 
@@ -36,6 +37,7 @@ def _():
         re,
         sns,
         stats,
+        yaml,
     )
 
 
@@ -287,10 +289,10 @@ def _(mo):
 
 
 @app.cell
-def _(pd):
-    chemo_df = pd.read_csv(
-        "/fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/elledge/Plate1/pan_ext_all_plate1/chemo_immunopeptidome.csv",
-    )
+def _(pd, yaml, here):
+    with open(here() / "experiments" / "alignment_workflow" / "datasets.yaml") as _f:
+        _cfg = yaml.safe_load(_f)
+    chemo_df = pd.read_csv(_cfg["datasets"]["dark_elledge"]["query_path"])
     return (chemo_df,)
 
 

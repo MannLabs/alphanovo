@@ -8,9 +8,9 @@
 #SBATCH --array=0-7
 set -euo pipefail
 
-cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/mmseqs_workflow
-
-export PATH="/fs/pool/pool-hartout/.software/mmseqs/bin:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$PROJECT_ROOT"
 
 DATASETS=(
     peter_swissprot
