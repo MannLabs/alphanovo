@@ -15,6 +15,7 @@ Usage:
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -23,6 +24,7 @@ from enum import Enum
 from pathlib import Path
 
 import pandas as pd
+import yaml
 from loguru import logger
 
 from alignment_analysis import (
@@ -60,140 +62,81 @@ class DatasetConfig:
     reference_type: ReferenceType
 
 
-ENTRAPMENT_BASE = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment")
-
-DATASETS: list[DatasetConfig] = [
-    # Peter dataset — personal plasma, 3 references
-    DatasetConfig(
-        name="peter_swissprot",
-        query_path=Path(
-            "/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Kathrin/Projects"
-            "/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo"
-        ),
-        reference_path=Path(
-            "/fs/pool/pool-mann-borgwardt/alphanovo/peter/personal_plasma"
-            "/personal_proteome/swissprot_canonical_only.fasta"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.FASTA,
-    ),
-    DatasetConfig(
-        name="peter_personal",
-        query_path=Path(
-            "/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Kathrin/Projects"
-            "/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo"
-        ),
-        reference_path=Path(
-            "/fs/pool/pool-mann-borgwardt/alphanovo/peter/personal_plasma"
-            "/personal_proteome/NBR66A34_MINIMAL_personal.fasta"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.FASTA,
-    ),
-    DatasetConfig(
-        name="peter_hybrid",
-        query_path=Path(
-            "/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Kathrin/Projects"
-            "/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo"
-        ),
-        reference_path=Path(
-            "/fs/pool/pool-mann-borgwardt/alphanovo/peter/personal_plasma"
-            "/personal_proteome/NBR66A34_hybrid_swissprot_personal.fasta"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.FASTA,
-    ),
-    # Entrapment — pig on human
-    DatasetConfig(
-        name="pig_on_human",
-        query_path=ENTRAPMENT_BASE / "human_vs_pig/predictions/human/lab_cohort_18individuals",
-        reference_path=(
-            ENTRAPMENT_BASE
-            / "human_vs_pig/search/search_human_dia_neat_human_vs_pig"
-            / "config/diann_human_entrapment/report.parquet"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.PARQUET,
-    ),
-    # Entrapment — human on pig
-    DatasetConfig(
-        name="human_on_pig",
-        query_path=ENTRAPMENT_BASE / "human_vs_pig/predictions/pig",
-        reference_path=(
-            ENTRAPMENT_BASE
-            / "human_vs_pig/search/search_pig_dia_human_vs_pig"
-            / "config/diann_pig_entrapment/report.parquet"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.PARQUET,
-    ),
-    # Entrapment — mouse on human
-    DatasetConfig(
-        name="mouse_on_human",
-        query_path=ENTRAPMENT_BASE / "human_vs_mouse/predictions/mouse/serum_B07-B09",
-        reference_path=(
-            ENTRAPMENT_BASE
-            / "human_vs_mouse/search/search_human_dia_neat_human_vs_mouse"
-            / "config/diann_human_mouse_entrapment/report.parquet"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.PARQUET,
-    ),
-    # Entrapment — human on mouse
-    DatasetConfig(
-        name="human_on_mouse",
-        query_path=ENTRAPMENT_BASE / "human_vs_pig/predictions/human/lab_cohort_18individuals",
-        reference_path=(
-            ENTRAPMENT_BASE
-            / "human_vs_mouse/search/search_mouse_dia_human_vs_mouse"
-            / "config/diann_mouse_human_entrapment/report.parquet"
-        ),
-        query_type=QueryType.PREDICTIONS_DIR,
-        reference_type=ReferenceType.PARQUET,
-    ),
-    # DARK / Elledge
-    DatasetConfig(
-        name="dark_elledge",
-        query_path=Path(
-            "/fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/elledge"
-            "/Plate1/pan_ext_all_plate1/chemo_immunopeptidome.csv"
-        ),
-        reference_path=Path(
-            "/fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo"
-            "/New_FASTA/combined_human_reference.fasta"
-        ),
-        query_type=QueryType.CHEMO_CSV,
-        reference_type=ReferenceType.FASTA,
-    ),
-]
-
-PETER_QUERY_DIR = Path(
-    "/fs/gpfs41/lv12/fileset02/pool/pool-mann-projects/Kathrin/Projects"
-    "/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo"
-)
-PETER_REFERENCES = {
-    "swissprot": Path(
-        "/fs/pool/pool-mann-borgwardt/alphanovo/peter/personal_plasma"
-        "/personal_proteome/swissprot_canonical_only.fasta"
-    ),
-    "personal": Path(
-        "/fs/pool/pool-mann-borgwardt/alphanovo/peter/personal_plasma"
-        "/personal_proteome/NBR66A34_MINIMAL_personal.fasta"
-    ),
-    "hybrid": Path(
-        "/fs/pool/pool-mann-borgwardt/alphanovo/peter/personal_plasma"
-        "/personal_proteome/NBR66A34_hybrid_swissprot_personal.fasta"
-    ),
-}
+DATASETS_YAML = SCRIPT_DIR / "datasets.yaml"
 
 
-def expand_peter_per_individual() -> list[DatasetConfig]:
+def _resolve_refs(value: str, variables: dict[str, str]) -> str:
+    """Resolve ``${key}`` references in a string using a flat variable dict."""
+    def _replace(match: re.Match) -> str:
+        key = match.group(1)
+        if key not in variables:
+            raise ValueError(f"Unknown variable reference: ${{{key}}}")
+        return variables[key]
+
+    return re.sub(r"\$\{([^}]+)}", _replace, value)
+
+
+def load_datasets(yaml_path: Path = DATASETS_YAML) -> tuple[list[DatasetConfig], Path, dict[str, Path]]:
+    """Load dataset configurations from a YAML file.
+
+    Parameters
+    ----------
+    yaml_path : Path
+        Path to the datasets YAML config.
+
+    Returns
+    -------
+    tuple[list[DatasetConfig], Path, dict[str, Path]]
+        ``(datasets, peter_query_dir, peter_references)``
+    """
+    with open(yaml_path) as f:
+        raw = yaml.safe_load(f)
+
+    peter_query_dir = Path(raw["peter_query_dir"])
+    peter_references = {k: Path(v) for k, v in raw["peter_references"].items()}
+
+    variables: dict[str, str] = {
+        "peter_query_dir": raw["peter_query_dir"],
+        "entrapment_base": raw["entrapment_base"],
+    }
+    for k, v in raw["peter_references"].items():
+        variables[f"peter_references.{k}"] = v
+
+    query_type_map = {
+        "predictions_dir": QueryType.PREDICTIONS_DIR,
+        "prediction_file": QueryType.PREDICTION_FILE,
+        "chemo_csv": QueryType.CHEMO_CSV,
+    }
+    ref_type_map = {
+        "fasta": ReferenceType.FASTA,
+        "parquet": ReferenceType.PARQUET,
+    }
+
+    datasets = []
+    for name, cfg in raw["datasets"].items():
+        datasets.append(
+            DatasetConfig(
+                name=name,
+                query_path=Path(_resolve_refs(cfg["query_path"], variables)),
+                reference_path=Path(_resolve_refs(cfg["reference_path"], variables)),
+                query_type=query_type_map[cfg["query_type"]],
+                reference_type=ref_type_map[cfg["reference_type"]],
+            )
+        )
+
+    return datasets, peter_query_dir, peter_references
+
+
+def expand_peter_per_individual(
+    peter_query_dir: Path,
+    peter_references: dict[str, Path],
+) -> list[DatasetConfig]:
     """Generate one DatasetConfig per (individual, reference) pair for Peter."""
-    csv_files = sorted(PETER_QUERY_DIR.glob("*_predictions.csv"))
+    csv_files = sorted(peter_query_dir.glob("*_predictions.csv"))
     configs = []
     for csv_path in csv_files:
         ind_id = csv_path.stem.split("Neat_")[1].replace("_predictions", "").lower()
-        for ref_name, ref_path in PETER_REFERENCES.items():
+        for ref_name, ref_path in peter_references.items():
             configs.append(
                 DatasetConfig(
                     name=f"peter_{ref_name}_{ind_id}",
@@ -557,6 +500,8 @@ def analyze_peter_individuals(
     output_dir: Path,
     min_len: int,
     max_len: int,
+    peter_query_dir: Path,
+    peter_references: dict[str, Path],
 ) -> None:
     """Produce per-individual match and sharing-analysis tables for Peter datasets.
 
@@ -578,10 +523,14 @@ def analyze_peter_individuals(
         Minimum peptide length filter (must match the aggregate run).
     max_len : int
         Maximum peptide length filter (must match the aggregate run).
+    peter_query_dir : Path
+        Directory containing per-individual prediction CSVs.
+    peter_references : dict[str, Path]
+        Mapping from reference name to FASTA path.
     """
-    csv_files = sorted(PETER_QUERY_DIR.glob("*_predictions.csv"))
+    csv_files = sorted(peter_query_dir.glob("*_predictions.csv"))
     if not csv_files:
-        logger.warning("No Peter prediction CSVs found in {}", PETER_QUERY_DIR)
+        logger.warning("No Peter prediction CSVs found in {}", peter_query_dir)
         return
 
     ind_peptides: dict[str, set[str]] = {}
@@ -618,7 +567,7 @@ def analyze_peter_individuals(
         return int(ind_id.split("Ind")[1].split("_")[0])
 
     rows: list[dict] = []
-    for ref_name in PETER_REFERENCES:
+    for ref_name in peter_references:
         ds_dir = output_dir / f"peter_{ref_name}"
         results_path = ds_dir / "results.tsv"
         query_list_path = ds_dir / "query_peptides.txt"
@@ -690,20 +639,22 @@ def main() -> None:
     parser.add_argument("--peter-per-individual", action="store_true", help="Expand Peter datasets per individual")
     args = parser.parse_args()
 
-    datasets = list(DATASETS)
+    all_datasets, peter_query_dir, peter_references = load_datasets()
+
+    datasets = list(all_datasets)
     if args.peter_per_individual:
         peter_names = {"peter_swissprot", "peter_personal", "peter_hybrid"}
         datasets = [d for d in datasets if d.name not in peter_names]
-        datasets.extend(expand_peter_per_individual())
+        datasets.extend(expand_peter_per_individual(peter_query_dir, peter_references))
 
     if args.datasets:
         names = set(args.datasets)
         datasets = [d for d in datasets if d.name in names]
         unknown = names - {d.name for d in datasets}
         if unknown:
-            all_names = [d.name for d in DATASETS]
+            all_names = [d.name for d in all_datasets]
             if args.peter_per_individual:
-                all_names.extend(d.name for d in expand_peter_per_individual())
+                all_names.extend(d.name for d in expand_peter_per_individual(peter_query_dir, peter_references))
             logger.error("Unknown datasets: {}. Available: {}", unknown, all_names)
             sys.exit(1)
 
@@ -724,11 +675,11 @@ def main() -> None:
 
     peter_refs_present = any(
         (args.output_dir / f"peter_{ref}" / "results.tsv").exists()
-        for ref in PETER_REFERENCES
+        for ref in peter_references
     )
     if peter_refs_present:
         logger.info("Running per-individual sharing analysis for Peter datasets")
-        analyze_peter_individuals(args.output_dir, args.min_len, args.max_len)
+        analyze_peter_individuals(args.output_dir, args.min_len, args.max_len, peter_query_dir, peter_references)
 
     logger.info("All done.")
 
