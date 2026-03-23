@@ -17,7 +17,7 @@ casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
 __marimo__/
-test_data/
+experiments/alignment_workflow/test_data/
 
 ### Hydra ###
 .hydra/
