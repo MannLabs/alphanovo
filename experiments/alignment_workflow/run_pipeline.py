@@ -10,7 +10,6 @@ For each dataset:
 
 Usage:
     python run_pipeline.py [--output-dir DIR] [--min-len N] [--max-len N]
-    python run_pipeline.py --dry-run          # verify paths without running
     python run_pipeline.py --datasets peter_swissprot dark_elledge
 """
 
@@ -689,7 +688,6 @@ def main() -> None:
     parser.add_argument("--n-shuffles", type=int, default=10)
     parser.add_argument("--datasets", nargs="*", help="Run only these datasets (by name)")
     parser.add_argument("--peter-per-individual", action="store_true", help="Expand Peter datasets per individual")
-    parser.add_argument("--dry-run", action="store_true", help="Verify paths and exit")
     args = parser.parse_args()
 
     datasets = list(DATASETS)
@@ -709,11 +707,9 @@ def main() -> None:
             logger.error("Unknown datasets: {}. Available: {}", unknown, all_names)
             sys.exit(1)
 
-    if args.dry_run or not verify_paths(datasets):
-        if not args.dry_run:
-            logger.error("Some paths are missing. Fix them or use --datasets to skip.")
-            sys.exit(1)
-        sys.exit(0)
+    if not verify_paths(datasets):
+        logger.error("Some paths are missing. Fix them or use --datasets to skip.")
+        sys.exit(1)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
