@@ -45,6 +45,7 @@ class InferenceOutput(ModelOutput):
     gen_config: dict[str, Any] | None = None
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
+    aa_scores: torch.Tensor | None = None
 
     def to_cpu(self) -> InferenceOutput:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
@@ -60,6 +61,7 @@ class InferenceOutput(ModelOutput):
             gen_config=self.gen_config,
             gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
+            aa_scores=_cpu(self.aa_scores),
         )
 
     @staticmethod
@@ -178,6 +180,7 @@ class InferenceOutput(ModelOutput):
             gen_config=merged_config,
             gt_tokens=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=InferenceOutput._gather_attribute(outputs_cpu, "precursors"),
+            aa_scores=InferenceOutput._gather_attribute_unequal_shape(outputs_cpu, alphabet, "aa_scores"),
         )
 
     def to_df(self) -> pd.DataFrame:

@@ -411,6 +411,16 @@ class AlphaNovo(
             context=context,
             peak_features=peak_features,
         )
+
+        if self.decoding_strategy == "maskgit":
+            return self._maskgit_decode(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=encoder_attention_mask,
+                batch=batch,
+                context=context,
+                encoder_mz=encoder_mz,
+            )
+
         if prediction_method == "greedy":
             return self._autoregressive_greedy_decode(
                 encoder_outputs=encoder_outputs,

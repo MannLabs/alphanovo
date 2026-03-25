@@ -154,6 +154,147 @@ class InferenceHelpersMixin:
             precursors=precursors,
         )
 
+    def _maskgit_decode(  # noqa: PLR0915
+        self,
+        encoder_outputs: BaseModelOutput,
+        encoder_attention_mask: torch.Tensor,
+        batch: BatchDict,
+        context: torch.Tensor | None = None,
+        encoder_mz: torch.Tensor | None = None,
+    ) -> InferenceOutput:
+        """Perform iterative parallel decoding (MaskGIT).
+
+        Parameters
+        ----------
+        encoder_outputs : BaseModelOutput
+            Encoder outputs containing hidden states.
+        encoder_attention_mask : torch.Tensor
+            Attention mask for encoder outputs.
+        batch : BatchDict
+            Batch dictionary.
+        context : torch.Tensor, optional
+            Projected context vectors for conditioning.
+        encoder_mz : torch.Tensor, optional
+            Encoder m/z values for cross-attention RoPE.
+
+        Returns
+        -------
+        InferenceOutput
+            Output container with predictions, per-position scores, and metadata.
+        """
+        import math
+
+        batch_size = batch["spectra"].size(0)
+        precursors = batch["precursors"]
+        gt_tokens = batch["gt_tokens"]
+        spec_idx = batch["spec_idx"]
+        memory = encoder_outputs.last_hidden_state
+
+        # Predict sequence lengths from encoder latent spectrum token
+        length_logits = self.length_head(memory[:, 0, :])  # (B, max_length)
+        predicted_lengths = length_logits.argmax(dim=-1).clamp(1, self.max_length)  # (B,)
+        max_pred_len = predicted_lengths.max().item()
+
+        # Initialize all positions as <mask>, with <eos> at predicted length
+        tokens = torch.full(
+            (batch_size, max_pred_len + 1),
+            self.alphabet.mask_idx,
+            dtype=torch.long,
+            device=self.device,
+        )
+        # Place <eos> at each sample's predicted length
+        for i in range(batch_size):
+            length = predicted_lengths[i].item()
+            tokens[i, length] = self.alphabet.eos_idx
+            if length < max_pred_len:
+                tokens[i, length + 1 :] = self.alphabet.padding_idx
+
+        # Prepend CLS token
+        cls_col = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
+        tokens = torch.cat([cls_col, tokens], dim=1)  # (B, 1 + max_pred_len + 1)
+
+        # Track which positions are still masked (excluding cls at 0, eos, pad)
+        # Positions 1..max_pred_len are the amino acid positions
+        aa_start = 1
+        aa_end = aa_start + max_pred_len  # exclusive
+
+        aa_scores = torch.zeros(batch_size, max_pred_len, device=self.device)
+
+        num_iterations = self.maskgit_num_decode_iterations
+
+        for t in range(1, num_iterations + 1):
+            # Forward pass through bidirectional decoder
+            logits, _ = self.decoder(tokens, precursors, memory, encoder_attention_mask, encoder_mz, context=context)
+
+            # Get logits for amino acid positions only (skip cls at position 0)
+            aa_logits = logits[:, aa_start:aa_end, :]  # (B, max_pred_len, V)
+            probs = torch.softmax(aa_logits, dim=-1)
+
+            # For each position, get top prediction and its confidence
+            top_probs, top_tokens = probs.max(dim=-1)  # (B, max_pred_len)
+
+            # Identify still-masked positions
+            aa_tokens = tokens[:, aa_start:aa_end]
+            is_masked = aa_tokens == self.alphabet.mask_idx  # (B, max_pred_len)
+
+            if not is_masked.any():
+                break
+
+            # Determine how many to unmask this iteration
+            progress = t / num_iterations
+            gamma = self.mask_schedule.unmask_schedule(progress)
+            # gamma is the fraction that should REMAIN masked
+            # So we unmask (1 - gamma) of the originally masked positions
+
+            for i in range(batch_size):
+                masked_positions = is_masked[i].nonzero(as_tuple=True)[0]
+                n_masked = masked_positions.size(0)
+                if n_masked == 0:
+                    continue
+
+                # Number to unmask: at least 1, at most all remaining
+                n_to_unmask = max(1, math.ceil(n_masked * (1.0 - gamma)))
+                n_to_unmask = min(n_to_unmask, n_masked)
+
+                # Sort masked positions by confidence (descending)
+                masked_probs = top_probs[i, masked_positions]
+                sorted_indices = masked_probs.argsort(descending=True)
+                positions_to_unmask = masked_positions[sorted_indices[:n_to_unmask]]
+
+                # Unmask: place predicted tokens and record scores
+                for pos in positions_to_unmask:
+                    tokens[i, aa_start + pos] = top_tokens[i, pos]
+                    aa_scores[i, pos] = top_probs[i, pos]
+
+        # Compute aggregate confidence (product of per-position scores)
+        # For padding positions, set score to 1.0 so they don't affect the product
+        valid_mask = tokens[:, aa_start:aa_end] != self.alphabet.padding_idx
+        valid_mask &= tokens[:, aa_start:aa_end] != self.alphabet.eos_idx
+        scores_for_conf = aa_scores.clone()
+        scores_for_conf[~valid_mask] = 1.0
+        # Clamp to avoid log(0)
+        scores_for_conf = scores_for_conf.clamp(min=1e-10)
+        conf = scores_for_conf.log().sum(dim=1).exp()  # product via log-sum-exp
+
+        # Extract prediction (amino acid tokens only, without cls)
+        prediction = tokens[:, aa_start:]  # (B, max_pred_len + 1) includes eos
+
+        # Pad to target length if gt_tokens available
+        target_length = gt_tokens.size(1) if gt_tokens is not None else None
+        if target_length is not None:
+            prediction, _ = self.alphabet.pad_to_length(prediction, target_length, return_mask=True)
+            aa_scores, _ = self.alphabet.pad_to_length(aa_scores, target_length, return_mask=True)
+
+        return InferenceOutput(
+            logits=None,
+            conf=conf,
+            prediction=prediction,
+            spec_idx=spec_idx,
+            gt_tokens=gt_tokens,
+            precursors=precursors,
+            aa_scores=aa_scores,
+        )
+
     def _compute_precursor_match_mask(
         self,
         predictions: torch.Tensor,
