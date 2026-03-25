@@ -1,0 +1,40 @@
+# @package _global_
+#
+# Autoregressive baseline for MaskGIT comparison
+#
+# Usage:
+#   python scripts/train.py +maskgit=ar_baseline hydra/launcher=slurm_dais_h200_gpu -m
+
+defaults:
+  - override /data: dais_metaptcm
+  - override /compute: default
+  - override /logs: default
+
+compute:
+  devices: 8
+  num_nodes: 2
+
+model:
+  dim_model: 512
+  decoding_strategy: autoregressive
+  prediction_method: greedy
+
+loaders:
+  train:
+    batch_size: 120
+
+training:
+  accumulate_grad_batches: 1
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 10
+
+logs:
+  wandb:
+    name: maskgit_comparison_ar_baseline
+    tags:
+      - maskgit-comparison
+      - autoregressive
+      - baseline
+  comet:
+    name: maskgit_comparison_ar_baseline
