@@ -348,6 +348,19 @@ class PeptideDecoder(nn.Module):
             cross_rope_q_neg = self_rope_neg
             cross_rope_k = self.mass_basis(encoder_mz)
 
+            # Build self-attention padding mask for bidirectional mode
+            self_attn_mask = None
+            if not self.causal and sequences is not None:
+                seq_len = tgt.shape[1]
+                # Padding positions: precursor (pos 0) is always valid,
+                # then token positions — pad tokens should be masked out
+                pad_mask = torch.zeros(tgt.shape[0], seq_len, dtype=torch.bool, device=tgt.device)
+                # Mark padding positions in the token part (positions 1..L)
+                pad_mask[:, 1:] = embed_tokens == self.alphabet.padding_idx
+                # Convert to float attention mask: -inf for padding, 0 for valid
+                self_attn_mask = pad_mask.unsqueeze(1).unsqueeze(2).expand(-1, 1, seq_len, -1).float()
+                self_attn_mask = self_attn_mask.masked_fill(self_attn_mask.bool(), float("-inf"))
+
             for layer in self.layers:
                 tgt = layer(
                     tgt,
@@ -358,6 +371,7 @@ class PeptideDecoder(nn.Module):
                     cross_rope_q_neg,
                     cross_rope_k,
                     memory_padding_mask=memory_key_padding_mask,
+                    self_attn_mask=self_attn_mask,
                 )
 
         if self.final_norm is not None:

@@ -532,6 +532,7 @@ class RoPEDecoderLayer(nn.Module):
         cross_rope_q_neg: Tensor,
         cross_rope_k: Tensor,
         memory_padding_mask: Tensor | None = None,
+        self_attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Forward pass.
 
@@ -553,13 +554,17 @@ class RoPEDecoderLayer(nn.Module):
             RoPE sin/cos for cross-attention keys, shape ``(B, S, head_dim)``.
         memory_padding_mask : Tensor, optional
             Boolean mask for encoder output, shape ``(B, S)``, True = masked.
+        self_attn_mask : Tensor, optional
+            Attention mask for self-attention, shape ``(B, 1, T, T)`` or broadcastable.
+            Used for padding masks in bidirectional (non-causal) mode. Values of
+            ``-inf`` indicate positions to mask out.
 
         Returns
         -------
         Tensor
             Output of shape ``(B, T, D)``.
         """
-        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg, attn_mask=self_attn_mask)
         tgt = tgt + self._cross_attn_block(
             self.norm2(tgt), memory, cross_rope_q, cross_rope_q_neg, cross_rope_k, memory_padding_mask
         )
@@ -636,7 +641,13 @@ class RoPEDecoderLayer(nn.Module):
         )
         return tgt + self.ffn(self.norm3(tgt))
 
-    def _self_attn_block(self, tgt: Tensor, self_rope: Tensor, self_rope_neg: Tensor) -> Tensor:
+    def _self_attn_block(
+        self,
+        tgt: Tensor,
+        self_rope: Tensor,
+        self_rope_neg: Tensor,
+        attn_mask: Tensor | None = None,
+    ) -> Tensor:
         b, t, _ = tgt.shape
 
         q = self.self_q(tgt).view(b, t, self.n_head, self.head_dim)
@@ -650,7 +661,7 @@ class RoPEDecoderLayer(nn.Module):
         v = v.transpose(1, 2)
 
         dp = self.attn_dropout_p if self.training else 0.0
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal, dropout_p=dp)
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, is_causal=self.causal, dropout_p=dp)
         out = out.transpose(1, 2).contiguous().view(b, t, -1)
         return self.dropout1(self.self_o(out))
 
