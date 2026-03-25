@@ -208,6 +208,16 @@ class AlphaNovo(
         self.prediction_method = prediction_method
         self.decoding_strategy = decoding_strategy
 
+        if self.decoding_strategy == "maskgit":
+            if self.alphabet.reverse:
+                raise ValueError("decoding_strategy='maskgit' is incompatible with reverse=True")
+            if self.token_dropout > 0:
+                raise ValueError("decoding_strategy='maskgit' is incompatible with token_dropout > 0")
+            if varlen:
+                raise ValueError("decoding_strategy='maskgit' does not yet support varlen=True")
+            if prediction_method != "greedy":
+                logger.warning(f"prediction_method='{prediction_method}' is ignored when decoding_strategy='maskgit'")
+
         self.context_projection, self.default_context = build_context_components(context_config, dim_model)
 
         use_context_encoder = self.use_context and self.context_location in ("encoder", "encoder_decoder")
@@ -625,23 +635,34 @@ class AlphaNovo(
             The loss of the validation step.
         """
         precursors = batch["precursors"]
-        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
+        gt_tokens = batch["gt_tokens"]
 
         outputs = self.inference_step(batch, prediction_method="greedy")
 
-        if outputs.logits is None:
-            msg = "Greedy inference must return logits for validation loss computation."
-            raise RuntimeError(msg)
+        if self.decoding_strategy == "maskgit":
+            # Teacher-forced MaskGIT loss with fixed mask ratio for validation
+            context = self._get_context(batch)
+            peak_features = batch.get("peak_features")
+            memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
+                batch["spectra"], context=context, peak_features=peak_features
+            )
+            valid_loss = self._maskgit_training_step(
+                gt_tokens, precursors, memories, mem_masks, encoder_mz, context, packed_encoder
+            )
+        else:
+            if outputs.logits is None:
+                msg = "Greedy inference must return logits for validation loss computation."
+                raise RuntimeError(msg)
 
-        val_targets, val_logits = self._align_logits_with_targets(gt_tokens, outputs.logits)
+            val_targets, val_logits = self._align_logits_with_targets(gt_tokens, outputs.logits)
 
-        valid_loss = self.valid_greedy_loss(
-            einops.rearrange(val_logits, "b t v -> (b t) v"),
-            einops.rearrange(val_targets, "b t -> (b t)"),
-        )
+            valid_loss = self.valid_greedy_loss(
+                einops.rearrange(val_logits, "b t v -> (b t) v"),
+                einops.rearrange(val_targets, "b t -> (b t)"),
+            )
 
         self.log(
-            "val/valid_greedy_loss",
+            "val/loss",
             valid_loss.detach(),
             on_step=False,
             on_epoch=True,
@@ -649,13 +670,12 @@ class AlphaNovo(
             prog_bar=True,
         )
 
-        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
         outputs.gt_tokens = gt_tokens
         outputs.precursors = precursors
         outputs.spec_idx = batch["spec_idx"]
         self._store_eval_outputs(self._val_outputs, outputs)
 
-        return {"val/valid_greedy_loss": valid_loss, "pred": outputs.prediction}
+        return {"val/loss": valid_loss, "pred": outputs.prediction}
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:

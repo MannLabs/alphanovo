@@ -52,3 +52,9 @@ top_k: 50
 top_p: 1.0
 temperature: 1.0
 num_return_sequences: 1
+
+decoding_strategy: autoregressive
+maskgit:
+  num_decode_iterations: 5
+  mask_schedule: cosine
+  length_head_hidden_dim: 16

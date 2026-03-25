@@ -343,6 +343,10 @@ class TrainingMixin:
             "token_dropout": self.config.model.token_dropout,
             "varlen": self.config.model.varlen,
             "enable_peak_features": self.config.model.enable_peak_features,
+            "decoding_strategy": self.config.model.get("decoding_strategy", "autoregressive"),
+            "maskgit_num_decode_iterations": self.config.model.get("maskgit", {}).get("num_decode_iterations", 10),
+            "maskgit_mask_schedule": self.config.model.get("maskgit", {}).get("mask_schedule", "cosine"),
+            "maskgit_length_head_hidden_dim": self.config.model.get("maskgit", {}).get("length_head_hidden_dim", 256),
         }
         return AlphaNovo(**model_params)
 
