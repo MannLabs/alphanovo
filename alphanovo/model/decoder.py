@@ -83,11 +83,13 @@ class PeptideDecoder(nn.Module):
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
         token_dropout: float = 0.0,
+        causal: bool = True,
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
         self.reverse = reverse
         self.token_dropout = token_dropout
+        self.causal = causal
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
@@ -155,6 +157,7 @@ class PeptideDecoder(nn.Module):
                     dim_feedforward=dim_feedforward,
                     dropout=dropout,
                     activation=activation,
+                    causal=causal,
                 )
                 for _ in range(n_layers)
             ]
@@ -232,6 +235,7 @@ class PeptideDecoder(nn.Module):
         encoder_mz: torch.Tensor,
         context: torch.Tensor | None = None,
         packed_encoder: PackedEncoderOutput | None = None,
+        gt_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Generate amino acid predictions for all positions in the sequences.
@@ -271,6 +275,12 @@ class PeptideDecoder(nn.Module):
             of padded SDPA. Typically provided during training; ``None``
             during inference (padded path used for HF ``generate()``
             compatibility).
+        gt_tokens : torch.Tensor, optional
+            Ground-truth token IDs of shape (B, L) for computing cumulative
+            mass used in RoPE. When provided, RoPE positional encoding uses
+            masses from these tokens instead of the (potentially masked) input.
+            Used by MaskGIT training to provide correct mass-based positions
+            even when input tokens are masked.
 
         Returns
         -------
@@ -314,8 +324,8 @@ class PeptideDecoder(nn.Module):
         tgt = self.embed_dropout(tgt + self.pos_embedding(positions))
 
         if sequences is not None:
-            # also mask the cumulative mass to ensure that we don't leak masked token information
-            cum_mass = compute_cumulative_mass(embed_tokens, self.token_masses)  # (B, L)
+            mass_source = gt_tokens if gt_tokens is not None else embed_tokens
+            cum_mass = compute_cumulative_mass(mass_source, self.token_masses)  # (B, L)
 
             step_mass = F.pad(cum_mass, (1, 0), value=0.0)  # (B, L+1) — 0 for precursor
         else:

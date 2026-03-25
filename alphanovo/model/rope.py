@@ -483,19 +483,25 @@ class RoPEDecoderLayer(nn.Module):
         Dropout probability.
     activation : str
         Activation function name (``"gelu"`` or ``"relu"``).
+    causal : bool
+        If True, use causal (autoregressive) self-attention masking.
+        If False, use bidirectional self-attention (for MaskGIT).
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         dim_model: int,
         n_head: int,
         dim_feedforward: int,
         dropout: float,
         activation: str,
+        *,
+        causal: bool = True,
     ) -> None:
         super().__init__()
         self.n_head = n_head
         self.head_dim = dim_model // n_head
+        self.causal = causal
 
         self.self_q = nn.Linear(dim_model, dim_model)
         self.self_k = nn.Linear(dim_model, dim_model)
@@ -644,7 +650,7 @@ class RoPEDecoderLayer(nn.Module):
         v = v.transpose(1, 2)
 
         dp = self.attn_dropout_p if self.training else 0.0
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=dp)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal, dropout_p=dp)
         out = out.transpose(1, 2).contiguous().view(b, t, -1)
         return self.dropout1(self.self_o(out))
 
