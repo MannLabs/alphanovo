@@ -146,6 +146,10 @@ class AlphaNovo(
         warmup_iters: float = 0.1,
         precursor_encoding_mode: Literal["sum", "concat"] = "sum",
         include_rt: bool = False,
+        decoding_strategy: Literal["autoregressive", "maskgit"] = "autoregressive",
+        maskgit_num_decode_iterations: int = 10,
+        maskgit_mask_schedule: str = "cosine",
+        maskgit_length_head_hidden_dim: int = 256,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -202,6 +206,7 @@ class AlphaNovo(
             logger.warning(f"Unknown keyword arguments: {kwargs}")
 
         self.prediction_method = prediction_method
+        self.decoding_strategy = decoding_strategy
 
         self.context_projection, self.default_context = build_context_components(context_config, dim_model)
 
@@ -246,7 +251,24 @@ class AlphaNovo(
             rope_lambda_min=rope_lambda_min,
             partial_rotary_factor=partial_rotary_factor,
             token_dropout=self.token_dropout,
+            causal=decoding_strategy != "maskgit",
         )
+
+        if self.decoding_strategy == "maskgit":
+            from alphanovo.model.masking import get_mask_schedule
+
+            self.mask_schedule = get_mask_schedule(maskgit_mask_schedule)
+            self.maskgit_num_decode_iterations = maskgit_num_decode_iterations
+            self.length_head = torch.nn.Sequential(
+                torch.nn.Linear(dim_model, maskgit_length_head_hidden_dim),
+                torch.nn.ReLU(),
+                torch.nn.Linear(maskgit_length_head_hidden_dim, max_length),
+            )
+        else:
+            self.mask_schedule = None
+            self.maskgit_num_decode_iterations = 0
+            self.length_head = None
+
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
             ignore_index=self.padding_idx,
@@ -464,7 +486,7 @@ class AlphaNovo(
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
+        gt_tokens = batch["gt_tokens"]
 
         context = self._get_context(batch)
         peak_features = batch.get("peak_features")
@@ -472,17 +494,22 @@ class AlphaNovo(
         memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
             spectra, context=context, peak_features=peak_features
         )
-        logits, _ = self.decoder(
-            gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context, packed_encoder=packed_encoder
-        )
 
-        loss = self.train_teacher_forcing_loss(
-            einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
-            einops.rearrange(gt_tokens, "b t -> (b t)"),
-        )
+        if self.decoding_strategy == "maskgit":
+            loss = self._maskgit_training_step(
+                gt_tokens, precursors, memories, mem_masks, encoder_mz, context, packed_encoder
+            )
+        else:
+            logits, _ = self.decoder(
+                gt_tokens, precursors, memories, mem_masks, encoder_mz, context=context, packed_encoder=packed_encoder
+            )
+            loss = self.train_teacher_forcing_loss(
+                einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
+                einops.rearrange(gt_tokens, "b t -> (b t)"),
+            )
 
         self.log(
-            "train/train_teacher_forcing_loss",
+            "train/loss",
             loss.detach(),
             on_step=True,
             on_epoch=False,
@@ -491,6 +518,77 @@ class AlphaNovo(
         )
 
         self._log_step_counters(batch_size=spectra.size(0))
+
+        return loss
+
+    def _maskgit_training_step(  # noqa: PLR0913
+        self,
+        gt_tokens: torch.Tensor,
+        precursors: torch.Tensor,
+        memories: torch.Tensor,
+        mem_masks: torch.Tensor,
+        encoder_mz: torch.Tensor,
+        context: torch.Tensor | None,
+        packed_encoder: Any,
+    ) -> torch.Tensor:
+        """Compute MaskGIT training loss (masked CE + length prediction).
+
+        Parameters
+        ----------
+        gt_tokens : torch.Tensor
+            Ground truth token IDs, shape ``(B, L)``.
+        precursors : torch.Tensor
+            Precursor features, shape ``(B, 3+)``.
+        memories : torch.Tensor
+            Encoder output, shape ``(B, P+1, D)``.
+        mem_masks : torch.Tensor
+            Encoder padding mask, shape ``(B, P+1)``.
+        encoder_mz : torch.Tensor
+            Encoder m/z values, shape ``(B, P+1)``.
+        context : torch.Tensor or None
+            Projected context vectors.
+        packed_encoder : PackedEncoderOutput or None
+            Packed encoder output for varlen cross-attention.
+
+        Returns
+        -------
+        torch.Tensor
+            Combined masked CE + length CE loss.
+        """
+        import torch.nn.functional as F  # noqa: N812
+
+        # Length prediction loss
+        gt_lengths = (gt_tokens != self.padding_idx).sum(dim=1) - 1  # subtract cls token
+        length_logits = self.length_head(memories[:, 0, :])
+        length_loss = F.cross_entropy(length_logits, gt_lengths.clamp(0, self.max_length - 1))
+
+        # Mask tokens
+        mask = self.mask_schedule.create_mask(gt_tokens, self.decoder._special_token_ids)
+        masked_tokens = gt_tokens.clone()
+        masked_tokens[mask] = self.alphabet.mask_idx
+
+        # Forward through bidirectional decoder with GT cumulative mass
+        logits, _ = self.decoder(
+            masked_tokens,
+            precursors,
+            memories,
+            mem_masks,
+            encoder_mz,
+            context=context,
+            packed_encoder=packed_encoder,
+            gt_tokens=gt_tokens,
+        )
+
+        # CE loss only at masked positions (logits[:, 1:, :] skips precursor position)
+        token_logits = logits[:, 1:, :]  # (B, L, V)
+        flat_logits = token_logits[mask]  # (num_masked, V)
+        flat_targets = gt_tokens[mask]  # (num_masked,)
+        maskgit_loss = F.cross_entropy(flat_logits, flat_targets, ignore_index=self.padding_idx)
+
+        loss = maskgit_loss + length_loss
+
+        self.log("train/maskgit_loss", maskgit_loss.detach(), on_step=True, sync_dist=True)
+        self.log("train/length_loss", length_loss.detach(), on_step=True, sync_dist=True)
 
         return loss
 
