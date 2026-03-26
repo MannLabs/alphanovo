@@ -1,0 +1,53 @@
+# @package _global_
+#
+# MaskGIT baseline on MareNostrum 5 matching the early-March AR baseline
+# (rope-cosine-td00-baseline, run 37243491: 4 nodes, 16 H100s, v0.8 HF streaming)
+#
+# Effective batch size: 16 GPUs x 128 batch/GPU x 4 grad_accum = 8192
+#
+# Usage:
+#   sbatch experiments/mn5/train_multinode.sh +mn5=maskgit_baseline
+
+defaults:
+  - override /data: mn5_metaptcm_v08_hf
+  - override /compute: default
+  - override /loaders: h100
+  - override /logs: default
+  - override /augmentation: noise
+
+compute:
+  devices: 4
+  num_nodes: 4
+
+model:
+  dim_model: 512
+  decoding_strategy: maskgit
+  token_dropout: 0.0
+  maskgit:
+    num_decode_iterations: 10
+    mask_schedule: cosine
+    length_head_hidden_dim: 256
+
+augmentation:
+  peak_mask_prob: 0.2
+
+training:
+  accumulate_grad_batches: 4
+  schedule_type: cosine
+  validate_before_training: true
+  max_epochs: 15
+
+logs:
+  path: ${logs.prefix}/${oc.env:SLURM_JOB_ID,local}/${now:%Y-%m-%d_%H-%M-%S}
+  wandb:
+    name: maskgit-baseline-mn5
+    tags:
+      - mn5
+      - maskgit
+      - baseline
+  comet:
+    name: maskgit-baseline-mn5
+    tags:
+      - mn5
+      - maskgit
+      - baseline

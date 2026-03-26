@@ -1,0 +1,56 @@
+# @package _global_
+#
+# MaskGIT smoke test on MareNostrum 5 (1 node, 4x H100 64GB)
+#
+# Matches the early-March baseline (rope-cosine-td00-baseline, run 37243491)
+# but with maskgit decoding and reduced scale for quick validation.
+#
+# Usage:
+#   sbatch experiments/mn5/train_multinode.sh +mn5=maskgit_smoke
+#
+# To run the full baseline-matching MaskGIT training:
+#   sbatch experiments/mn5/train_multinode.sh +mn5=maskgit_baseline
+
+defaults:
+  - override /data: mn5_metaptcm_v08_hf
+  - override /compute: default
+  - override /loaders: h100
+  - override /logs: default
+  - override /augmentation: noise
+
+compute:
+  devices: 4
+  num_nodes: 1
+
+model:
+  dim_model: 512
+  decoding_strategy: maskgit
+  token_dropout: 0.0
+  maskgit:
+    num_decode_iterations: 10
+    mask_schedule: cosine
+    length_head_hidden_dim: 256
+
+augmentation:
+  peak_mask_prob: 0.2
+
+training:
+  accumulate_grad_batches: 4
+  schedule_type: cosine
+  validate_before_training: false
+  max_epochs: 2
+
+logs:
+  path: ${logs.prefix}/${oc.env:SLURM_JOB_ID,local}/${now:%Y-%m-%d_%H-%M-%S}
+  wandb:
+    name: maskgit-smoke
+    tags:
+      - mn5
+      - maskgit
+      - smoke-test
+  comet:
+    name: maskgit-smoke
+    tags:
+      - mn5
+      - maskgit
+      - smoke-test
