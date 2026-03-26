@@ -153,6 +153,7 @@ class AlphaNovo(
         maskgit_mask_schedule: str = "cosine",
         maskgit_length_head_hidden_dim: int = 256,
         maskgit_length_loss_weight: float = 1.0,
+        full_validation_inference: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -210,6 +211,7 @@ class AlphaNovo(
 
         self.prediction_method = prediction_method
         self.decoding_strategy = decoding_strategy
+        self.full_validation_inference = full_validation_inference
 
         if self.decoding_strategy == "maskgit":
             if self.alphabet.reverse:
@@ -640,23 +642,27 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
 
+        context = self._get_context(batch)
+        peak_features = batch.get("peak_features")
+        memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
+            batch["spectra"], context=context, peak_features=peak_features
+        )
+
         if self.decoding_strategy == "maskgit":
-            context = self._get_context(batch)
-            peak_features = batch.get("peak_features")
-            memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
-                batch["spectra"], context=context, peak_features=peak_features
-            )
-            encoder_outputs = BaseModelOutput(last_hidden_state=memories)
-            outputs = self._maskgit_decode(
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=mem_masks,
-                batch=batch,
-                context=context,
-                encoder_mz=encoder_mz,
-            )
             valid_loss = self._maskgit_training_step(
                 gt_tokens, precursors, memories, mem_masks, encoder_mz, context, packed_encoder
             )
+            if self.full_validation_inference:
+                encoder_outputs = BaseModelOutput(last_hidden_state=memories)
+                outputs = self._maskgit_decode(
+                    encoder_outputs=encoder_outputs,
+                    encoder_attention_mask=mem_masks,
+                    batch=batch,
+                    context=context,
+                    encoder_mz=encoder_mz,
+                )
+            else:
+                outputs = InferenceOutput(spec_idx=batch["spec_idx"])
         else:
             outputs = self.inference_step(batch, prediction_method="greedy")
             if outputs.logits is None:
@@ -679,10 +685,11 @@ class AlphaNovo(
             prog_bar=True,
         )
 
-        outputs.gt_tokens = gt_tokens
-        outputs.precursors = precursors
-        outputs.spec_idx = batch["spec_idx"]
-        self._store_eval_outputs(self._val_outputs, outputs)
+        if self.full_validation_inference:
+            outputs.gt_tokens = gt_tokens
+            outputs.precursors = precursors
+            outputs.spec_idx = batch["spec_idx"]
+            self._store_eval_outputs(self._val_outputs, outputs)
 
         return {"val/loss": valid_loss, "pred": outputs.prediction}
 

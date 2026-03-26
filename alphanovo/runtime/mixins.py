@@ -348,6 +348,7 @@ class TrainingMixin:
             "maskgit_mask_schedule": self.config.model.maskgit.mask_schedule,
             "maskgit_length_head_hidden_dim": self.config.model.maskgit.length_head_hidden_dim,
             "maskgit_length_loss_weight": self.config.model.maskgit.length_loss_weight,
+            "full_validation_inference": self.config.training.full_validation_inference,
         }
         return AlphaNovo(**model_params)
 
