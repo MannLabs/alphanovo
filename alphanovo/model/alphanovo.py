@@ -152,6 +152,7 @@ class AlphaNovo(
         maskgit_num_decode_iterations: int = 10,
         maskgit_mask_schedule: str = "cosine",
         maskgit_length_head_hidden_dim: int = 256,
+        maskgit_length_loss_weight: float = 1.0,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -269,6 +270,7 @@ class AlphaNovo(
         if self.decoding_strategy == "maskgit":
             self.mask_schedule = get_mask_schedule(maskgit_mask_schedule)
             self.maskgit_num_decode_iterations = maskgit_num_decode_iterations
+            self.log_length_loss_weight = torch.nn.Parameter(torch.tensor(maskgit_length_loss_weight).log())
             self.register_buffer(
                 "_special_token_ids",
                 torch.tensor(sorted(self.alphabet.special_indices), dtype=torch.long),
@@ -604,10 +606,12 @@ class AlphaNovo(
         flat_targets = gt_tokens[mask]  # (num_masked,)
         maskgit_loss = F.cross_entropy(flat_logits, flat_targets, ignore_index=self.padding_idx)
 
-        loss = maskgit_loss + length_loss
+        length_weight = self.log_length_loss_weight.exp()
+        loss = maskgit_loss + length_weight * length_loss
 
         self.log("train/maskgit_loss", maskgit_loss.detach(), on_step=True, sync_dist=True)
         self.log("train/length_loss", length_loss.detach(), on_step=True, sync_dist=True)
+        self.log("train/length_loss_weight", length_weight.detach(), on_step=True, sync_dist=True)
 
         return loss
 
