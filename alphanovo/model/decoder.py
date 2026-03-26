@@ -226,6 +226,45 @@ class PeptideDecoder(nn.Module):
         tokens[eligible & drop] = self.alphabet.mask_idx
         return tokens
 
+    def _interpolate_mask_mass(
+        self,
+        cum_mass: torch.Tensor,
+        tokens: torch.Tensor,
+        precursors: torch.Tensor,
+    ) -> torch.Tensor:
+        """Distribute remaining precursor mass across masked positions.
+
+        During MaskGIT inference, masked tokens have mass 0, making cumulative
+        mass incorrect after the first mask. This method estimates mass at
+        masked positions by distributing the remaining mass (precursor mass
+        minus unmasked mass) uniformly across masked positions.
+
+        Parameters
+        ----------
+        cum_mass : torch.Tensor
+            Cumulative mass from current tokens, shape ``(B, L)``.
+        tokens : torch.Tensor
+            Current token IDs, shape ``(B, L)``.
+        precursors : torch.Tensor
+            Precursor features with neutral mass at index 2, shape ``(B, 3+)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Adjusted cumulative mass, shape ``(B, L)``.
+        """
+        is_mask = tokens == self.alphabet.mask_idx
+        n_masked = is_mask.sum(dim=1, keepdim=True).clamp(min=1)  # (B, 1)
+        per_token_mass = self.token_masses.to(tokens.device)[tokens]  # (B, L)
+        unmasked_mass = (per_token_mass * ~is_mask).sum(dim=1, keepdim=True)  # (B, 1)
+        precursor_mass = precursors[:, 2:3]  # (B, 1) — neutral mass
+        remaining_mass = (precursor_mass - unmasked_mass).clamp(min=0)
+        mass_per_mask = remaining_mass / n_masked  # (B, 1)
+
+        adjusted_mass = per_token_mass.clone()
+        adjusted_mass[is_mask] = mass_per_mask.expand_as(per_token_mass)[is_mask]
+        return torch.cumsum(adjusted_mass, dim=1)
+
     def forward(  # noqa: PLR0913, PLR0912, C901
         self,
         sequences: list[str] | torch.Tensor | None,
@@ -326,6 +365,9 @@ class PeptideDecoder(nn.Module):
         if sequences is not None:
             mass_source = gt_tokens if gt_tokens is not None else embed_tokens
             cum_mass = compute_cumulative_mass(mass_source, self.token_masses)  # (B, L)
+
+            if gt_tokens is None and not self.causal:
+                cum_mass = self._interpolate_mask_mass(cum_mass, embed_tokens, precursors)
 
             step_mass = F.pad(cum_mass, (1, 0), value=0.0)  # (B, L+1) — 0 for precursor
         else:

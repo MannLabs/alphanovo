@@ -273,8 +273,7 @@ class InferenceHelpersMixin:
         n_to_unmask = (n_masked_per_sample.float() * (1.0 - gamma)).ceil().clamp(min=1).long()
         n_to_unmask = n_to_unmask.clamp(max=n_masked_per_sample)
 
-        masked_probs = top_probs.clone()
-        masked_probs[~is_masked] = -1.0
+        masked_probs = torch.where(is_masked, top_probs, torch.tensor(-1.0, device=top_probs.device))
 
         k = n_masked_per_sample.max().item()
         if k == 0:
@@ -288,8 +287,10 @@ class InferenceHelpersMixin:
         selected_probs = top_probs.gather(1, topk_idx)
 
         aa_view = tokens[:, aa_start : aa_start + top_probs.size(1)]
-        aa_view.scatter_(1, topk_idx * unmask_mask, selected_tokens * unmask_mask)
-        aa_scores.scatter_(1, topk_idx * unmask_mask, selected_probs * unmask_mask)
+        unmask_idx = topk_idx[unmask_mask]
+        batch_idx = torch.arange(tokens.size(0), device=tokens.device).unsqueeze(1).expand_as(topk_idx)[unmask_mask]
+        aa_view[batch_idx, unmask_idx] = selected_tokens[unmask_mask]
+        aa_scores[batch_idx, unmask_idx] = selected_probs[unmask_mask]
 
     def _compute_maskgit_confidence(
         self,
