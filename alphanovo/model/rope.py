@@ -585,10 +585,11 @@ class RoPEDecoderLayer(nn.Module):
         max_seqlen_k: int,
         indices_q: Tensor,
         seq_len_q: int,
+        self_attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Forward pass with padded self-attention and varlen cross-attention.
 
-        Self-attention uses the existing padded ``is_causal=True`` SDPA path.
+        Self-attention uses the existing padded SDPA path (causal or masked).
         Cross-attention uses ``flash_attn_varlen_func`` on packed Q/K/V.
 
         Parameters
@@ -619,13 +620,17 @@ class RoPEDecoderLayer(nn.Module):
             Indices of valid query tokens in flattened ``(B*T,)`` space.
         seq_len_q : int
             Padded query sequence length ``T``.
+        self_attn_mask : Tensor, optional
+            Attention mask for self-attention in bidirectional mode,
+            shape ``(B, 1, T, T)``. Used for padding masks when
+            ``causal=False``.
 
         Returns
         -------
         Tensor
             Output of shape ``(B, T, D)``.
         """
-        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg)
+        tgt = tgt + self._self_attn_block(self.norm1(tgt), self_rope, self_rope_neg, attn_mask=self_attn_mask)
         tgt = tgt + self._cross_attn_block_varlen(
             self.norm2(tgt),
             memory_packed,

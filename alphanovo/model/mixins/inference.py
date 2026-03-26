@@ -197,8 +197,25 @@ class InferenceHelpersMixin:
         aa_end = aa_start + max_pred_len
         aa_scores = torch.zeros(batch_size, max_pred_len, device=self.device)
 
+        # Pre-compute values that don't change across decode iterations
+        cross_rope_k = self.decoder.mass_basis(encoder_mz)
+        seq_len = tokens.size(1) + 1  # +1 for precursor position
+        pad_mask = torch.zeros(batch_size, seq_len, dtype=torch.bool, device=self.device)
+        pad_mask[:, 2:] = tokens[:, 1:] == self.alphabet.padding_idx  # skip cls at 0, precursor implicit
+        self_attn_mask = pad_mask.unsqueeze(1).unsqueeze(2).expand(-1, 1, seq_len, -1).float()
+        self_attn_mask = self_attn_mask.masked_fill(self_attn_mask.bool(), float("-inf"))
+
         for t in range(1, self.maskgit_num_decode_iterations + 1):
-            logits, _ = self.decoder(tokens, precursors, memory, encoder_attention_mask, encoder_mz, context=context)
+            logits, _ = self.decoder(
+                tokens,
+                precursors,
+                memory,
+                encoder_attention_mask,
+                encoder_mz,
+                context=context,
+                cached_cross_rope_k=cross_rope_k,
+                cached_self_attn_mask=self_attn_mask,
+            )
             aa_logits = logits[:, aa_start + 1 : aa_end + 1, :]
             top_probs, top_tokens = torch.softmax(aa_logits, dim=-1).max(dim=-1)
             is_masked = tokens[:, aa_start:aa_end] == self.alphabet.mask_idx

@@ -275,6 +275,8 @@ class PeptideDecoder(nn.Module):
         context: torch.Tensor | None = None,
         packed_encoder: PackedEncoderOutput | None = None,
         gt_tokens: torch.Tensor | None = None,
+        cached_cross_rope_k: torch.Tensor | None = None,
+        cached_self_attn_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Generate amino acid predictions for all positions in the sequences.
@@ -388,18 +390,13 @@ class PeptideDecoder(nn.Module):
         else:
             cross_rope_q = self_rope
             cross_rope_q_neg = self_rope_neg
-            cross_rope_k = self.mass_basis(encoder_mz)
+            cross_rope_k = cached_cross_rope_k if cached_cross_rope_k is not None else self.mass_basis(encoder_mz)
 
-            # Build self-attention padding mask for bidirectional mode
-            self_attn_mask = None
-            if not self.causal and sequences is not None:
+            self_attn_mask = cached_self_attn_mask
+            if self_attn_mask is None and not self.causal and sequences is not None:
                 seq_len = tgt.shape[1]
-                # Padding positions: precursor (pos 0) is always valid,
-                # then token positions — pad tokens should be masked out
                 pad_mask = torch.zeros(tgt.shape[0], seq_len, dtype=torch.bool, device=tgt.device)
-                # Mark padding positions in the token part (positions 1..L)
                 pad_mask[:, 1:] = embed_tokens == self.alphabet.padding_idx
-                # Convert to float attention mask: -inf for padding, 0 for valid
                 self_attn_mask = pad_mask.unsqueeze(1).unsqueeze(2).expand(-1, 1, seq_len, -1).float()
                 self_attn_mask = self_attn_mask.masked_fill(self_attn_mask.bool(), float("-inf"))
 
@@ -465,6 +462,13 @@ class PeptideDecoder(nn.Module):
         cross_rope_q_packed = self.mass_basis(step_mass_packed)
         cross_rope_q_neg_packed = negate_rope(cross_rope_q_packed)
 
+        self_attn_mask = None
+        if not self.causal:
+            pad_mask = torch.zeros(b, t, dtype=torch.bool, device=tgt.device)
+            pad_mask[:, 1:] = tokens == self.alphabet.padding_idx
+            self_attn_mask = pad_mask.unsqueeze(1).unsqueeze(2).expand(-1, 1, t, -1).float()
+            self_attn_mask = self_attn_mask.masked_fill(self_attn_mask.bool(), float("-inf"))
+
         for layer in self.layers:
             tgt = layer.forward_varlen_cross(
                 tgt,
@@ -480,6 +484,7 @@ class PeptideDecoder(nn.Module):
                 packed_encoder.max_seqlen_k,
                 indices_q,
                 t,
+                self_attn_mask=self_attn_mask,
             )
 
         return tgt
