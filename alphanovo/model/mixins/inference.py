@@ -1,6 +1,5 @@
 """Mixin class providing helper methods for inference and generation."""
 
-import math
 from typing import Any
 
 import einops
@@ -244,17 +243,17 @@ class InferenceHelpersMixin:
 
         Returns shape ``(B, 1 + max_pred_len + 1)`` where position 0 is CLS.
         """
+        positions = torch.arange(max_pred_len + 1, device=self.device).unsqueeze(0)
+        lengths = predicted_lengths.unsqueeze(1)
+
         tokens = torch.full(
             (batch_size, max_pred_len + 1),
             self.alphabet.mask_idx,
             dtype=torch.long,
             device=self.device,
         )
-        for i in range(batch_size):
-            length = predicted_lengths[i].item()
-            tokens[i, length] = self.alphabet.eos_idx
-            if length < max_pred_len:
-                tokens[i, length + 1 :] = self.alphabet.padding_idx
+        tokens[positions == lengths] = self.alphabet.eos_idx
+        tokens[positions > lengths] = self.alphabet.padding_idx
 
         cls_col = torch.full((batch_size, 1), self.alphabet.cls_idx, dtype=torch.long, device=self.device)
         return torch.cat([cls_col, tokens], dim=1)
@@ -269,24 +268,28 @@ class InferenceHelpersMixin:
         aa_start: int,
         gamma: float,
     ) -> None:
-        """Unmask the most confident positions for one iteration."""
-        batch_size = tokens.size(0)
-        for i in range(batch_size):
-            masked_positions = is_masked[i].nonzero(as_tuple=True)[0]
-            n_masked = masked_positions.size(0)
-            if n_masked == 0:
-                continue
+        """Unmask the most confident positions for one iteration (vectorized)."""
+        n_masked_per_sample = is_masked.sum(dim=1)
+        n_to_unmask = (n_masked_per_sample.float() * (1.0 - gamma)).ceil().clamp(min=1).long()
+        n_to_unmask = n_to_unmask.clamp(max=n_masked_per_sample)
 
-            n_to_unmask = max(1, math.ceil(n_masked * (1.0 - gamma)))
-            n_to_unmask = min(n_to_unmask, n_masked)
+        masked_probs = top_probs.clone()
+        masked_probs[~is_masked] = -1.0
 
-            masked_probs = top_probs[i, masked_positions]
-            sorted_indices = masked_probs.argsort(descending=True)
-            positions_to_unmask = masked_positions[sorted_indices[:n_to_unmask]]
+        k = n_masked_per_sample.max().item()
+        if k == 0:
+            return
+        _, topk_idx = masked_probs.topk(k, dim=1)
 
-            for pos in positions_to_unmask:
-                tokens[i, aa_start + pos] = top_tokens[i, pos]
-                aa_scores[i, pos] = top_probs[i, pos]
+        arange_k = torch.arange(k, device=tokens.device).unsqueeze(0)
+        unmask_mask = arange_k < n_to_unmask.unsqueeze(1)
+
+        selected_tokens = top_tokens.gather(1, topk_idx)
+        selected_probs = top_probs.gather(1, topk_idx)
+
+        aa_view = tokens[:, aa_start : aa_start + top_probs.size(1)]
+        aa_view.scatter_(1, topk_idx * unmask_mask, selected_tokens * unmask_mask)
+        aa_scores.scatter_(1, topk_idx * unmask_mask, selected_probs * unmask_mask)
 
     def _compute_maskgit_confidence(
         self,
