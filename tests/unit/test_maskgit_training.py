@@ -80,8 +80,8 @@ class TestMaskGITModelInit:
         assert maskgit_model.decoder.causal is False
 
     def test_ar_model_no_length_head(self, ar_model):
-        assert ar_model.length_head is None
-        assert ar_model.mask_schedule is None
+        assert not hasattr(ar_model, "length_head")
+        assert not hasattr(ar_model, "mask_schedule")
         assert ar_model.decoder.causal is True
 
 

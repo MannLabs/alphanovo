@@ -209,7 +209,7 @@ class TestSingleGPUTraining:
 
         # Verify validation returned results
         assert len(results) > 0
-        assert "val/valid_greedy_loss" in results[0]
+        assert "val/loss" in results[0]
 
     def test_single_gpu_testing(
         self,
@@ -308,7 +308,7 @@ class TestSingleGPUCPUFallback:
 
         # Verify validation returned results
         assert len(results) > 0
-        assert "val/valid_greedy_loss" in results[0]
+        assert "val/loss" in results[0]
 
 
 @pytest.fixture(autouse=True)
@@ -396,7 +396,7 @@ class TestMultiGPUTraining:
         # Verify validation returned results (only check on rank 0)
         if trainer.is_global_zero:
             assert len(results) > 0
-            assert "val/valid_greedy_loss" in results[0]
+            assert "val/loss" in results[0]
 
     def test_multi_gpu_testing(
         self,
@@ -467,7 +467,7 @@ class TestEndToEndTraining:
             default_root_dir=str(tmp_path),
         )
         results_init = trainer_init.validate(model, datamodule=datamodule)
-        initial_loss = results_init[0]["val/valid_greedy_loss"]
+        initial_loss = results_init[0]["val/loss"]
 
         # Train for a few epochs
         trainer = pl.Trainer(
@@ -495,7 +495,7 @@ class TestEndToEndTraining:
             default_root_dir=str(tmp_path),
         )
         results_final = trainer_final.validate(model, datamodule=datamodule)
-        final_loss = results_final[0]["val/valid_greedy_loss"]
+        final_loss = results_final[0]["val/loss"]
 
         # Loss should decrease (or at least not increase significantly)
         # Note: with small batch sizes and random data, the loss may not always decrease

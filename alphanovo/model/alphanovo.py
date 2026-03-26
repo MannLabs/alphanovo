@@ -5,6 +5,7 @@ from typing import Any, Literal
 import einops
 import lightning.pytorch as pl
 import torch
+import torch.nn.functional as F  # noqa: N812
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.modeling_outputs import BaseModelOutput
@@ -16,6 +17,7 @@ from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.denovo import DeNovoModel
 from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
+from alphanovo.model.masking import get_mask_schedule
 from alphanovo.model.mixins import (
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
@@ -265,19 +267,18 @@ class AlphaNovo(
         )
 
         if self.decoding_strategy == "maskgit":
-            from alphanovo.model.masking import get_mask_schedule
-
             self.mask_schedule = get_mask_schedule(maskgit_mask_schedule)
             self.maskgit_num_decode_iterations = maskgit_num_decode_iterations
+            self.register_buffer(
+                "_special_token_ids",
+                torch.tensor(sorted(self.alphabet.special_indices), dtype=torch.long),
+                persistent=False,
+            )
             self.length_head = torch.nn.Sequential(
                 torch.nn.Linear(dim_model, maskgit_length_head_hidden_dim),
                 torch.nn.ReLU(),
                 torch.nn.Linear(maskgit_length_head_hidden_dim, max_length),
             )
-        else:
-            self.mask_schedule = None
-            self.maskgit_num_decode_iterations = 0
-            self.length_head = None
 
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -575,15 +576,13 @@ class AlphaNovo(
         torch.Tensor
             Combined masked CE + length CE loss.
         """
-        import torch.nn.functional as F  # noqa: N812
-
-        # Length prediction loss
-        gt_lengths = (gt_tokens != self.padding_idx).sum(dim=1) - 1  # subtract cls token
+        # Length prediction loss: target is amino acid count (exclude cls and eos)
+        gt_lengths = (gt_tokens != self.padding_idx).sum(dim=1) - 2
         length_logits = self.length_head(memories[:, 0, :])
         length_loss = F.cross_entropy(length_logits, gt_lengths.clamp(0, self.max_length - 1))
 
         # Mask tokens
-        mask = self.mask_schedule.create_mask(gt_tokens, self.decoder._special_token_ids)
+        mask = self.mask_schedule.create_mask(gt_tokens, self._special_token_ids)
         masked_tokens = gt_tokens.clone()
         masked_tokens[mask] = self.alphabet.mask_idx
 
@@ -637,19 +636,25 @@ class AlphaNovo(
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
 
-        outputs = self.inference_step(batch, prediction_method="greedy")
-
         if self.decoding_strategy == "maskgit":
-            # Teacher-forced MaskGIT loss with fixed mask ratio for validation
             context = self._get_context(batch)
             peak_features = batch.get("peak_features")
             memories, mem_masks, encoder_mz, packed_encoder = self.encoder(
                 batch["spectra"], context=context, peak_features=peak_features
             )
+            encoder_outputs = BaseModelOutput(last_hidden_state=memories)
+            outputs = self._maskgit_decode(
+                encoder_outputs=encoder_outputs,
+                encoder_attention_mask=mem_masks,
+                batch=batch,
+                context=context,
+                encoder_mz=encoder_mz,
+            )
             valid_loss = self._maskgit_training_step(
                 gt_tokens, precursors, memories, mem_masks, encoder_mz, context, packed_encoder
             )
         else:
+            outputs = self.inference_step(batch, prediction_method="greedy")
             if outputs.logits is None:
                 msg = "Greedy inference must return logits for validation loss computation."
                 raise RuntimeError(msg)

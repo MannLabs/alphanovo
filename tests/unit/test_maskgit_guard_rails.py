@@ -45,4 +45,4 @@ class TestMaskGITGuardRails:
         model = AlphaNovo(**{**base_kwargs, "decoding_strategy": "autoregressive"})
         assert model.decoding_strategy == "autoregressive"
         assert model.decoder.causal is True
-        assert model.length_head is None
+        assert not hasattr(model, "length_head")
