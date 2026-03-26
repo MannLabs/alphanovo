@@ -49,8 +49,4 @@ logs:
       - maskgit
       - smoke-test
   comet:
-    name: maskgit-smoke
-    tags:
-      - mn5
-      - maskgit
-      - smoke-test
+    enable: false

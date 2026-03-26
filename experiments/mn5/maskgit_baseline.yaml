@@ -46,8 +46,4 @@ logs:
       - maskgit
       - baseline
   comet:
-    name: maskgit-baseline-mn5
-    tags:
-      - mn5
-      - maskgit
-      - baseline
+    enable: false
