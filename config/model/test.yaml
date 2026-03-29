@@ -58,4 +58,4 @@ maskgit:
   num_decode_iterations: 5
   mask_schedule: cosine
   length_head_hidden_dim: 16
-  length_loss_weight: 1.0
+  length_loss_weight: 0.1

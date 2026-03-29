@@ -91,14 +91,20 @@ class MaskSchedule(ABC):
         """
         batch_size, seq_len = tokens.shape
         mask_ratios = self.sample_mask_ratio(batch_size, tokens.device)
-        mask_ratios = mask_ratios.clamp(0.1, 0.9)
 
         eligible = ~torch.isin(tokens, special_token_ids)
         rand = torch.rand_like(tokens, dtype=torch.float)
-        rand[~eligible] = 2.0  # ensure special tokens are never selected
+        rand[~eligible] = 2.0
 
         thresholds = mask_ratios.unsqueeze(1).expand(-1, seq_len)
-        return (rand < thresholds) & eligible
+        mask = (rand < thresholds) & eligible
+        # Ensure at least 1 eligible token is masked per sample
+        n_masked = mask.sum(dim=1)
+        for i in torch.where(n_masked == 0)[0]:
+            eligible_idx = eligible[i].nonzero(as_tuple=True)[0]
+            if len(eligible_idx) > 0:
+                mask[i, eligible_idx[torch.randint(len(eligible_idx), (1,))]] = True
+        return mask
 
     def unmask_schedule(self, t: float) -> float:
         """Fraction of remaining masked tokens to unmask at step ``t``.
@@ -136,7 +142,12 @@ class CosineMaskSchedule(MaskSchedule):
 
     def sample_mask_ratio(self, batch_size: int, device: torch.device) -> torch.Tensor:
         u = torch.rand(batch_size, device=device)
-        return torch.acos(u) * (2.0 / math.pi)
+        ratios = torch.acos(u) * (2.0 / math.pi)
+        # 10% of samples get fully masked (ratio=1.0) to train for
+        # inference iteration 1 where all positions start masked
+        fully_masked = torch.rand(batch_size, device=device) < 0.1
+        ratios[fully_masked] = 1.0
+        return ratios
 
     def _gamma(self, t: float) -> float:
         return math.cos(math.pi * t / 2.0)
