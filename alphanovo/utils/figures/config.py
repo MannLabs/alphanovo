@@ -1,19 +1,11 @@
 """Visual configuration for consistent matplotlib styling across figures."""
 
-import json
 from pathlib import Path
 
-import matplotlib as mpl
-from matplotlib import font_manager
+from matplotlib import font_manager, style
 from matplotlib.colors import to_hex, to_rgb
 
-RC_PARAMS_PATH = Path(__file__).with_name("rcparams.json")
-
-
-def load_rcparams() -> dict[str, object]:
-    """Load rcParams configuration from the bundled JSON file."""
-    with RC_PARAMS_PATH.open() as f:
-        return json.load(f)
+_STYLE_PATH = Path(__file__).parent / "style.mplstyle"
 
 
 def setup_fonts() -> None:
@@ -30,12 +22,21 @@ def setup_fonts() -> None:
             font_manager.fontManager.addfont(str(p))
 
 
-def apply_style() -> None:
-    """Apply consistent matplotlib rcParams styling."""
-    setup_fonts()
+FONT_SIZES = {
+    "title": 20,
+    "axes_label": 22,
+    "tick_label": 14,
+    "legend": 20,
+    "axes_title": 18,
+    "species_label": 20,
+    "bar_annotation": 17,
+}
 
-    rc_config = load_rcparams()
-    mpl.rcParams.update(rc_config)
+
+def apply_style() -> None:
+    """Apply consistent matplotlib styling from the bundled stylesheet."""
+    setup_fonts()
+    style.use(_STYLE_PATH)
 
 
 def lighten_color(color: str, amount: float = 0.25) -> str:
@@ -60,30 +61,14 @@ def lighten_color(color: str, amount: float = 0.25) -> str:
     return to_hex((r, g, b), keep_alpha=False)
 
 
+BRIGHT_PALETTE = ["#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3377", "#BBBBBB"]
+
 EDGE_COLORS = {
-    "AlphaNovo": "#155e65",
-    "InstaNovo": "#f55f74",
-    "CasaNovo": "#8cc5e3",
-    "PiPrimeNovo": "#4a2377",
+    "AlphaNovo": "#4477AA",
+    "InstaNovo": "#EE6677",
+    "CasaNovo": "#66CCEE",
+    "PiPrimeNovo": "#AA3377",
+    # Unused palette colors for future models: #228833, #CCBB44, #BBBBBB
 }
 
-FACE_COLORS = {k: lighten_color(v) for k, v in EDGE_COLORS.items()}
-FACE_COLORS["AlphaNovo"] = "#36a4ae"  # Custom override
-
-FONT_SIZES = {
-    "title": 20,
-    "axes_label": 22,
-    "tick_label": 14,
-    "legend": 20,
-    "axes_title": 18,
-    "species_label": 20,
-    "bar_annotation": 17,
-}
-
-PLOT_RCPARAMS = {
-    "axes.labelsize": FONT_SIZES["axes_label"],
-    "xtick.labelsize": FONT_SIZES["tick_label"],
-    "ytick.labelsize": FONT_SIZES["tick_label"],
-    "legend.fontsize": FONT_SIZES["legend"],
-    "axes.titlesize": FONT_SIZES["title"],
-}
+FACE_COLORS = EDGE_COLORS.copy()
