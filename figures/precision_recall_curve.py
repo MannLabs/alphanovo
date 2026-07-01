@@ -38,13 +38,12 @@ import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 from pyprojroot import here
 
-from alphanovo.constants import TOKENS
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.figures.visual_config import EDGE_COLORS, PLOT_RCPARAMS, apply_style
+from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
 
 apply_style()
 
-alphabet = Alphabet(TOKENS)
+alphabet = Alphabet()
 
 
 def decode_to_list(prediction: str) -> list[str]:
@@ -161,8 +160,6 @@ def plot_precision_recall_curves(
     merged_df: pd.DataFrame, models_config: dict[str, dict[str, str]], output_path: str | Path, plot_config: dict
 ) -> None:
     """Generate and save precision-recall curves plot."""
-
-    plt.rcParams.update(PLOT_RCPARAMS)
 
     _fig, ax = plt.subplots(figsize=plot_config["figsize"])
 
