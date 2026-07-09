@@ -1,0 +1,95 @@
+# Isolated environments for the external tools used in alphanovo benchmarks: de novo models,
+# HLA binding predictors, and proteomics search tools.
+#
+# WHY THIS EXISTS (and is separate from the uv-managed alphanovo core):
+#   - These tools have mutually incompatible Python stacks (tf/keras 2.15 vs torch 2.13 vs
+#     peptdeep's numpy<2, etc.) — they cannot share one environment.
+#   - Some need conda/system packages uv can't provide (Java for FragPipe/MSFragger; .NET for
+#     peptdeep's pythonnet). That is exactly what pixi is for.
+#   alphanovo core stays on uv. This manifest owns only the external-tool zoo.
+#
+# USAGE:
+#   pixi install -e <env>                 # materialize one environment
+#   pixi run -e bigmhc python ...         # run inside it
+# Each environment below is independent; installing one does not touch the others.
+#
+# NOT MANAGED HERE (precompiled / licensed binaries — vendored on the pool + on PATH):
+#   NetMHCpan-4.2, NetMHCIIpan-4.3, MixMHCpred-2.2, MixMHC2pred-2.0, DIA-NN.
+#   pixi `tasks` can wrap their invocation, but pixi cannot install them.
+
+[workspace]
+name = "alphanovo-tools"
+version = "0.1.0"
+description = "Isolated pixi environments for external de novo models, HLA binding predictors, and search tools."
+channels = ["conda-forge", "bioconda"]
+platforms = ["linux-64"]
+
+# ---------------------------------------------------------------------------
+# HLA binding predictors — VALIDATED this session (versions confirmed working)
+# ---------------------------------------------------------------------------
+
+# AlphaPeptDeep HLA-I presentation classifier (IEDB-trained); also the DIA-NN speclib filter.
+# numpy<2 (via alphabase/numba) is why this cannot be a uv extra on the core.
+[feature.peptdeep.dependencies]
+python = "3.11.*"
+[feature.peptdeep.pypi-dependencies]
+peptdeep = ">=1.5.0"
+pydivsufsort = "*"        # alphabase transitive dep not pulled automatically; import breaks without it
+
+# MHCflurry class-I presentation/affinity predictor.
+[feature.mhcflurry.dependencies]
+python = "3.11.*"
+[feature.mhcflurry.pypi-dependencies]
+mhcflurry = ">=2.2.1"
+
+# MHCnuggets (class I + II) LSTM predictor — needs the legacy keras 2.x API (tf 2.15).
+[feature.mhcnuggets.dependencies]
+python = "3.10.*"
+[feature.mhcnuggets.pypi-dependencies]
+mhcnuggets = "*"
+tensorflow = "==2.15.1"   # keras 3.x (tf>=2.16) breaks mhcnuggets' `lr=` optimizer call
+
+# BigMHC EL predictor. The code is a git clone (KarchinLab/bigmhc); this env provides only its
+# runtime deps, then run `python <bigmhc>/src/predict.py ...` inside it.
+[feature.bigmhc.dependencies]
+python = "3.11.*"
+[feature.bigmhc.pypi-dependencies]
+torch = "*"
+pandas = "*"
+numpy = "*"
+psutil = "*"              # imported by bigmhc/src/cli.py but not declared upstream
+
+# ---------------------------------------------------------------------------
+# De novo models — PLACEHOLDERS. Deps not pinned this session (predictions were consumed, not
+# re-run). Fill each from the model's own requirements; every model gets its own feature/env
+# because their stacks conflict.
+# ---------------------------------------------------------------------------
+# [feature.casanovo.pypi-dependencies]
+# casanovo = "*"          # TODO: pin
+# [feature.instanovo.pypi-dependencies]
+# instanovo = "*"         # TODO: pin (InstaNovo + InstaNovo+)
+# [feature.modanovo.pypi-dependencies] ...    # TODO
+# [feature.primenovo.pypi-dependencies] ...   # TODO (pi-PrimeNovo)
+# [feature.rnova.pypi-dependencies] ...        # TODO (RNovA)
+
+# ---------------------------------------------------------------------------
+# Search / conda-native tools
+# ---------------------------------------------------------------------------
+# FragPipe / MSFragger need a JVM. DIA-NN and the NetMHC*/MixMHC* binaries are vendored (see header).
+[feature.fragpipe.dependencies]
+openjdk = ">=17"
+
+# ---------------------------------------------------------------------------
+# Environments: one per tool. `pixi install -e <name>`.
+# ---------------------------------------------------------------------------
+[environments]
+peptdeep = ["peptdeep"]
+mhcflurry = ["mhcflurry"]
+mhcnuggets = ["mhcnuggets"]
+bigmhc = ["bigmhc"]
+fragpipe = ["fragpipe"]
+# casanovo = ["casanovo"]     # enable once deps are pinned
+# instanovo = ["instanovo"]
+# modanovo = ["modanovo"]
+# primenovo = ["primenovo"]
+# rnova = ["rnova"]
