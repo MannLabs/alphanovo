@@ -162,7 +162,7 @@ class MGFParser(BaseSpectrumConverter):
         file_path: Path,
         output_folder: Path,
         *,
-        mode: ConversionMode = ConversionMode.LABELED,
+        accept_malformed_pyroglu: bool = False,
     ) -> int:
         """Process a single MGF file and save the result.
 
@@ -172,9 +172,8 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
-        mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
-            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
+        accept_malformed_pyroglu : bool, optional
+            Parse legacy terminal ``-145.085``/``-147.053`` pyro-Glu encodings.
 
         Returns
         -------
@@ -216,6 +215,20 @@ class MGFParser(BaseSpectrumConverter):
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
+                sequence = params.get("seq")
+                scan_value = str(params.get("scans", params.get("title", "")))
+                scan_id = cls._parse_scan_number(scan_value, spectrum_index)
+                if sequence:
+                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(
+                        sequence,
+                        accept_malformed_pyroglu=accept_malformed_pyroglu,
+                    )
+                else:
+                    aa_sequence = ""
+                    mods = []
+                    mod_sites = []
+                    n_aa = 0
+
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
                 cls.validate_spectrum_arrays(mz_array, intensity_array)
@@ -246,7 +259,19 @@ class MGFParser(BaseSpectrumConverter):
                     f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
                 ) from error
 
-        cls.log_conversion_summary(file_path.name, precursor_list)
+        if missing_isolation_window_count:
+            warnings.warn(
+                f"{file_path.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
+                stacklevel=2,
+            )
+        dropped = total_spectra - len(precursor_list)
+        if dropped:
+            warnings.warn(
+                f"{file_path.name}: dropped {dropped} of {total_spectra} spectra during conversion "
+                "(failed validation/parsing)"
+            )
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(
