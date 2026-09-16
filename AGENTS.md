@@ -57,6 +57,10 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 ## SLURM jobs
 
+- Poll jobs submitted in the current session while they run. Check GPU utilization,
+  per-process VRAM, CPU use, and inference throughput; use measured evidence to
+  right-size subsequent submissions or adjust only this session's jobs. For MIG,
+  distinguish parent-card telemetry from slice-specific measurements.
 - Never cancel or modify jobs you did not submit.
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
@@ -116,6 +120,12 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
 
 ## Benchmarking baselines
+
+For RNoVA, retain the native internal path-quality filter used for PTM discovery,
+but score all raw stage-five peptide predictions without final peptide FDR
+filtering. Do not publish RNoVA empirical-FDR metrics; native confidence remains
+available for precision–recall diagnostics. Open-PTM candidate changes must use
+discovery evidence, not benchmark reference labels, and have recorded provenance.
 
 When benchmarking against baseline / competitor models, run each baseline with the
 inference settings recommended by its paper or repository (beam width, decoding mode,
