@@ -8,6 +8,8 @@ Always take time to ask precise, thought-through questions before implementing a
 
 Focus on technical implementation, not on owning product decisions. Surface relevant trade-offs and constraints clearly, but leave final calls to the user.
 
+Keep additions to this file high-level and relevant to the current branch. Put task-specific decisions and operational details in the relevant documentation or configuration; do not rewrite unrelated existing guidance.
+
 ## Thinking instructions
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
@@ -36,6 +38,10 @@ External baseline prediction formatting and scoring are maintained in the separa
 require baseline annotations to fit AlphaNovo's training alphabet.
 
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
+
+Keep the PTM benchmark and the complete Figure 2 dependency chain active in this benchmark worktree.
+Other HLA analyses belong in separate source archives outside the worktree, not active versioned workflows. Do not commit those archives.
+Preserve the reference preparation, inference, scoring, and motif/core support required by Figure 2.
 
 ## Environment and project management
 
@@ -121,20 +127,11 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 ## Benchmarking baselines
 
-For RNoVA, retain the native internal path-quality filter used for PTM discovery,
-but score all raw stage-five peptide predictions without final peptide FDR
-filtering. Do not publish RNoVA empirical-FDR metrics; native confidence remains
-available for precision–recall diagnostics. Open-PTM candidate changes must use
-discovery evidence, not benchmark reference labels, and have recorded provenance.
-
-When benchmarking against baseline / competitor models, run each baseline with the
-inference settings recommended by its paper or repository (beam width, decoding mode,
-recommended config files, pre/post-processing), not bare CLI defaults or arbitrary
-choices. The goal is a fair comparison: do not under- or over-tune a baseline relative
-to what its authors recommend. The recommended settings are usually discoverable in the
-vendored repo under `experiments/benchmark/envs/<env>/` (its `model_cmd.yaml`, `README`,
-default config, and CLI defaults) or the upstream paper. Record the per-model
-decoding/config settings alongside its results so the comparison is reproducible.
+- Use each baseline's author-recommended inference settings and record the configuration needed to reproduce the comparison.
+- Use native model adapters and saved vocabulary semantics with shared PTM-aware scoring; preserve reference chemistry, spectrum alignment, cohorts, denominators, and task completion.
+- Keep validation and test evidence distinct, and do not use benchmark reference labels to tune discovery methods.
+- Keep provenance lightweight and validation focused on scientific correctness and operational safety, not descriptive bookkeeping. Rebuild affected caches explicitly when inputs or scoring semantics change.
+- Consult the relevant experiment documentation and configuration for model-specific policies, exclusions, and publication scope.
 
 ## Docstrings
 
