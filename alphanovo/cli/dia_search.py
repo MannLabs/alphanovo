@@ -18,7 +18,7 @@ from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
+from alphanovo.cli.extend_fasta import CoverageScope, FilterOptions, extend_fasta, resolve_prediction_paths
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -42,6 +42,43 @@ class SpecLibMode(StrEnum):
 
     HLA = "hla"
     TRYPTIC = "tryptic"
+
+
+class SpecLibFormat(StrEnum):
+    """File format of the predicted spectral library handed to DIA-NN."""
+
+    TSV = "tsv"
+    PARQUET = "parquet"
+
+
+def speclib_path(config: DictConfig) -> Path:
+    """Return the spectral-library path for the configured ``speclib.output_format``.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration with ``paths.output_dir`` and ``speclib.output_format``.
+
+    Returns
+    -------
+    pathlib.Path
+        ``speclib.tsv`` or ``speclib.parquet`` below ``paths.output_dir``.
+
+    Raises
+    ------
+    ValueError
+        If ``speclib.output_format`` is not a ``SpecLibFormat`` value.
+
+    Example
+    -------
+    >>> from omegaconf import OmegaConf
+    >>> from alphanovo.cli.dia_search import speclib_path
+    >>> config = OmegaConf.create({"paths": {"output_dir": "/run"}, "speclib": {"output_format": "parquet"}})
+    >>> speclib_path(config).as_posix()
+    '/run/speclib.parquet'
+    """
+    output_format = SpecLibFormat(str(config.speclib.output_format))
+    return Path(config.paths.output_dir) / f"speclib.{output_format}"
 
 
 class DiaSearchStep(StrEnum):
@@ -183,15 +220,64 @@ def _diann_digest_args(config: DictConfig) -> list[str]:
     return arguments
 
 
-def _diann_search_args(config: DictConfig) -> list[str]:
+def _diann_search_args(config: DictConfig, *, use_quant: bool, reanalyse: bool) -> list[str]:
     arguments = []
     if config.diann.gen_lib:
         arguments.append("--gen-spec-lib")
-    if config.diann.use_quant:
+    if use_quant:
         arguments.append("--use-quant")
-    if config.diann.reanalyse:
+    if reanalyse:
         arguments.append("--reanalyse")
     return arguments
+
+
+def _quant_dir(config: DictConfig) -> Path:
+    return _diann_search_dir(config) / "quant"
+
+
+def _library_dir(config: DictConfig) -> Path:
+    return _diann_search_dir(config) / "library"
+
+
+def converted_library_path(config: DictConfig) -> Path:
+    """Return DIA-NN's converted copy of the spectral library that every split-search pass reads.
+
+    DIA-NN saves the converted library beside the ``--lib`` path it converts, so the conversion
+    job points ``--lib`` at a symlink to the library inside ``<search_dir>/library/`` and the
+    copy lands there. A converted library lying beside a ``.parquet`` ``--lib`` is not reused,
+    but passing it as ``--lib`` is, with identical search results, so the first-pass tasks and
+    the final pass name it directly instead of each converting the library again.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration naming the search output directory and the library format.
+
+    Returns
+    -------
+    pathlib.Path
+        ``<search_dir>/library/<library name>.skyline.speclib``.
+    """
+    return _library_dir(config) / f"{speclib_path(config).name}.skyline.speclib"
+
+
+def first_pass_dir(config: DictConfig, index: int) -> Path:
+    """Return the output directory of one split first-pass task.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration naming the search output directory.
+    index : int
+        Position of the task's DIA file in the file list, counted from zero like the Submitit
+        array index, so the directory and the task's Submitit log share a number.
+
+    Returns
+    -------
+    pathlib.Path
+        ``<search_dir>/first_pass/<index>``.
+    """
+    return _diann_search_dir(config) / "first_pass" / str(index)
 
 
 def diann_threads() -> int:
@@ -221,31 +307,16 @@ def diann_threads() -> int:
     return len(os.sched_getaffinity(0))
 
 
-def build_diann_command(
+def _diann_arguments(  # noqa: PLR0913  # one argument per flag the passes set differently
     config: DictConfig,
-    raw_files: list[Path],
-    temp_dir: Path | None = None,
+    *,
+    out_dir: Path,
+    library: Path,
+    temp_dir: Path,
+    use_quant: bool,
+    reanalyse: bool,
+    matrices: bool = True,
 ) -> list[str]:
-    """Build the DIA-NN search command.
-
-    Parameters
-    ----------
-    config : omegaconf.DictConfig
-        Configuration for the DIA-NN search command.
-    raw_files : list[pathlib.Path]
-        DIA files to search.
-    temp_dir : pathlib.Path | None
-        Temporary directory override. Uses the search output directory when omitted.
-
-    Returns
-    -------
-    list[str]
-        DIA-NN executable and arguments.
-    """
-    if not raw_files:
-        raise ValueError("DIA-NN search requires at least one DIA file.")
-
-    search_dir = _diann_search_dir(config)
     command = [
         str(config.tools.diann_exe),
         "--qvalue",
@@ -255,15 +326,18 @@ def build_diann_command(
         "--verbose",
         "1",
         "--relaxed-prot-inf",
-        "--matrices",
+    ]
+    if matrices:
+        command.append("--matrices")
+    command += [
         "--out",
-        str(search_dir / "report.tsv"),
+        str(out_dir / "report.tsv"),
         "--temp",
-        str(search_dir if temp_dir is None else temp_dir),
+        str(temp_dir),
         "--out-lib",
-        str(search_dir / "report_lib.tsv"),
+        str(out_dir / "report_lib.tsv"),
         "--lib",
-        str(Path(config.paths.output_dir) / "speclib.tsv"),
+        str(library),
     ]
     for flag, value in (
         ("--mass-acc", config.diann.mass_acc),
@@ -297,11 +371,151 @@ def build_diann_command(
     if config.diann.full_unimod:
         command.append("--full-unimod")
     command.extend(_diann_digest_args(config))
-    command.extend(_diann_search_args(config))
+    command.extend(_diann_search_args(config, use_quant=use_quant, reanalyse=reanalyse))
     command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
+    return command
+
+
+def _diann_command(  # noqa: PLR0913  # one argument per flag the monolithic, first and final passes set differently
+    config: DictConfig,
+    raw_files: list[Path],
+    *,
+    out_dir: Path,
+    library: Path,
+    temp_dir: Path,
+    use_quant: bool,
+    reanalyse: bool,
+) -> list[str]:
+    if not raw_files:
+        raise ValueError("DIA-NN search requires at least one DIA file.")
+    command = _diann_arguments(
+        config, out_dir=out_dir, library=library, temp_dir=temp_dir, use_quant=use_quant, reanalyse=reanalyse
+    )
     for raw_file in raw_files:
         command.extend(("--f", str(raw_file)))
     return command
+
+
+def build_library_conversion_command(config: DictConfig) -> list[str]:
+    """Build the DIA-NN command that converts the library once for a split search.
+
+    The flags of a first-pass task without a DIA file and without ``--matrices``: DIA-NN loads
+    the library, reannotates it against the FASTA, saves the converted copy beside ``--lib``
+    (the symlink in ``<search_dir>/library/``) and exits.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration for the DIA-NN search command.
+
+    Returns
+    -------
+    list[str]
+        DIA-NN executable and arguments.
+    """
+    library_dir = _library_dir(config)
+    return _diann_arguments(
+        config,
+        out_dir=library_dir,
+        library=library_dir / speclib_path(config).name,
+        temp_dir=_quant_dir(config),
+        use_quant=False,
+        reanalyse=False,
+        matrices=False,
+    )
+
+
+def build_diann_command(config: DictConfig, raw_files: list[Path]) -> list[str]:
+    """Build the DIA-NN command that searches every DIA file in one process.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration for the DIA-NN search command.
+    raw_files : list[pathlib.Path]
+        DIA files to search.
+
+    Returns
+    -------
+    list[str]
+        DIA-NN executable and arguments.
+    """
+    search_dir = _diann_search_dir(config)
+    return _diann_command(
+        config,
+        raw_files,
+        out_dir=search_dir,
+        library=speclib_path(config),
+        temp_dir=search_dir,
+        use_quant=bool(config.diann.use_quant),
+        reanalyse=bool(config.diann.reanalyse),
+    )
+
+
+def build_first_pass_command(config: DictConfig, raw_file: Path, index: int) -> list[str]:
+    """Build the DIA-NN command of one split first-pass task.
+
+    The task carries the flags of ``build_diann_command`` minus ``--reanalyse``, searches a
+    single file, and leaves its ``.quant`` file in the quant directory shared with the final
+    pass. ``--lib`` names the converted library the conversion job wrote, so the task loads it in
+    seconds and writes no library copy of its own.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration for the DIA-NN search command.
+    raw_file : pathlib.Path
+        The one DIA file this task searches.
+    index : int
+        Position of ``raw_file`` in the DIA file list, counted from zero.
+
+    Returns
+    -------
+    list[str]
+        DIA-NN executable and arguments.
+    """
+    task_dir = first_pass_dir(config, index)
+    return _diann_command(
+        config,
+        [raw_file],
+        out_dir=task_dir,
+        library=converted_library_path(config),
+        temp_dir=_quant_dir(config),
+        use_quant=False,
+        reanalyse=False,
+    )
+
+
+def build_final_pass_command(config: DictConfig, raw_files: list[Path]) -> list[str]:
+    """Build the DIA-NN command that assembles the split first passes.
+
+    This is ``build_diann_command`` over all files with ``--use-quant`` forced on and ``--temp``
+    pointing at the quant directory the first-pass tasks filled, so DIA-NN skips per-file
+    quantification and proceeds to the cross-run stages, writing the normal ``report.*`` into
+    the search directory. It reads the converted library of the conversion job.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration for the DIA-NN search command.
+    raw_files : list[pathlib.Path]
+        Every DIA file the first-pass tasks searched, in file-list order.
+
+    Returns
+    -------
+    list[str]
+        DIA-NN executable and arguments.
+    """
+    search_dir = _diann_search_dir(config)
+    return _diann_command(
+        config,
+        raw_files,
+        out_dir=search_dir,
+        library=converted_library_path(config),
+        temp_dir=_quant_dir(config),
+        use_quant=True,
+        reanalyse=bool(config.diann.reanalyse),
+    )
 
 
 def _read_diann_version(diann_exe: Path) -> str:
@@ -449,6 +663,16 @@ def read_dia_files(config: DictConfig) -> list[Path]:
     return files
 
 
+def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
+    SpecLibFormat(str(config.speclib.output_format))
+    inputs: list[tuple[str, Path]] = []
+    if config.speclib.binding_model is not None:
+        inputs.append(("binding model", Path(config.speclib.binding_model)))
+    if config.speclib.ref_binders is not None:
+        inputs.append(("reference binders", Path(config.speclib.ref_binders)))
+    return inputs
+
+
 def _static_inputs(
     config: DictConfig, steps: tuple[DiaSearchStep, ...]
 ) -> tuple[list[tuple[str, Path]], list[Path], list[Path]]:
@@ -462,8 +686,9 @@ def _static_inputs(
         static_paths.extend(("HDF input", hdf_file) for hdf_file in hdf_files)
     if DiaSearchStep.EXTEND_FASTA in steps:
         static_paths.append(("reference FASTA", Path(config.paths.reference_fasta)))
-    if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
-        static_paths.append(("binding model", Path(config.speclib.binding_model)))
+        static_paths.extend(("contaminant FASTA", Path(path)) for path in config.paths.contaminants)
+    if DiaSearchStep.SPECLIB in steps:
+        static_paths.extend(_speclib_inputs(config))
     raw_files: list[Path] = []
     if DiaSearchStep.SEARCH in steps:
         if config.speclib.mode == SpecLibMode.TRYPTIC:
@@ -495,7 +720,7 @@ def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str
     if first is DiaSearchStep.SEARCH:
         return (
             ("extended FASTA", output_dir / "extended.fasta"),
-            ("spectral library", output_dir / "speclib.tsv"),
+            ("spectral library", speclib_path(config)),
         )
     if first is DiaSearchStep.ANALYSIS:
         return (
@@ -503,6 +728,19 @@ def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str
             ("DIA-NN report", _diann_search_dir(config) / "report.parquet"),
         )
     return ()
+
+
+def _assert_split_search_pinned(config: DictConfig) -> None:
+    unpinned = [key for key in ("mass_acc", "mass_acc_ms1", "scan_window") if float(config.diann[key]) == 0]
+    if unpinned:
+        raise ValueError(
+            "diann.split_first_pass requires explicit non-zero "
+            + ", ".join(f"diann.{key}" for key in unpinned)
+            + ". DIA-NN optimises a zero value on the first file it sees, which in a split search is a "
+            "different file for every first-pass task, so the tasks would search with tolerances that "
+            "disagree with each other and with the final pass; and with --mass-acc alone DIA-NN fixes "
+            "MS1 accuracy at 20 ppm unless --mass-acc-ms1 is given."
+        )
 
 
 def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]) -> tuple[list[Path], list[Path]]:
@@ -521,6 +759,8 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DiaSearchStep, ...]
         HDF inputs and DIA inputs discovered during preflight.
     """
     static_inputs, hdf_files, raw_files = _static_inputs(config, steps)
+    if DiaSearchStep.SEARCH in steps and config.diann.split_first_pass:
+        _assert_split_search_pinned(config)
     for description, path in static_inputs:
         if not path.is_file():
             raise FileNotFoundError(f"Missing {description}: {path}")
@@ -567,19 +807,43 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
         config.paths.predictions,
         Path(config.paths.reference_fasta),
         output_path,
+        float(config.filter.min_score),
         FilterOptions(
-            score_min=float(config.filter.min_score),
             use_anchor_bags=True,
-            use_mass_equiv=bool(config.filter.mass_equiv),
-            require_full_coverage=bool(config.filter.require_full_coverage),
+            mass_equiv=bool(config.filter.mass_equiv),
+            mass_equiv_max_substitutions=int(config.filter.mass_equiv_max_substitutions),
+            require_full_coverage=CoverageScope(str(config.filter.require_full_coverage)),
+            remove_precursor_penalty=bool(config.filter.remove_precursor_penalty),
+            sibling_requires_precursor_fit=bool(config.filter.sibling_requires_precursor_fit),
+            min_length=int(config.filter.min_length) if config.filter.min_length is not None else None,
+            max_length=int(config.filter.max_length) if config.filter.max_length is not None else None,
+            canonical_prefixes=tuple(str(prefix) for prefix in config.filter.canonical_prefixes),
         ),
+        contaminant_paths=[Path(path) for path in config.paths.contaminants],
     )
-    logger.info("Wrote {} novel peptides to {}.", result.stats.appended, output_path)
+    stats = result.stats
+    logger.info(
+        "Spectra: seen={} | skipped_no_candidate={} | discarded_canonical={} | discarded_contaminant={} | "
+        "explained_noncanonical={} | unexplained={} | appended={} (novel={}, noncanonical={}, "
+        "noncanonical_bag_only={}).",
+        stats.spectra,
+        stats.skipped_no_candidate,
+        stats.discarded_canonical,
+        stats.discarded_contaminant,
+        stats.explained_noncanonical,
+        stats.unexplained,
+        stats.appended,
+        stats.appended_novel,
+        stats.appended_noncanonical,
+        stats.appended_noncanonical_bag_only,
+    )
+    logger.info("Wrote {} novel peptides to {}.", stats.appended, output_path)
 
 
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     """Run the PEP 723 spectral-library generator."""
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
+    library = speclib_path(config)
     command = [
         "uv",
         "run",
@@ -590,7 +854,9 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
         "--output-dir",
         str(config.paths.output_dir),
         "--output-name",
-        "speclib.tsv",
+        library.name,
+        "--output-format",
+        library.suffix.removeprefix("."),
         "--mode",
         str(config.speclib.mode),
         "--hla-threshold",
@@ -612,6 +878,8 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     ]
     if config.speclib.binding_model is not None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
+    if config.speclib.ref_binders is not None:
+        command.extend(("--ref-binders", str(config.speclib.ref_binders)))
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     subprocess.run(command, cwd=repository_root, check=True, env=environment)  # noqa: S603
 
@@ -624,6 +892,48 @@ def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     search_dir.mkdir(parents=True)
     subprocess.run(  # noqa: S603
         build_diann_command(config, raw_files),
+        check=True,
+        env=diann_environment(config),
+    )
+
+
+def _run_library_conversion_job(config: DictConfig) -> None:
+    """Convert the spectral library once so every split-search pass can load the converted copy."""
+    library_dir = _library_dir(config)
+    library_dir.mkdir(parents=True)
+    _quant_dir(config).mkdir(exist_ok=True)
+    library = speclib_path(config)
+    (library_dir / library.name).symlink_to(library.resolve())
+    subprocess.run(  # noqa: S603
+        build_library_conversion_command(config),
+        check=True,
+        env=diann_environment(config),
+    )
+    converted = converted_library_path(config)
+    if not converted.is_file():
+        raise FileNotFoundError(f"DIA-NN did not write the converted library: {converted}")
+
+
+def _run_first_pass_job(config: DictConfig, raw_file: Path, index: int) -> None:
+    """Search one DIA file in a Submitit array task and leave its ``.quant`` file for the final pass."""
+    task_dir = first_pass_dir(config, index)
+    task_dir.mkdir(parents=True)
+    subprocess.run(  # noqa: S603
+        build_first_pass_command(config, raw_file, index),
+        check=True,
+        env=diann_environment(config),
+    )
+
+
+def _run_final_pass_job(config: DictConfig, raw_files: list[Path]) -> None:
+    """Assemble the first-pass ``.quant`` files into the search report."""
+    report = _diann_search_dir(config) / "report.parquet"
+    if report.exists():
+        raise FileExistsError(f"DIA-NN report already exists: {report}")
+    quant_dir = _quant_dir(config)
+    logger.info("Final pass over {} quant files in {}.", len(list(quant_dir.glob("*.quant"))), quant_dir)
+    subprocess.run(  # noqa: S603
+        build_final_pass_command(config, raw_files),
         check=True,
         env=diann_environment(config),
     )
@@ -749,7 +1059,8 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     try:
         for step in steps:
             dependency_ids = () if previous_job_id is None else (previous_job_id,)
-            executor = submitit_executor(resolved.workflow.stages[step.value].launcher, dependency_ids)
+            launcher = resolved.workflow.stages[step.value].launcher
+            executor = submitit_executor(launcher, dependency_ids)
             if step is DiaSearchStep.INFERENCE:
                 jobs = executor.map_array(
                     _run_inference_job,
@@ -758,6 +1069,21 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
                     hdf_files,
                 )
                 job_id = _array_job_id(jobs, step)
+            elif step is DiaSearchStep.SEARCH and resolved.diann.split_first_pass:
+                conversion_id = _base_job_id(executor.submit(_run_library_conversion_job, resolved))
+                job_ids["search_library_conversion"] = conversion_id
+                logger.info("Submitted {} library conversion as SLURM job {}.", step.value, conversion_id)
+                first_passes = submitit_executor(launcher, (conversion_id,)).map_array(
+                    _run_first_pass_job,
+                    [resolved] * len(raw_files),
+                    raw_files,
+                    list(range(len(raw_files))),
+                )
+                first_pass_id = _array_job_id(first_passes, step)
+                job_ids["search_first_pass"] = first_pass_id
+                logger.info("Submitted {} first pass as SLURM array {}.", step.value, first_pass_id)
+                final_executor = submitit_executor(launcher, (first_pass_id,))
+                job_id = _base_job_id(final_executor.submit(_run_final_pass_job, resolved, raw_files))
             elif step is DiaSearchStep.SEARCH:
                 job_id = _base_job_id(executor.submit(_run_search_job, resolved, raw_files))
             else:

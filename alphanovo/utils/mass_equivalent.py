@@ -2,9 +2,11 @@
 
 De novo sequencing can confuse mass-equivalent amino acid combinations:
 single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
-pairs (e.g. AD <-> EG). This module generates all single-substitution
-mass-equivalent variants of a peptide and can check them against a set of
-known sequences or a FASTA proteome.
+pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
+(predicted D -> reference N, predicted E -> reference Q). This module
+generates the mass-equivalent variants of a peptide, optionally composing
+several substitutions, and can check them against a set of known sequences or
+a FASTA proteome.
 """
 
 from collections import defaultdict
@@ -59,6 +61,12 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
     replace it. Both sides are I/L-normalized, since I and L are indistinguishable
     by mass, so lookups work directly on normalized peptides.
 
+    Deamidation reversions are included one-directionally: a predicted D or E
+    may be a deamidated N or Q (a deamidated residue is mass-identical to its
+    acidic counterpart, so the model transcribes it as D/E), hence D -> N and
+    E -> Q. The reverse direction is excluded - an unmodified N or Q weighs
+    0.984 Da less than D or E, so a predicted N/Q is never a reference D/E.
+
     Returns
     -------
     dict[str, tuple[str, ...]]
@@ -70,31 +78,13 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
         equivalent = normalize_peptide_sequence(replacement)
         if fragment != equivalent:
             table[fragment].add(equivalent)
+    table["D"].add("N")
+    table["E"].add("Q")
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
 
-def generate_variants(
-    peptide: str,
-    swap_table: dict[str, tuple[str, ...]],
-) -> set[str]:
-    """Generate all single-substitution mass-equivalent variants.
-
-    Walks the peptide once and looks up the 1- and 2-residue fragment at each
-    position, rather than scanning the whole swap table per position.
-
-    Parameters
-    ----------
-    peptide : str
-        Peptide sequence (upper-case, I/L-normalized).
-    swap_table : dict[str, tuple[str, ...]]
-        Swap table from :func:`build_swap_table`.
-
-    Returns
-    -------
-    set[str]
-        Variant sequences, I/L-normalized, excluding the original.
-    """
-    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
+def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Apply every table substitution once, at every position."""
     variants: set[str] = set()
     length = len(peptide)
     for pos in range(length):
@@ -113,6 +103,79 @@ def generate_variants(
     return variants
 
 
+def generate_variants(
+    peptide: str,
+    swap_table: dict[str, tuple[str, ...]],
+    max_substitutions: int = 1,
+) -> set[str]:
+    """Generate mass-equivalent variants of a peptide.
+
+    Walks the peptide once per substitution round and looks up the 1- and
+    2-residue fragment at each position, rather than scanning the whole swap
+    table per position. Rounds beyond the first are applied to the variants
+    produced by the previous round, so a reference peptide differing by several
+    independent confusions is still reached -- a doubly deamidated peptidoform,
+    or a sequence carrying both a deamidation and an N/GG confusion. The variant
+    count grows steeply with the depth, so callers searching large panels should
+    raise it deliberately.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence (upper-case, I/L-normalized).
+    swap_table : dict[str, tuple[str, ...]]
+        Swap table from :func:`build_swap_table`.
+    max_substitutions : int
+        Number of substitutions that may be composed. Must be at least 1.
+
+    Returns
+    -------
+    set[str]
+        Variant sequences, I/L-normalized, excluding the original.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+    >>> table = build_swap_table()
+    >>> "VEIIANDQGNR" in generate_variants("VEIIANDQGDR", table)
+    True
+    >>> "VEIIANNQGNR" in generate_variants("VEIIANDQGDR", table)
+    False
+    >>> "VEIIANNQGNR" in generate_variants("VEIIANDQGDR", table, max_substitutions=2)
+    True
+    """
+    if max_substitutions < 1:
+        raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
+    variants: set[str] = set()
+    seen = {peptide}
+    frontier = {peptide}
+    for _ in range(max_substitutions):
+        frontier = {v for current in frontier for v in _single_substitution_variants(current, swap_table)} - seen
+        if not frontier:
+            break
+        seen |= frontier
+        variants |= frontier
+    return variants
+
+
+def _closing_bracket(modified: str, start: int) -> int:
+    """Index of the bracket closing the token opened at ``start``.
+
+    Modification names may themselves contain brackets, such as ring locants in
+    ``Azabicyclo[3.1.0]``, so the first ``]`` is not necessarily the token's end.
+    """
+    depth = 0
+    for index in range(start, len(modified)):
+        if modified[index] == "[":
+            depth += 1
+        elif modified[index] == "]":
+            depth -= 1
+            if depth == 0:
+                return index
+    raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
+
+
 def _modified_token_residue(token: str) -> str:
     """Return the modified residue encoded by an alphabase-style token."""
     if "@" not in token:
@@ -126,31 +189,37 @@ def _modified_token_residue(token: str) -> str:
     raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
 
 
-def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
+def generate_modified_mass_equivalent_variants(modified: str, max_substitutions: int = 2) -> set[str]:
     """Generate mass-equivalent variants from a modified peptide string.
 
     Carbamidomethylated cysteine is expanded independently into ``CG`` and
     ``GC`` at each modified site. Other residue-specific modification tokens are
     restored to their underlying amino acid, so ``[Oxidation@M]`` contributes
-    ``M`` instead of being stripped.
+    ``M`` instead of being stripped. Every carbamidomethyl site requires one
+    conversion; no variant is returned when their number exceeds the depth limit.
 
     Parameters
     ----------
     modified : str
         Detokenized peptide containing bracketed modification tokens such as
         ``PEP[Carbamidomethyl@C][Oxidation@M]IDE``.
+    max_substitutions : int
+        Maximum number of carbamidomethyl-site conversions. Must be at least 1.
 
     Returns
     -------
     set[str]
-        All generated variants.
+        Generated variants within the conversion limit.
 
     Raises
     ------
     ValueError
         If a bracketed modification token is malformed or does not encode a
-        residue/terminal location.
+        residue/terminal location, or the substitution limit is less than 1.
     """
+    if max_substitutions < 1:
+        raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    conversions = 0
     alternatives: list[tuple[str, ...]] = []
     index = 0
     while index < len(modified):
@@ -160,14 +229,15 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
             index += 1
             continue
 
-        end = modified.find("]", index + 1)
-        if end == -1:
-            raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
+        end = _closing_bracket(modified, index)
         token = modified[index + 1 : end]
         if token == CAM_MODIFICATION:
+            conversions += 1
             alternatives.append(("CG", "GC"))
         else:
             alternatives.append((_modified_token_residue(token),))
         index = end + 1
 
+    if conversions > max_substitutions:
+        return set()
     return {"".join(parts) for parts in product(*alternatives)}

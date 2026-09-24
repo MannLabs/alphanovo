@@ -71,13 +71,14 @@ tools:
 
 filter:
   min_score: 0.9
-  require_full_coverage: true
+  require_full_coverage: all
   mass_equiv: true
 
 speclib:
   mode: hla
   hla_threshold: 0.9
   binding_model: null
+  ref_binders: null
   min_len: 8
   max_len: 14
   charge_min: 1
