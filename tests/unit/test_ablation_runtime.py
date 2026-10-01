@@ -21,7 +21,7 @@ CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 def runtime_config(tmp_path):
     def make_config(name="baseline", *overrides):
         with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG_DIR)):
-            cfg = compose(config_name="train", overrides=[f"+ablations={name}", *overrides])
+            cfg = compose(config_name="train", overrides=[f"+ablations/training={name}", *overrides])
         cfg.compute.n_workers = 0
         cfg.compute.accelerator = "cpu"
         cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")

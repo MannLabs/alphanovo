@@ -35,7 +35,7 @@ debug:
   limit_val_batches: 2
 
 logs:
-  prefix: ./logs/ablations/smoke/quick
+  prefix: ./logs/ablations/training/smoke/quick
   level: INFO
   log_every_n_steps: 1
   wandb:

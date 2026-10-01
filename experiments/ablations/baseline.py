@@ -48,8 +48,8 @@ def session_overrides(manifest: dict, *, resumed: bool) -> list[str]:
         Overrides shared by each allocation of this reference run.
     """
     return [
-        "+ablations=baseline",
-        "+ablations/production=reference",
+        "+ablations/training=baseline",
+        "+ablations/training/production=reference",
         f"logs.path={manifest['output_root']}",
         f"logs.wandb.id={manifest['wandb_id']}",
         f"training.resume_from_checkpoint={'auto' if resumed else 'none'}",
@@ -207,7 +207,7 @@ def submit(
 ) -> None:
     """Submit the approved reference baseline, not the ablation sweep."""
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    output_root = validate_output_root(output_root or REPOSITORY / f"logs/ablations/reference/{timestamp}")
+    output_root = validate_output_root(output_root or REPOSITORY / f"logs/ablations/training/reference/{timestamp}")
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "control.log")
     export_reference(output_root)

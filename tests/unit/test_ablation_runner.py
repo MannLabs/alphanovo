@@ -61,7 +61,7 @@ def test_proof_rejects_restart_or_unverified_state(runner, proof, change):
         runner.verify_proof(path)
 
 
-def test_variants_are_only_named_flat_configs(runner):
+def test_variants_are_only_named_training_configs(runner):
     names = runner.variant_names()
     assert names == [
         "baseline",
@@ -108,6 +108,8 @@ def test_runner_uses_two_processes_and_only_then_reports_success(runner, tmp_pat
     monkeypatch.setattr(runner, "source_digest", lambda: "frozen" if not calls else "modified")
     runner.run_smoke("baseline", "quick", tmp_path, ["training.seed.random_seed=42"])
     assert len(calls) == 2
+    assert all("+ablations/training=baseline" in command for command, _ in calls)
+    assert all("+ablations/training/smoke=quick" in command for command, _ in calls)
     assert "ablation.runtime.require_resume=false" in calls[0][0]
     assert "ablation.runtime.require_resume=true" in calls[1][0]
     assert "training.resume_from_checkpoint=none" in calls[0][0]
@@ -138,15 +140,15 @@ def test_existing_smoke_outputs_are_never_overwritten(runner, tmp_path):
 
 def test_training_command_uses_all_slurm_ranks(runner, monkeypatch):
     monkeypatch.setenv("SLURM_NTASKS", "8")
-    command = runner.training_command(["+ablations=baseline"])
+    command = runner.training_command(["+ablations/training=baseline"])
     assert command[:2] == ["srun", "--ntasks=8"]
-    assert "+ablations=baseline" in command
+    assert "+ablations/training=baseline" in command
 
 
 @pytest.mark.parametrize("tasks", [4, 8])
 def test_slurm_training_grants_each_rank_access_to_all_allocated_gpus(runner, monkeypatch, tasks):
     monkeypatch.setenv("SLURM_NTASKS", str(tasks))
-    command = runner.training_command(["+ablations=baseline"])
+    command = runner.training_command(["+ablations/training=baseline"])
     assert f"--ntasks={tasks}" in command
     assert "--gpu-bind=none" in command
     assert "--gres-flags=allow-task-sharing" in command

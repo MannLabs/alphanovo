@@ -33,7 +33,7 @@ debug:
   limit_val_batches: 2
 
 logs:
-  prefix: ./logs/ablations/smoke/resume_short
+  prefix: ./logs/ablations/training/smoke/resume_short
   level: INFO
   log_every_n_steps: 10
   wandb:

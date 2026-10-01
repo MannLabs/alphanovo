@@ -10,4 +10,3 @@ data:
   training_data_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_ptmsplit/train
 training:
   max_epochs: 10
-

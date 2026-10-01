@@ -25,8 +25,8 @@ def baseline_manifest(tmp_path):
 def test_baseline_overrides_do_not_compress_scientific_schedule(control, baseline_manifest):
     fresh = control.session_overrides(baseline_manifest, resumed=False)
     resumed = control.session_overrides(baseline_manifest, resumed=True)
-    assert "+ablations=baseline" in fresh
-    assert "+ablations/production=reference" in fresh
+    assert "+ablations/training=baseline" in fresh
+    assert "+ablations/training/production=reference" in fresh
     assert "training.resume_from_checkpoint=none" in fresh
     assert "ablation.runtime.require_resume=false" in fresh
     assert "training.resume_from_checkpoint=auto" in resumed

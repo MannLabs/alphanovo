@@ -110,7 +110,7 @@ compute:
   num_nodes: 1
 
 logs:
-  prefix: ./logs/ablations
+  prefix: ./logs/ablations/training
   path: ${logs.prefix}/${ablation.name}/seed_${training.seed.random_seed}
   wandb:
     name: ${ablation.name}-seed${training.seed.random_seed}

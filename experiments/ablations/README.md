@@ -2,7 +2,7 @@
 
 ## Baseline
 
-The [baseline](base.yaml) follows the recorded configuration of AlphaNovo run
+The [baseline](training/base.yaml) follows the recorded configuration of AlphaNovo run
 [410748](https://forge.coreweave.com/wandb/BorgwardtLab/alphapeptseq/runs/410748).
 It trains on the MetaPTCM v0.8.3 PTM split with PeptDeep expansion and validates
 on a fixed *Monodelphis domestica* dataset.
@@ -23,8 +23,8 @@ The primary study is six models: the baseline above and these five ablations.
 
 | Component and change | Why |
 | --- | --- |
-| [RoPE: off](rope_off.yaml) | Measure the contribution of mass-aware attention. |
-| [Precursor pseudopeaks: both off](pseudo_none.yaml) | Test the value of precursor-mass anchors. |
-| [Auxiliary losses: both off](loss_ce_only.yaml) | Measure the combined value of fragment and composition supervision over token cross-entropy alone. |
-| [Decoder direction: C-to-N only](direction_c_to_n_train.yaml) | Measure the benefit of the joint directional model. |
-| [Training-data expansion: off](bootstrap_none.yaml) | Measure the combined value of observed-noise and PeptDeep expansion over observed-only training. |
+| [RoPE: off](training/rope_off.yaml) | Measure the contribution of mass-aware attention. |
+| [Precursor pseudopeaks: both off](training/pseudo_none.yaml) | Test the value of precursor-mass anchors. |
+| [Auxiliary losses: both off](training/loss_ce_only.yaml) | Measure the combined value of fragment and composition supervision over token cross-entropy alone. |
+| [Decoder direction: C-to-N only](training/direction_c_to_n_train.yaml) | Measure the benefit of the joint directional model. |
+| [Training-data expansion: off](training/bootstrap_none.yaml) | Measure the combined value of observed-noise and PeptDeep expansion over observed-only training. |

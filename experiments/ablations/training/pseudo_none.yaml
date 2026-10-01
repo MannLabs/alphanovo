@@ -10,4 +10,3 @@ model:
   precursor_encoding:
     encoder_pseudo_peak: false
     encoder_pseudo_peak_charge2: false
-

@@ -23,7 +23,7 @@ Overrides = Annotated[list[str] | None, typer.Option("--override", help="Additio
 
 def variant_names() -> list[str]:
     """Return the stable sorted list of named scientific configurations."""
-    return sorted(path.stem for path in DIRECTORY.glob("*.yaml") if path.stem != "base")
+    return sorted(path.stem for path in (DIRECTORY / "training").glob("*.yaml") if path.stem != "base")
 
 
 def variant_from_index(index: int) -> str:
@@ -176,7 +176,12 @@ def run_smoke(variant: str, profile: str, output_root: Path, overrides: list[str
     destination.mkdir(parents=True)
     configure_logging(destination / "smoke.log")
     fingerprint = source_digest()
-    shared = [f"+ablations={variant}", f"+ablations/smoke={profile}", *overrides, f"logs.path={destination}"]
+    shared = [
+        f"+ablations/training={variant}",
+        f"+ablations/training/smoke={profile}",
+        *overrides,
+        f"logs.path={destination}",
+    ]
     for resumed in (False, True):
         logger.info("Starting {} session for {}", "resumed" if resumed else "fresh", variant)
         train_session(shared, resumed=resumed)
@@ -201,7 +206,12 @@ def run_resume_session(session_index: int, output_root: Path, overrides: list[st
         raise ValueError("Resume session index must be zero or one.")
     destination = validate_output_root(output_root) / "baseline"
     manifest_path = destination / "session-manifest.json"
-    shared = ["+ablations=baseline", "+ablations/smoke=resume_short", *overrides, f"logs.path={destination}"]
+    shared = [
+        "+ablations/training=baseline",
+        "+ablations/training/smoke=resume_short",
+        *overrides,
+        f"logs.path={destination}",
+    ]
     manifest = {"variant": "baseline", "profile": "resume_short", "source_digest": source_digest(), "overrides": shared}
     if session_index == 0:
         destination.mkdir(parents=True, exist_ok=False)
@@ -221,7 +231,7 @@ def run_resume_session(session_index: int, output_root: Path, overrides: list[st
 def smoke(
     variant: Annotated[str, typer.Option()] = "baseline",
     profile: Annotated[str, typer.Option()] = "quick",
-    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/smoke/quick"),
+    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/training/smoke/quick"),
     override: Overrides = None,
 ) -> None:
     """Smoke one named ablation in two separate training processes."""
@@ -231,7 +241,7 @@ def smoke(
 @app.command()
 def smoke_matrix(
     index: Annotated[int | None, typer.Option()] = None,
-    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/smoke/quick"),
+    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/training/smoke/quick"),
     override: Overrides = None,
 ) -> None:
     """Smoke one array task; omitted index reads SLURM_ARRAY_TASK_ID."""
@@ -242,7 +252,7 @@ def smoke_matrix(
 
 @app.command()
 def resume_smoke(
-    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/smoke/resume_short"),
+    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/training/smoke/resume_short"),
     override: Overrides = None,
 ) -> None:
     """Run two short baseline sessions within one suitable allocation."""
@@ -252,7 +262,7 @@ def resume_smoke(
 @app.command()
 def resume_session(
     session_index: Annotated[int, typer.Option()],
-    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/smoke/resume_short"),
+    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/training/smoke/resume_short"),
     override: Overrides = None,
 ) -> None:
     """Run one of two baseline sessions in a separate development allocation."""
@@ -261,7 +271,7 @@ def resume_session(
 
 @app.command()
 def submit_smoke(
-    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/smoke"),
+    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/training/smoke"),
     environment: Annotated[Path, typer.Option()] = REPOSITORY / ".venv",
     partition: Annotated[str, typer.Option()] = "gpudev",
     gres: Annotated[str, typer.Option()] = "gpu:b200:4",

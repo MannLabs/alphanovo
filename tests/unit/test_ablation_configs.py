@@ -23,7 +23,7 @@ CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
 def _compose(name, *overrides):
     with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG_DIR)):
-        return compose(config_name="train", overrides=[f"+ablations={name}", *overrides])
+        return compose(config_name="train", overrides=[f"+ablations/training={name}", *overrides])
 
 
 @pytest.fixture(scope="module", params=VARIANTS)
@@ -84,10 +84,10 @@ def test_studies_have_stable_resumption_paths(study_config):
     assert cfg.ablation.runtime.session_steps is None
     assert cfg.ablation.runtime.require_resume is False
     assert cfg.ablation.runtime.verify_restoration is True
-    assert cfg.logs.prefix == "./logs/ablations"
-    assert cfg.logs.path == f"./logs/ablations/{name}/seed_3407"
-    assert cfg.training.checkpoint.model_save_folder_path == f"./logs/ablations/{name}/seed_3407/checkpoints/"
-    assert _compose(name, "training.seed.random_seed=3408").logs.path == f"./logs/ablations/{name}/seed_3408"
+    assert cfg.logs.prefix == "./logs/ablations/training"
+    assert cfg.logs.path == f"./logs/ablations/training/{name}/seed_3407"
+    assert cfg.training.checkpoint.model_save_folder_path == f"./logs/ablations/training/{name}/seed_3407/checkpoints/"
+    assert _compose(name, "training.seed.random_seed=3408").logs.path == f"./logs/ablations/training/{name}/seed_3408"
     assert cfg.logs.wandb.id == f"ablation-{name}-seed3407"
     assert cfg.logs.comet.enable is False
 
@@ -201,7 +201,7 @@ def test_ce_only_disables_auxiliary_objectives():
 @pytest.mark.parametrize("name", VARIANTS)
 def test_quick_smoke_keeps_each_study_model_and_dataset(name):
     study = _compose(name)
-    smoke = _compose(name, "+ablations/smoke=quick")
+    smoke = _compose(name, "+ablations/training/smoke=quick")
     for key in ("model", "augmentation", "preprocessing"):
         assert OmegaConf.to_container(smoke[key], resolve=True) == OmegaConf.to_container(study[key], resolve=True)
     assert OmegaConf.to_container(smoke.training.multi_objective, resolve=True) == OmegaConf.to_container(
@@ -229,14 +229,14 @@ def test_quick_smoke_keeps_each_study_model_and_dataset(name):
     assert smoke.training.checkpoint.every_n_train_steps == 1
     assert smoke.training.checkpoint.save_top_k == 1
     assert smoke.ablation.runtime.session_steps == 2
-    assert smoke.logs.path == f"./logs/ablations/smoke/quick/{name}/seed_3407"
+    assert smoke.logs.path == f"./logs/ablations/training/smoke/quick/{name}/seed_3407"
     assert smoke.logs.wandb.enable is False
     assert smoke.logs.comet.enable is False
     assert smoke.logs.csv.enable is True
 
 
 def test_restart_smoke_keeps_full_update_schedule_and_paths():
-    cfg = _compose("baseline", "+ablations/smoke=resume_short")
+    cfg = _compose("baseline", "+ablations/training/smoke=resume_short")
     assert cfg.training.max_steps == 58144
     assert cfg.training.max_epochs == 9
     assert cfg.training.warmup_iters == 1000
@@ -259,7 +259,7 @@ def test_restart_smoke_keeps_full_update_schedule_and_paths():
         cfg.data.validation_data_path
         == f"{DATA_ROOT}/v0.8.3_holdout10/validation_deleaked_by_species/Monodelphis_domestica"
     )
-    assert cfg.logs.path == "./logs/ablations/smoke/resume_short/baseline/seed_3407"
+    assert cfg.logs.path == "./logs/ablations/training/smoke/resume_short/baseline/seed_3407"
     assert cfg.logs.wandb.enable is False
     assert cfg.logs.comet.enable is False
     assert cfg.logs.csv.enable is True
@@ -270,8 +270,8 @@ def test_restart_smoke_keeps_full_update_schedule_and_paths():
     assert cfg.data.context_path == reference.data.context_path
     override = _compose(
         "baseline",
-        "+ablations/smoke=resume_short",
-        "logs.prefix=./logs/ablations/custom_smoke",
+        "+ablations/training/smoke=resume_short",
+        "logs.prefix=./logs/ablations/training/custom_smoke",
     )
     assert override.compute.devices == 4
-    assert override.logs.path == "./logs/ablations/custom_smoke/baseline/seed_3407"
+    assert override.logs.path == "./logs/ablations/training/custom_smoke/baseline/seed_3407"
