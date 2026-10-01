@@ -253,6 +253,7 @@ class TrainingMixin:
         model_params = {
             "dim_model": self.config.model.dim_model,
             "decode_direction": self.config.model.decode_direction,
+            "decoder_directions": tuple(self.config.model.decoder_directions),
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,
@@ -350,7 +351,10 @@ class TrainingMixin:
 
         mo_cfg = self.config.training.multi_objective
         frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
-        requires_fragment_labels = train_paths is not None and frag_enabled
+        annotation_mask_enabled = (
+            augmentation_config.enabled and augmentation_config.peak_mask_mode == "annotation_aware"
+        )
+        requires_fragment_labels = train_paths is not None and (frag_enabled or annotation_mask_enabled)
 
         if requires_fragment_labels and self.config.data.dataset_type != "streaming":
             raise ValueError(
@@ -358,10 +362,9 @@ class TrainingMixin:
                 "InMemoryDataset does not support peak field columns."
             )
 
+        # Collation validates complete annotation triplets even when only masking consumes the labels.
         train_peak_field_columns = (
-            ("fragment_types", "fragment_charges", "fragment_numbers")
-            if train_paths is not None and frag_enabled
-            else ()
+            ("fragment_types", "fragment_charges", "fragment_numbers") if requires_fragment_labels else ()
         )
 
         self.datamodule = DeNovoDataModule(

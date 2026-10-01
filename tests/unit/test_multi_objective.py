@@ -113,6 +113,82 @@ def mo_model(tiny_model_kwargs, mock_trainer):
     return model
 
 
+@pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
+def test_single_direction_composition_trains_only_available_decoder(
+    tiny_model_kwargs, mock_trainer, create_test_batch, direction
+):
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "decoder_directions": (direction,),
+            "decode_direction": direction,
+            "multi_objective_config": _mo_config(contrastive=False, fragment_annotation=False, composition=True),
+        }
+    )
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    assert tuple(model.decoder_composition_heads) == (direction,)
+    loss = model.training_step(create_test_batch(batch_size=2, n_peaks=10))
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert any(parameter.grad is not None for parameter in model.decoder_composition_heads[direction].parameters())
+    assert any(parameter.grad is not None for parameter in model.encoder_composition_head.parameters())
+
+
+@pytest.mark.parametrize("corruptions", [False, True])
+def test_c_to_n_only_contrastive_uses_canonical_peptides(
+    tiny_model_kwargs, mock_trainer, create_test_batch, corruptions
+):
+    config = _mo_config(fragment_annotation=False)
+    config["contrastive"]["corruptions"]["enabled"] = corruptions
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "decoder_directions": ("c_to_n",),
+            "decode_direction": "c_to_n",
+            "multi_objective_config": config,
+        }
+    )
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    captured = []
+
+    def capture_peptide(_module, args):
+        captured.append(args[0])
+
+    handle = model.peptide_encoder.register_forward_pre_hook(capture_peptide)
+    loss = model.training_step(batch)
+    handle.remove()
+    assert torch.equal(captured[0], batch["gt_tokens"])
+    assert len(captured) == (2 if corruptions else 1)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert any(parameter.grad is not None for parameter in model.contrastive_loss.parameters())
+
+
+@pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
+def test_single_direction_fragment_retrieval_trains_available_decoder(
+    tiny_model_kwargs, mock_trainer, create_annotated_test_batch, direction
+):
+    config = _mo_config(contrastive=False)
+    config["fragment_annotation"]["retrieval_enabled"] = True
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "decoder_directions": (direction,),
+            "decode_direction": direction,
+            "multi_objective_config": config,
+        }
+    )
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    loss = model.training_step(create_annotated_test_batch(batch_size=2, n_peaks=10))
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert any(parameter.grad is not None for parameter in model.fragment_annotation_head.parameters())
+
+
 @pytest.fixture
 def contrastive_routing_inputs(alphabet):
     """Create deterministic inputs for contrastive routing tests."""

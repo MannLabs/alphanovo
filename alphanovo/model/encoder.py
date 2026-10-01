@@ -71,8 +71,9 @@ class SpectrumEncoder(torch.nn.Module):
     rope_lambda_min : float, optional
         Minimum wavelength for RoPE frequency schedule. Default: 1e-5.
     partial_rotary_factor : float, optional
-        Fraction of head dimensions that receive RoPE (0, 1]. The remaining
-        dimensions are position-free content channels. Default: 1.0 (full RoPE).
+        Fraction of head dimensions that receive RoPE in [0, 1]. Zero removes
+        mass rotation while keeping the peak embeddings and pseudo-peaks.
+        Default: 1.0 (full RoPE).
 
     Attributes
     ----------
@@ -154,6 +155,9 @@ class SpectrumEncoder(torch.nn.Module):
     ) -> None:
         """Initialize a SpectrumEncoder."""
         super().__init__()
+
+        if not 0.0 <= partial_rotary_factor <= 1.0:
+            raise ValueError(f"partial_rotary_factor must be in [0, 1], got {partial_rotary_factor}")
 
         if varlen and not _FLASH_ATTN_AVAILABLE:
             raise ImportError("flash-attn is required when varlen=True. Install with: pip install flash-attn")

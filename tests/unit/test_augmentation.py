@@ -380,6 +380,107 @@ class TestAugmentationConfig:
             AugmentationConfig(mz_jitter_sigma_ppm=-1.0)
 
 
+@pytest.fixture
+def annotation_mask_config():
+    return {
+        "enabled": True,
+        "peak_mask_mode": "annotation_aware",
+        "peak_mask_prob": None,
+        "peak_mask_min_peaks": 1,
+        "peak_mask_intensity_bin_edges": [0.25],
+        "peak_mask_intensity_keep_probs": [0.8, 0.9],
+        "peak_mask_noise_keep_probs": [0.2, 0.6],
+        "peak_mask_target_keep_rate": 0.5,
+    }
+
+
+class TestAnnotationAwarePeakMask:
+    def test_annotation_and_raw_intensity_bins_determine_dropout(self, annotation_mask_config):
+        pipeline = build_augmentation(AugmentationConfig.from_mapping(annotation_mask_config))
+        intensities = np.array([0.4, 0.5, 1.0, 0.4, 0.5, 1.0])
+        fields = {"fragment_types": np.array([98, 121, 98, 255, 255, 255])}
+
+        probabilities = pipeline.transforms[0]._drop_probabilities(intensities, fields)
+
+        # Drop weights total two; the target removes three peaks in expectation.
+        np.testing.assert_allclose(probabilities, [1 / 3, 1 / 6, 1 / 6, 1, 2 / 3, 2 / 3])
+
+    def test_annotation_mask_keeps_annotations_and_audit_fields_aligned(self, annotation_mask_config):
+        annotation_mask_config.update(
+            peak_mask_intensity_keep_probs=[1.0, 1.0],
+            peak_mask_noise_keep_probs=[0.0, 0.0],
+            peak_mask_target_keep_rate=0.5,
+        )
+        pipeline = build_augmentation(AugmentationConfig.from_mapping(annotation_mask_config))
+        mzs = np.array([100, 200, 300, 400], dtype=np.float32)
+        intensities = np.ones(4, dtype=np.float32)
+        fields = {
+            "fragment_types": np.array([98, 255, 121, 255]),
+            "fragment_charges": np.array([1, 255, 2, 255]),
+            "fragment_numbers": np.array([3, 255, 4, 255]),
+            "audit_weights": np.array([0.125, 0.25, 0.5, 0.75]),
+        }
+
+        out_mzs, out_intensities, out_fields = pipeline(mzs, intensities, fields)
+
+        np.testing.assert_array_equal(out_mzs, [100, 300])
+        np.testing.assert_allclose(out_intensities, [np.sqrt(0.5), np.sqrt(0.5)])
+        np.testing.assert_array_equal(out_fields["fragment_types"], [98, 121])
+        np.testing.assert_array_equal(out_fields["fragment_charges"], [1, 2])
+        np.testing.assert_array_equal(out_fields["fragment_numbers"], [3, 4])
+        np.testing.assert_array_equal(out_fields["audit_weights"], [0.125, 0.5])
+
+    @pytest.mark.parametrize("peak_count", [1, 4])
+    def test_missing_annotations_fail_even_at_minimum_peak_count(self, annotation_mask_config, peak_count):
+        pipeline = build_augmentation(AugmentationConfig.from_mapping(annotation_mask_config))
+        with pytest.raises(ValueError, match="fragment_types"):
+            pipeline(np.arange(peak_count), np.ones(peak_count), {})
+
+    def test_misaligned_annotations_fail(self, annotation_mask_config):
+        pipeline = build_augmentation(AugmentationConfig.from_mapping(annotation_mask_config))
+        with pytest.raises(ValueError, match="one value per peak"):
+            pipeline(np.arange(4), np.ones(4), {"fragment_types": np.array([98])})
+
+    @pytest.mark.parametrize(
+        "missing_field",
+        [
+            "peak_mask_intensity_bin_edges",
+            "peak_mask_intensity_keep_probs",
+            "peak_mask_noise_keep_probs",
+            "peak_mask_target_keep_rate",
+        ],
+    )
+    def test_missing_empirical_config_fails(self, annotation_mask_config, missing_field):
+        annotation_mask_config.pop(missing_field)
+        with pytest.raises(ValueError, match="requires"):
+            AugmentationConfig.from_mapping(annotation_mask_config)
+
+    def test_unreachable_target_fails(self, annotation_mask_config):
+        annotation_mask_config.update(
+            peak_mask_intensity_keep_probs=[1.0, 1.0],
+            peak_mask_noise_keep_probs=[1.0, 1.0],
+        )
+        pipeline = build_augmentation(AugmentationConfig.from_mapping(annotation_mask_config))
+        with pytest.raises(ValueError, match="cannot reach"):
+            pipeline(np.arange(4), np.ones(4), {"fragment_types": np.array([98, 121, 255, 255])})
+
+    @pytest.mark.parametrize(
+        ("field", "value", "message"),
+        [
+            ("peak_mask_mode", "intensity_aware", "Unsupported"),
+            ("peak_mask_prob", 0.1, "does not accept prob"),
+            ("peak_mask_intensity_bin_edges", [0.5, 0.25], "one more value|strictly increasing"),
+            ("peak_mask_intensity_keep_probs", [0.8], "one more value"),
+            ("peak_mask_noise_keep_probs", [0.2, 1.1], r"in \[0, 1\]"),
+            ("peak_mask_target_keep_rate", 0.0, r"in \(0, 1\]"),
+        ],
+    )
+    def test_invalid_empirical_config_fails(self, annotation_mask_config, field, value, message):
+        annotation_mask_config[field] = value
+        with pytest.raises(ValueError, match=message):
+            AugmentationConfig.from_mapping(annotation_mask_config)
+
+
 class TestTrainingOnlyGating:
     @pytest.mark.parametrize(("match_mode", "load_eval_windows"), [("ppm", False), ("window", True)])
     def test_augmentation_only_on_train(self, match_mode, load_eval_windows):

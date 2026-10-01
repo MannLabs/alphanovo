@@ -1323,10 +1323,10 @@ class TestJointDecoderCheckpoint:
 
         assert checkpoint["alphanovo_decoder_directions"] == ("n_to_c", "c_to_n")
 
-    def test_single_decoder_checkpoint_is_rejected(self, tiny_model_kwargs):
+    def test_checkpoint_without_decoder_metadata_is_rejected(self, tiny_model_kwargs):
         model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
 
-        with pytest.raises(ValueError, match="not a joint bidirectional"):
+        with pytest.raises(ValueError, match=r"has no .* metadata"):
             model.validate_checkpoint_decoder_directions({})
 
     def test_incomplete_joint_architecture_is_rejected(self, tiny_model_kwargs):
