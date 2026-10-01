@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: loss_no_composition
+
+training:
+  multi_objective:
+    composition:
+      enabled: false
+

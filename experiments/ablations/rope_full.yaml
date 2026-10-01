@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: rope_full
+
+model:
+  partial_rotary_factor: 1.0
+

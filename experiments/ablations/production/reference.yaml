@@ -1,0 +1,14 @@
+# @package _global_
+
+ablation:
+  runtime:
+    session_seconds: 79200
+    session_steps: null
+    require_resume: false
+    verify_restoration: true
+
+logs:
+  wandb:
+    name: baseline-reference-410748
+    notes: Recorded hero configuration reproduction; exact shuffled data continuation across allocations.
+    tags: [alphanovo, baseline-reference, hero-410748, v083_ptmsplit]

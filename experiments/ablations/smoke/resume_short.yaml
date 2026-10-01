@@ -1,0 +1,54 @@
+# @package _global_
+ablation:
+  runtime:
+    session_seconds: 180
+    session_steps: null
+
+data:
+  hf_streaming:
+    shuffle_buffer_size: 4096
+
+loaders:
+  train_batch_size: 16
+  val_batch_size: 16
+
+compute:
+  accelerator: gpu
+  devices: 4
+  num_nodes: 1
+  n_workers: 2
+
+training:
+  accumulate_grad_batches: 1
+  val_check_interval: 0.00005
+  full_validation_inference: true
+  num_sanity_val_steps: 0
+  checkpoint:
+    every_n_train_steps: 50
+    save_top_k: 1
+
+debug:
+  enable: true
+  limit_train_batches: null
+  limit_val_batches: 2
+
+logs:
+  prefix: ./logs/ablations/smoke/resume_short
+  level: INFO
+  log_every_n_steps: 10
+  wandb:
+    enable: false
+  comet:
+    enable: false
+  csv:
+    enable: true
+  tb:
+    enable: false
+  model_summary:
+    enable: false
+  memory_usage:
+    enable: false
+  grad_check:
+    enable: false
+  system_resource_logger: false
+  rich_progress_bar: false

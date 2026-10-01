@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: augmentation_none
+
+augmentation:
+  enabled: false
+

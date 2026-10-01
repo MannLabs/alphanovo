@@ -1,0 +1,18 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: pseudo_none_no_retrieval
+
+model:
+  precursor_encoding:
+    encoder_pseudo_peak: false
+    encoder_pseudo_peak_charge2: false
+training:
+  multi_objective:
+    fragment_annotation:
+      weight: 0.15
+      retrieval_enabled: false
+

@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: rope_off_no_retrieval
+
+model:
+  partial_rotary_factor: 0.0
+training:
+  multi_objective:
+    fragment_annotation:
+      weight: 0.15
+      retrieval_enabled: false
+

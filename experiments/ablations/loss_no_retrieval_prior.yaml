@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: loss_no_retrieval_prior
+
+training:
+  multi_objective:
+    fragment_annotation:
+      retrieval_prior_scale: 0.0
+
