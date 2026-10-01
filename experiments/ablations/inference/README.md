@@ -70,3 +70,6 @@ omit the final `0` to run the remaining direction tasks with capped concurrency.
 Adapt the partition and GPU type to the site. The wrapper uses an existing
 environment and requires an allocated SLURM job. Completed result directories
 are never overwritten.
+
+To queue evaluations behind running training jobs and smoke each inference
+profile first, use the [deferred pilot](DEFERRED.md).
