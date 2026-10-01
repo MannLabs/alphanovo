@@ -61,6 +61,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
+- Record source fingerprints as provenance metadata; do not gate checkpoint resumption on a repository-wide digest. Keep checks of restored training state and run settings.
 
 ## Git commits and pull requests
 

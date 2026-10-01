@@ -56,19 +56,38 @@ def test_requeue_only_when_incomplete_and_only_the_current_job(control, monkeypa
         control.continue_job(2000, 58144, "54321")
 
 
-def test_modified_source_never_starts_or_requeues_training(control, tmp_path, monkeypatch, baseline_manifest):
+@pytest.mark.parametrize("resumed", [False, True])
+def test_source_changes_do_not_block_baseline_continuation(control, tmp_path, monkeypatch, baseline_manifest, resumed):
+    baseline_manifest["job_id"] = "12345"
     (tmp_path / "manifest.json").write_text(json.dumps(baseline_manifest))
+    folder = tmp_path / "checkpoints"
+    folder.mkdir()
+    if resumed:
+        torch.save(
+            {"global_step": 40, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
+        )
+    calls = []
+    requeues = []
+
+    def train(overrides, *, resumed):
+        calls.append((overrides, resumed))
+        torch.save(
+            {"global_step": 42, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
+        )
+
     monkeypatch.setattr(control, "source_digest", lambda: "modified")
-    monkeypatch.setattr(control.subprocess, "run", lambda *args, **kwargs: pytest.fail("No command may run"))
-    with pytest.raises(RuntimeError, match="source"):
-        control.run_session(tmp_path, requeue=False)
+    monkeypatch.setattr(control, "train_session", train)
+    monkeypatch.setattr(control, "continue_job", lambda *args: requeues.append(args))
+    control.run_session(tmp_path, requeue=True)
+    assert calls == [(control.session_overrides(baseline_manifest, resumed=resumed), resumed)]
+    assert requeues == [(42, 58144, "12345")]
+    assert json.loads((tmp_path / "manifest.json").read_text())["source_digest"] == "frozen"
 
 
 @pytest.mark.parametrize("field", ["output_root", "target_steps"])
 def test_manifest_mismatch_never_starts_training(control, tmp_path, monkeypatch, baseline_manifest, field):
     baseline_manifest[field] = str(tmp_path / "other") if field == "output_root" else 2
     (tmp_path / "manifest.json").write_text(json.dumps(baseline_manifest))
-    monkeypatch.setattr(control, "source_digest", lambda: "frozen")
     monkeypatch.setattr(control, "train_session", lambda *args, **kwargs: pytest.fail("No training may run"))
     with pytest.raises(ValueError, match="manifest"):
         control.run_session(tmp_path, requeue=False)

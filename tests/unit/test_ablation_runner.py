@@ -105,6 +105,7 @@ def test_runner_uses_two_processes_and_only_then_reports_success(runner, tmp_pat
         write_validation(destination, int(resumed))
 
     monkeypatch.setattr(runner.subprocess, "run", train)
+    monkeypatch.setattr(runner, "source_digest", lambda: "frozen" if not calls else "modified")
     runner.run_smoke("baseline", "quick", tmp_path, ["training.seed.random_seed=42"])
     assert len(calls) == 2
     assert "ablation.runtime.require_resume=false" in calls[0][0]
@@ -114,6 +115,7 @@ def test_runner_uses_two_processes_and_only_then_reports_success(runner, tmp_pat
     assert all("training.seed.random_seed=42" in command for command, _ in calls)
     assert all(kwargs["check"] for _, kwargs in calls)
     report = json.loads((tmp_path / "baseline/smoke-report.json").read_text())
+    assert report["source_digest"] == "frozen"
     assert report["restored_step"] == 2
     assert report["final_step"] == 4
 
@@ -172,13 +174,30 @@ def test_cross_allocation_sessions_preserve_identity_and_verify_resume(runner, t
         write_validation(destination, int(resumed))
 
     monkeypatch.setattr(runner.subprocess, "run", train)
+    monkeypatch.setattr(runner, "source_digest", lambda: "frozen" if not calls else "modified")
     runner.run_resume_session(0, tmp_path, [])
     assert not (tmp_path / "baseline/smoke-report.json").exists()
     runner.run_resume_session(1, tmp_path, [])
     report = json.loads((tmp_path / "baseline/smoke-report.json").read_text())
+    assert report["source_digest"] == "frozen"
     assert report["restored_step"] == 3
     assert report["final_step"] == 6
     assert "ablation.runtime.require_resume=true" in calls[1]
+
+
+@pytest.mark.parametrize("field", ["variant", "profile", "overrides"])
+def test_cross_allocation_sessions_reject_changed_run_settings(runner, tmp_path, monkeypatch, field):
+    calls = []
+    monkeypatch.setattr(runner, "train_session", lambda *args, **kwargs: calls.append((args, kwargs)))
+    runner.run_resume_session(0, tmp_path, [])
+    path = tmp_path / "baseline/session-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest[field] = ["training.seed.random_seed=7"] if field == "overrides" else "other"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(RuntimeError, match="configuration"):
+        runner.run_resume_session(1, tmp_path, [])
+    assert len(calls) == 1
+    assert not (tmp_path / "baseline/smoke-report.json").exists()
 
 
 def test_second_allocation_cannot_silently_start_fresh(runner, tmp_path):

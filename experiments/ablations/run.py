@@ -147,9 +147,7 @@ def train_session(shared: list[str], *, resumed: bool) -> None:
 
 
 def write_report(destination: Path, manifest: dict) -> None:
-    """Emit success only after restart, source, and validation checks pass."""
-    if source_digest() != manifest["source_digest"]:
-        raise RuntimeError("Smoke source changed while training; rerun against a stable implementation.")
+    """Emit success only after restart and validation checks pass."""
     report = {**manifest, **verify_proof(destination / "resume.jsonl"), "validation": validation_proof(destination)}
     (destination / "smoke-report.json").write_text(json.dumps(report, indent=2) + "\n")
     logger.info("Smoke passed: resumed at {} and advanced to {}", report["restored_step"], report["final_step"])
@@ -208,8 +206,11 @@ def run_resume_session(session_index: int, output_root: Path, overrides: list[st
     if session_index == 0:
         destination.mkdir(parents=True, exist_ok=False)
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-    elif json.loads(manifest_path.read_text()) != manifest:
-        raise RuntimeError("Resume allocation source or overrides differ from the first session.")
+    else:
+        recorded = json.loads(manifest_path.read_text())
+        if any(recorded[key] != manifest[key] for key in ("variant", "profile", "overrides")):
+            raise RuntimeError("Resume allocation configuration differs from the first session.")
+        manifest = recorded
     configure_logging(destination / "smoke.log")
     train_session(shared, resumed=session_index == 1)
     if session_index == 1:
