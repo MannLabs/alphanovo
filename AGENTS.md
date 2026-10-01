@@ -54,6 +54,8 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 Keep training ablation configurations under `experiments/ablations/training/` and inference comparisons under `experiments/ablations/inference/`. Inference comparisons load the exact selected checkpoint with its training architecture; select inference decoders through `inference.decoder_directions`. Require explicit dataset provenance for measurement comparisons, especially isolation-window metadata.
 
+Run a bounded smoke for each ablation before its full study. Make full SLURM submissions depend on successful smoke jobs, including checkpoint restart checks for training.
+
 ## SLURM jobs
 
 - Never cancel or modify jobs you did not submit.

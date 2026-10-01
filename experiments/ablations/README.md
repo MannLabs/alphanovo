@@ -29,6 +29,8 @@ The primary study is six models: the baseline above and these five ablations.
 | [Decoder direction: C-to-N only](training/direction_c_to_n_train.yaml) | Measure the benefit of the joint directional model. |
 | [Training-data expansion: off](training/bootstrap_none.yaml) | Measure the combined value of observed-noise and PeptDeep expansion over observed-only training. |
 
+Training commands: [training/README.md](training/README.md).
+
 ## Inference comparisons
 
 These reuse the trained checkpoints and require no additional training.
