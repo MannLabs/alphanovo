@@ -19,9 +19,9 @@ CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 
 @pytest.fixture
 def runtime_config(tmp_path):
-    def make_config(name="baseline"):
+    def make_config(name="baseline", *overrides):
         with initialize_config_dir(version_base="1.3", config_dir=str(CONFIG_DIR)):
-            cfg = compose(config_name="train", overrides=[f"+ablations={name}"])
+            cfg = compose(config_name="train", overrides=[f"+ablations={name}", *overrides])
         cfg.compute.n_workers = 0
         cfg.compute.accelerator = "cpu"
         cfg.training.checkpoint.model_save_folder_path = str(tmp_path / "checkpoints")
@@ -34,9 +34,9 @@ def runtime_config(tmp_path):
 
 @pytest.fixture
 def training_runtime(runtime_config):
-    def make_runtime(name="baseline"):
+    def make_runtime(name="baseline", *overrides):
         runtime = TrainingMixin()
-        runtime.config = runtime_config(name)
+        runtime.config = runtime_config(name, *overrides)
         runtime.alphabet = Alphabet()
         return runtime
 
@@ -44,11 +44,14 @@ def training_runtime(runtime_config):
 
 
 @pytest.mark.parametrize(
-    ("variant", "expected"),
-    [("direction_n_to_c_train", ("n_to_c",)), ("direction_c_to_n_train", ("c_to_n",))],
+    ("variant", "overrides", "expected"),
+    [
+        ("baseline", ("model.decoder_directions=[n_to_c]", "model.decode_direction=n_to_c"), ("n_to_c",)),
+        ("direction_c_to_n_train", (), ("c_to_n",)),
+    ],
 )
-def test_runtime_passes_selected_decoder_directions(training_runtime, monkeypatch, variant, expected):
-    runtime = training_runtime(variant)
+def test_runtime_passes_selected_decoder_directions(training_runtime, monkeypatch, variant, overrides, expected):
+    runtime = training_runtime(variant, *overrides)
     monkeypatch.setattr("alphanovo.runtime.mixins.AlphaNovo", lambda **params: params)
 
     model_params = runtime._initialize_alphanovo_model()
@@ -57,9 +60,15 @@ def test_runtime_passes_selected_decoder_directions(training_runtime, monkeypatc
     assert model_params["decode_direction"] == expected[0]
 
 
-@pytest.mark.parametrize("variant", ["loss_ce_only", "loss_no_fragment"])
-def test_runtime_preserves_annotations_for_augmentation_without_fragment_loss(training_runtime, variant):
-    runtime = training_runtime(variant)
+@pytest.mark.parametrize(
+    ("variant", "overrides"),
+    [
+        ("loss_ce_only", ()),
+        ("baseline", ("training.multi_objective.fragment_annotation.enabled=false",)),
+    ],
+)
+def test_runtime_preserves_annotations_for_augmentation_without_fragment_loss(training_runtime, variant, overrides):
+    runtime = training_runtime(variant, *overrides)
     runtime.initialize_data_module(train_paths="/unused/train")
 
     assert runtime.datamodule.train_peak_field_columns == ("fragment_types", "fragment_charges", "fragment_numbers")

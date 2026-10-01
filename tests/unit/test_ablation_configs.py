@@ -12,33 +12,10 @@ from alphanovo.dataset.augmentation import AugmentationConfig
 VARIANTS = (
     "baseline",
     "rope_off",
-    "rope_full",
-    "rope_quarter",
     "pseudo_none",
-    "pseudo_z1_only",
-    "pseudo_z2_only",
     "loss_ce_only",
-    "loss_no_fragment",
-    "loss_no_composition",
-    "loss_no_ion_ce",
-    "loss_no_charge_ce",
-    "loss_no_open_set",
-    "loss_no_retrieval",
-    "loss_no_retrieval_prior",
-    "direction_n_to_c_train",
     "direction_c_to_n_train",
     "bootstrap_none",
-    "bootstrap_observed_noise",
-    "rope_off_pseudo_none",
-    "rope_off_no_retrieval",
-    "pseudo_none_no_retrieval",
-    "direction_n_to_c_no_bootstrap",
-    "direction_c_to_n_no_bootstrap",
-    "augmentation_none",
-    "augmentation_uniform",
-    "token_dropout_none",
-    "peaks_150",
-    "geometry_parity_z1",
 )
 DATA_ROOT = "/dais/fs/scratch/mleb/alphanovo/metaptcm"
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
@@ -64,12 +41,9 @@ def test_studies_keep_validation_update_budget_and_optimizer(study_config):
         == f"{DATA_ROOT}/v0.8.3_holdout10/validation_deleaked_by_species/Monodelphis_domestica"
     )
     assert cfg.data.context_path == f"{DATA_ROOT}/v0.8.3_holdout10/tto/context.json"
-    if name in {"bootstrap_none", "direction_n_to_c_no_bootstrap", "direction_c_to_n_no_bootstrap"}:
+    if name == "bootstrap_none":
         assert cfg.data.training_data_path == f"{DATA_ROOT}/v0.8.3_ptmsplit/train"
         assert cfg.training.max_epochs == 10
-    elif name == "bootstrap_observed_noise":
-        assert cfg.data.training_data_path == f"{DATA_ROOT}/v0.8.3_ptmsplit/train_baseline_bootstrap_5"
-        assert cfg.training.max_epochs == 9
     else:
         assert cfg.data.training_data_path == f"{DATA_ROOT}/v0.8.3_ptmsplit/train_peptdeep_bootstrap_5"
         assert cfg.training.max_epochs == 9
@@ -132,8 +106,7 @@ def test_studies_supply_valid_architecture_and_augmentation(study_config):
     assert len(cfg.model.decoder_directions) == len(set(cfg.model.decoder_directions))
     assert cfg.model.context_conditioning.enabled is False
     assert cfg.model.precursor_encoding.include_rt is False
-    if cfg.model.cross_attn_geometry_mode == "parity":
-        assert cfg.model.precursor_encoding.encoder_pseudo_peak_charge2 is False
+    assert cfg.model.cross_attn_geometry_mode == "multislope"
     aug = AugmentationConfig.from_mapping(OmegaConf.to_container(cfg.augmentation, resolve=True))
     assert math.isfinite(aug.intensity_noise_sigma)
     assert math.isfinite(aug.mz_jitter_sigma_ppm)
@@ -144,14 +117,7 @@ def test_studies_supply_valid_architecture_and_augmentation(study_config):
     [
         ("baseline", 0.5, True, True, True),
         ("rope_off", 0.0, True, True, True),
-        ("rope_full", 1.0, True, True, True),
-        ("rope_quarter", 0.25, True, True, True),
         ("pseudo_none", 0.5, False, False, True),
-        ("pseudo_z1_only", 0.5, True, False, True),
-        ("pseudo_z2_only", 0.5, False, True, True),
-        ("rope_off_pseudo_none", 0.0, False, False, True),
-        ("rope_off_no_retrieval", 0.0, True, True, False),
-        ("pseudo_none_no_retrieval", 0.5, False, False, False),
     ],
 )
 def test_rope_pseudopeak_and_retrieval_controls_compose(name, factor, z1, z2, retrieval):
@@ -163,40 +129,10 @@ def test_rope_pseudopeak_and_retrieval_controls_compose(name, factor, z1, z2, re
 
 
 @pytest.mark.parametrize(
-    ("name", "removed"),
-    [
-        ("loss_no_ion_ce", "ion_weight"),
-        ("loss_no_charge_ce", "charge_weight"),
-        ("loss_no_open_set", "open_set_weight"),
-        ("loss_no_retrieval", "retrieval_weight"),
-        ("rope_off_no_retrieval", "retrieval_weight"),
-        ("pseudo_none_no_retrieval", "retrieval_weight"),
-    ],
-)
-def test_loss_removals_preserve_surviving_point_zero_five_coefficients(name, removed):
-    cfg = _compose(name)
-    fragment = cfg.training.multi_objective.fragment_annotation
-    weights = {
-        key: float(fragment[key]) for key in ("ion_weight", "charge_weight", "open_set_weight", "retrieval_weight")
-    }
-    if not fragment.retrieval_enabled:
-        weights["retrieval_weight"] = 0.0
-    assert weights[removed] == 0.0
-    for key, weight in weights.items():
-        if key != removed:
-            assert fragment.weight * weight / sum(weights.values()) == pytest.approx(0.05)
-    assert cfg.training.multi_objective.composition.weight == 0.2
-
-
-@pytest.mark.parametrize(
     ("name", "directions", "reporting", "corpus", "epochs"),
     [
-        ("direction_n_to_c_train", ["n_to_c"], "n_to_c", "train_peptdeep_bootstrap_5", 9),
         ("direction_c_to_n_train", ["c_to_n"], "c_to_n", "train_peptdeep_bootstrap_5", 9),
         ("bootstrap_none", ["n_to_c", "c_to_n"], "c_to_n", "train", 10),
-        ("bootstrap_observed_noise", ["n_to_c", "c_to_n"], "c_to_n", "train_baseline_bootstrap_5", 9),
-        ("direction_n_to_c_no_bootstrap", ["n_to_c"], "n_to_c", "train", 10),
-        ("direction_c_to_n_no_bootstrap", ["c_to_n"], "c_to_n", "train", 10),
     ],
 )
 def test_direction_and_corpus_controls_keep_matched_split(name, directions, reporting, corpus, epochs):
@@ -207,8 +143,8 @@ def test_direction_and_corpus_controls_keep_matched_split(name, directions, repo
     assert cfg.training.max_epochs == epochs
 
 
-def test_reference_and_uniform_augmentation_preserve_noise_transforms():
-    reference, uniform = _compose("baseline"), _compose("augmentation_uniform")
+def test_reference_augmentation_keeps_annotation_masking_and_noise_transforms():
+    reference = _compose("baseline")
     assert reference.augmentation.peak_mask_mode == "annotation_aware"
     assert reference.augmentation.peak_mask_prob is None
     assert reference.augmentation.peak_mask_target_keep_rate == 0.9
@@ -244,38 +180,22 @@ def test_reference_and_uniform_augmentation_preserve_noise_transforms():
         0.751,
         0.814,
     ]
-    assert uniform.augmentation.peak_mask_mode == "uniform"
-    assert uniform.augmentation.peak_mask_prob == 0.1
-    for key in (
-        "peak_mask_intensity_bin_edges",
-        "peak_mask_intensity_keep_probs",
-        "peak_mask_noise_keep_probs",
-        "peak_mask_target_keep_rate",
-    ):
-        assert uniform.augmentation[key] is None
     for key, expected in (
         ("intensity_noise_sigma", 0.1),
         ("mz_jitter_sigma_ppm", 5.0),
         ("precursor_mz_noise_sigma_ppm", 2.5),
     ):
-        assert reference.augmentation[key] == uniform.augmentation[key] == expected
+        assert reference.augmentation[key] == expected
 
 
-@pytest.mark.parametrize(
-    ("name", "key", "value"),
-    [
-        ("loss_ce_only", "training.multi_objective.enabled", False),
-        ("loss_no_fragment", "training.multi_objective.fragment_annotation.enabled", False),
-        ("loss_no_composition", "training.multi_objective.composition.enabled", False),
-        ("loss_no_retrieval_prior", "training.multi_objective.fragment_annotation.retrieval_prior_scale", 0.0),
-        ("augmentation_none", "augmentation.enabled", False),
-        ("token_dropout_none", "model.token_dropout", 0.0),
-        ("peaks_150", "preprocessing.n_peaks", 150),
-        ("geometry_parity_z1", "model.cross_attn_geometry_mode", "parity"),
-    ],
-)
-def test_remaining_component_controls_have_effective_values(name, key, value):
-    assert OmegaConf.select(_compose(name), key) == value
+def test_ce_only_disables_auxiliary_objectives():
+    reference = _compose("baseline").training.multi_objective
+    assert reference.enabled is True
+    assert reference.fragment_annotation.enabled is True
+    assert reference.fragment_annotation.weight == 0.2
+    assert reference.composition.enabled is True
+    assert reference.composition.weight == 0.2
+    assert _compose("loss_ce_only").training.multi_objective.enabled is False
 
 
 @pytest.mark.parametrize("name", VARIANTS)

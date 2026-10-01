@@ -63,11 +63,15 @@ def test_proof_rejects_restart_or_unverified_state(runner, proof, change):
 
 def test_variants_are_only_named_flat_configs(runner):
     names = runner.variant_names()
-    assert "baseline" in names
-    assert "base" not in names
-    assert "bootstrap_none" in names
-    assert len(names) == len(set(names))
-    assert all("scal" not in name for name in names)
+    assert names == [
+        "baseline",
+        "bootstrap_none",
+        "direction_c_to_n_train",
+        "loss_ce_only",
+        "pseudo_none",
+        "rope_off",
+    ]
+    assert [runner.variant_from_index(index) for index in range(len(names))] == names
 
 
 def test_smoke_refuses_shared_data_output(runner):
