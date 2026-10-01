@@ -1,0 +1,11 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: direction_c_to_n
+  study: directions
+
+inference:
+  decoder_directions: [c_to_n]

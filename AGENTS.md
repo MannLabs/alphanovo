@@ -52,6 +52,8 @@ Avoid adding ad hoc virtualenv, conda, or pip workflows unless explicitly reques
 
 Run Hydra commands from the project root. The `experiments/` directory is added to Hydra's config search path via the `searchpath` directive in each entry-point root (`config/train.yaml`, `config/inference.yaml`), so the relative path `file://experiments` must resolve from the repository root.
 
+Keep training ablation configurations under `experiments/ablations/training/` and inference comparisons under `experiments/ablations/inference/`. Inference comparisons load the exact selected checkpoint with its training architecture; select inference decoders through `inference.decoder_directions`. Require explicit dataset provenance for measurement comparisons, especially isolation-window metadata.
+
 ## SLURM jobs
 
 - Never cancel or modify jobs you did not submit.

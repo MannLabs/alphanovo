@@ -1,0 +1,24 @@
+checkpoints:
+  baseline: ${oc.env:ALPHANOVO_BASELINE_CHECKPOINT}
+
+datasets:
+  - name: Phaeodactylum_tricornutum
+    regime: tryptic
+    path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/validation_deleaked_by_species/Phaeodactylum_tricornutum
+    dataset_type: streaming
+    is_preprocessed: false
+  - name: Chromera_Velia
+    regime: nontryptic
+    path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/validation_deleaked_by_species/Chromera_Velia
+    dataset_type: streaming
+    is_preprocessed: false
+  - name: Oryzias_latipes
+    regime: nontryptic
+    path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/validation_deleaked_by_species/Oryzias_latipes
+    dataset_type: streaming
+    is_preprocessed: false
+  - name: N_crassa
+    regime: phospho
+    path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/validation_deleaked_by_species/N_crassa
+    dataset_type: streaming
+    is_preprocessed: false

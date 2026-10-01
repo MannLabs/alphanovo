@@ -15,7 +15,7 @@ on a fixed *Monodelphis domestica* dataset.
   token dropout 0.2. Contrastive loss is disabled.
 - **Training:** Muon, 58,144 updates, effective batch 8192, seed 3407.
 
-All studies retain the same validation dataset and update budget.
+All training studies retain the same validation dataset and update budget.
 
 ## Ablated components
 
@@ -28,3 +28,15 @@ The primary study is six models: the baseline above and these five ablations.
 | [Auxiliary losses: both off](training/loss_ce_only.yaml) | Measure the combined value of fragment and composition supervision over token cross-entropy alone. |
 | [Decoder direction: C-to-N only](training/direction_c_to_n_train.yaml) | Measure the benefit of the joint directional model. |
 | [Training-data expansion: off](training/bootstrap_none.yaml) | Measure the combined value of observed-noise and PeptDeep expansion over observed-only training. |
+
+## Inference comparisons
+
+These reuse the trained checkpoints and require no additional training.
+
+| Component and change | Why |
+| --- | --- |
+| [Precursor metadata: isolation window vs 50 ppm](inference/metadata_window.yaml) | Measure the advantage of isolation-window metadata using identical spectra, weights, and scoring. |
+| [Decoder selection: N-to-C, C-to-N, pooled](inference/direction_pooled.yaml) | Measure the benefit of pooling at ten beams total: ten for one decoder or five per decoder. |
+| [Evaluation regime: tryptic, nontryptic, phospho, HLA, PTM](inference/holdouts.yaml) | Check whether the training ablations transfer across peptide regimes. |
+
+Setup and commands: [inference/README.md](inference/README.md).

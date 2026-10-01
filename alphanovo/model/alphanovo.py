@@ -196,6 +196,7 @@ class AlphaNovo(
             raise ValueError(f"decoder_directions must be a unique subset of {DECODER_DIRECTIONS!r}.")
         decoder_directions = tuple(direction for direction in DECODER_DIRECTIONS if direction in decoder_directions)
         self.decoder_directions = decoder_directions
+        self.inference_decoder_directions = decoder_directions
         decode_direction = validate_decode_direction(decode_direction)
         if decode_direction not in decoder_directions:
             raise ValueError(

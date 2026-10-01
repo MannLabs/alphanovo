@@ -1,5 +1,6 @@
 """Mixin implementing directional decoding and candidate fusion."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,6 +36,8 @@ class BidirectionalDecodingMixin:
         Direction-specific decoders keyed by ``decoder_directions``.
     - decoder_directions : tuple[DecodeDirection, ...]
         Configured subset of ``DECODER_DIRECTIONS`` in canonical order.
+    - inference_decoder_directions : tuple[DecodeDirection, ...]
+        Transient selection for inference and prediction; leaves training intact.
     - num_return_sequences : int
         Number of fused sequences returned per spectrum for beam decoding,
         at most the configured decoder count times the per-direction beam count.
@@ -54,13 +57,56 @@ class BidirectionalDecodingMixin:
             return canonical_tokens
         return reverse_peptide_token_tensors(canonical_tokens, self.alphabet)
 
+    def _resolve_decoder_directions(self, directions: Sequence[DecodeDirection] | None) -> tuple[DecodeDirection, ...]:
+        """Validate a decoder selection and order it canonically for stable fusion."""
+        if directions is None:
+            return self.decoder_directions
+        if isinstance(directions, str) or not isinstance(directions, Sequence) or not directions:
+            raise ValueError("Inference decoder directions must be a nonempty sequence or None.")
+        if any(direction not in DECODER_DIRECTIONS for direction in directions) or len(set(directions)) != len(
+            directions
+        ):
+            raise ValueError(f"Inference decoder directions must be a unique subset of {DECODER_DIRECTIONS!r}.")
+        unavailable = tuple(direction for direction in directions if direction not in self.decoder_directions)
+        if unavailable:
+            raise ValueError(
+                f"Inference decoder directions {unavailable!r} are unavailable in checkpoint "
+                f"decoder_directions={self.decoder_directions!r}."
+            )
+        return tuple(direction for direction in DECODER_DIRECTIONS if direction in directions)
+
+    def set_inference_decoder_directions(self, directions: Sequence[DecodeDirection] | None) -> None:
+        """Select checkpoint decoders for inference without changing its architecture.
+
+        Parameters
+        ----------
+        directions : sequence of {"n_to_c", "c_to_n"} | None
+            Unique, nonempty selection of trained decoders, or None for all.
+
+        Raises
+        ------
+        ValueError
+            If directions are invalid, absent from the checkpoint, or cannot
+            provide the requested number of returned beam candidates.
+        """
+        resolved = self._resolve_decoder_directions(directions)
+        candidate_count = len(resolved) * self.generation_config.num_beams
+        if self.num_return_sequences > candidate_count:
+            raise ValueError(
+                f"num_return_sequences={self.num_return_sequences} exceeds the fused candidate pool of "
+                f"{candidate_count} sequences from inference decoder directions {resolved!r}."
+            )
+        self.inference_decoder_directions = resolved
+
     def _directional_inference_step(
         self,
         batch: BatchDict,
         *,
         prediction_method: Literal["greedy", "constrained"],
+        decoder_directions: Sequence[DecodeDirection] | None = None,
     ) -> dict[DecodeDirection, InferenceOutput]:
-        """Encode spectra once and run every configured decoder."""
+        """Encode spectra once and run the requested or all trained decoders."""
+        directions = self._resolve_decoder_directions(decoder_directions)
         context = self._get_context(batch)
         encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
             batch["spectra"],
@@ -70,7 +116,7 @@ class BidirectionalDecodingMixin:
         )
 
         outputs: dict[DecodeDirection, InferenceOutput] = {}
-        for direction in self.decoder_directions:
+        for direction in directions:
             decode_kwargs = {
                 "encoder_outputs": encoder_outputs,
                 "encoder_attention_mask": encoder_attention_mask,
@@ -106,6 +152,8 @@ class BidirectionalDecodingMixin:
     def _fuse_direction_outputs(
         self,
         outputs: dict[DecodeDirection, InferenceOutput],
+        *,
+        decoder_directions: Sequence[DecodeDirection] | None = None,
     ) -> InferenceOutput:
         """Merge configured decoders' pools and keep the highest-scoring sequences.
 
@@ -113,9 +161,10 @@ class BidirectionalDecodingMixin:
         prediction; beam (3-D) inputs yield the ``num_return_sequences``
         best candidates across configured directions, sorted by descending score.
         """
-        if set(outputs) != set(self.decoder_directions):
-            raise ValueError(f"Output decoder directions {tuple(outputs)!r} must match {self.decoder_directions!r}.")
-        ordered_outputs = [outputs[direction] for direction in self.decoder_directions]
+        directions = self._resolve_decoder_directions(decoder_directions)
+        if set(outputs) != set(directions):
+            raise ValueError(f"Output decoder directions {tuple(outputs)!r} must match {directions!r}.")
+        ordered_outputs = [outputs[direction] for direction in directions]
         beams = [self._beams_and_scores(output) for output in ordered_outputs]
         max_length = max(prediction.size(-1) for prediction, _, _ in beams)
         pool_prediction = torch.cat(
@@ -125,7 +174,7 @@ class BidirectionalDecodingMixin:
         pool_direction = torch.cat(
             [
                 torch.full_like(confidence, DECODER_DIRECTIONS.index(direction), dtype=torch.long)
-                for direction, (_, confidence, _) in zip(self.decoder_directions, beams, strict=True)
+                for direction, (_, confidence, _) in zip(directions, beams, strict=True)
             ],
             dim=1,
         )
@@ -143,7 +192,7 @@ class BidirectionalDecodingMixin:
         if num_fused > pool_confidence.size(1):
             raise ValueError(
                 f"num_return_sequences={num_fused} exceeds the fused candidate pool of "
-                f"{pool_confidence.size(1)} sequences from configured decode directions."
+                f"{pool_confidence.size(1)} sequences from selected decode directions."
             )
         # Canonical pool order preserves N-to-C tie breaking when both decoders exist.
         order = pool_confidence.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
@@ -179,7 +228,7 @@ class BidirectionalDecodingMixin:
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
     ) -> InferenceOutput:
-        """Run configured decoders and return the highest-scoring merged candidates.
+        """Run selected inference decoders and return the highest-scoring candidates.
 
         All decoders reuse one spectrum-encoder pass. Each direction computes its
         existing confidence score independently; the candidate pools are merged
@@ -190,7 +239,7 @@ class BidirectionalDecodingMixin:
         batch : BatchDict
             Batched spectra, precursors, spectrum indices, and optional targets.
         prediction_method : {"greedy", "constrained"}, optional
-            Decoding strategy used independently by each configured decoder.
+            Decoding strategy used independently by each selected decoder.
 
         Returns
         -------
@@ -202,9 +251,11 @@ class BidirectionalDecodingMixin:
             directional inference method because fused rows may come from
             different decoder coordinate systems.
         """
-        return self._fuse_direction_outputs(
-            self._directional_inference_step(batch, prediction_method=prediction_method)
+        directions = self.inference_decoder_directions
+        outputs = self._directional_inference_step(
+            batch, prediction_method=prediction_method, decoder_directions=directions
         )
+        return self._fuse_direction_outputs(outputs, decoder_directions=directions)
 
     def _log_encoder_gradient_cosine(self, ce_losses: dict[DecodeDirection, torch.Tensor]) -> None:
         """Sample exact encoder-parameter gradient agreement without host synchronization."""
