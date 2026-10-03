@@ -12,7 +12,7 @@ import torch
 from omegaconf import OmegaConf
 from pyarrow import ipc
 
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import MassPrecisionRecall
 from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel, score_predictions
 from experiments.ablations.inference.run import compose_job, file_provenance
@@ -29,8 +29,9 @@ def evaluation_factory(tmp_path, alphabet):
     source.mkdir(parents=True)
     sequences = ["PEPTIDE", "MASS", "PEPTIDE", "PEPTLDE", "ALANINE"]
     identifiers = [10, 11, 12, 13, 14]
+    mods, sites = [""] * len(sequences), [""] * len(sequences)
     arrow = source / "data-00000-of-00001.arrow"
-    table = pa.table({"spec_idx": identifiers, "sequence": sequences})
+    table = pa.table({"spec_idx": identifiers, "sequence": sequences, "mods": mods, "mod_sites": sites})
     with arrow.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
         writer.write_table(table)
     metadata = source.parent / "dataset_info.json"
@@ -44,7 +45,14 @@ def evaluation_factory(tmp_path, alphabet):
         "files": [file_provenance(arrow), file_provenance(metadata)],
     }
 
-    def build(variant="baseline", profile="holdouts", *, reverse=False, negative=False):
+    def build(variant="baseline", profile="holdouts", *, reverse=False, negative=False, modified=False):
+        if modified:
+            sequences[0:2] = ["RNKELNNGRL", "QPEPTIDE"]
+            mods[0:2], sites[0:2] = ["Deamidated@N", "Deamidated@Q"], ["6", "1"]
+            table = pa.table({"spec_idx": identifiers, "sequence": sequences, "mods": mods, "mod_sites": sites})
+            with arrow.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+                writer.write_table(table)
+            dataset["files"][0] = file_provenance(arrow)
         destination = tmp_path / "outputs" / variant / profile / "species"
         destination.mkdir(parents=True)
         checkpoint = destination.parent / "final.ckpt"
@@ -73,15 +81,18 @@ def evaluation_factory(tmp_path, alphabet):
         )
         results = destination / "results"
         results.mkdir()
+        _sequences, targets = BatchConverter(alphabet, truncation_seq_length=None).process_batch(
+            {"sequence": sequences, "mods": mods, "mod_sites": sites}
+        )
         rows = [
             {
                 "spec_idx": identifier,
                 "beam_rank": 0,
-                "truth": str(alphabet.encode(sequence, "", "")),
-                "peptide_prediction": str(alphabet.encode(sequence, "", "")),
+                "truth": str(tokens.tolist()),
+                "peptide_prediction": str(tokens.tolist()),
                 "score": -0.1 if negative and identifier == 14 else 0.8,
             }
-            for identifier, sequence in zip(identifiers, sequences, strict=True)
+            for identifier, tokens in zip(identifiers, targets, strict=True)
         ]
         if reverse:
             rows.reverse()
@@ -90,7 +101,6 @@ def evaluation_factory(tmp_path, alphabet):
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-        targets = [torch.tensor(alphabet.encode(sequence, "", "")) for sequence in sequences]
         scores = torch.tensor([-0.1 if negative and identifier == 14 else 0.8 for identifier in identifiers])
         recall = MassPrecisionRecall(alphabet).compute_unbatched(targets, targets, conf=scores)["pep_recall"]
         (results / "species_metrics.csv").write_text(f",value\ntest/mass_precision_recall_pep_recall,{recall}\n")
@@ -126,6 +136,32 @@ def test_aliases_select_profiles_from_one_baseline_checkpoint(evaluation_factory
     assert panel.reference == "pooled"
     assert panel.metadata["species"]["pooled"]["total_beams"] == 10
     assert panel.metadata["species"]["CN10"]["total_beams"] == 10
+
+
+def test_source_alignment_preserves_raw_backbones_with_deamidation_aliases(evaluation_factory, alphabet):
+    baseline = evaluation_factory(modified=True)
+    removed = evaluation_factory("rope_off", reverse=True)
+    panel = load_aligned_panel({"baseline": baseline, "removed": removed}, name="deamidated")
+    assert panel.backbone_ids[:2].tolist() == ["RNKELNNGRL", "QPEPTLDE"]
+    assert panel.correctness.all()
+    assert alphabet.encode("RNKELNNGRL", "Deamidated@N", "6") == alphabet.encode("RNKELDNGRL", "", "")
+    assert alphabet.encode("QPEPTIDE", "Deamidated@Q", "1") == alphabet.encode("EPEPTIDE", "", "")
+
+
+def test_source_alignment_requires_exact_modification_tokens(evaluation_factory, alphabet):
+    baseline = evaluation_factory(modified=True)
+    record = json.loads(baseline.manifest.read_text())
+    path = Path(record["jobs"][0]["destination"]) / "results/species_predictions.csv"
+    with path.open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    wrong = [alphabet.cls_idx, *alphabet.encode("RNKELNNGRL", "", ""), alphabet.eos_idx]
+    rows[0]["truth"] = rows[0]["peptide_prediction"] = str(wrong)
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(ValueError, match="encoded source reference"):
+        load_aligned_panel({"baseline": baseline}, name="wrong-modification")
 
 
 @pytest.mark.parametrize("failure", ["metric", "source", "configuration", "execution", "missing_row", "truth"])

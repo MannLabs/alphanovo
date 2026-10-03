@@ -10,10 +10,10 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
-import torch
 from omegaconf import OmegaConf
 from pyarrow import ipc
 
+from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
@@ -107,8 +107,8 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
     return matches, references
 
 
-def _source_backbones(dataset: dict) -> dict[int, str]:
-    backbones = {}
+def _source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict[int, str], dict[int, tuple[int, ...]]]:
+    backbones, references = {}, {}
     for identity in dataset["files"]:
         path = Path(identity["path"])
         if not path.is_file():
@@ -120,14 +120,24 @@ def _source_backbones(dataset: dict) -> dict[int, str]:
             continue
         with pa.memory_map(str(path), "r") as handle:
             for batch in ipc.open_stream(handle):
-                for row in batch.select(["spec_idx", "sequence"]).to_pylist():
-                    identifier, sequence = int(row["spec_idx"]), row["sequence"]
+                for row in batch.select(["spec_idx", "sequence", "mods", "mod_sites"]).to_pylist():
+                    identifier = int(row["spec_idx"])
+                    sequence, mods, sites = (
+                        BaseSpectraDataset._normalize_value(row[field]) for field in ("sequence", "mods", "mod_sites")
+                    )
                     if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
                         raise ValueError(f"Invalid or duplicate source reference identity: {identifier}")
                     backbones[identifier] = sequence.replace("I", "L")
+                    # Encoding retains production chemical aliases; decoding cannot recover
+                    # original N/Q backbones after deamidation maps their tokens to D/E.
+                    references[identifier] = (
+                        alphabet.cls_idx,
+                        *alphabet.encode(sequence, mods, sites),
+                        alphabet.eos_idx,
+                    )
     if not backbones:
         raise ValueError("Backbone comparisons require explicit manifested Arrow references.")
-    return backbones
+    return backbones, references
 
 
 def _measurement_settings(config: dict) -> dict:
@@ -211,7 +221,7 @@ def _load_dataset_pair(
 ) -> tuple[list[tuple[str, int]], list[str], np.ndarray, dict]:
     reference_record, _reference_jobs = selections[variants[0]]
     source = next(item for item in reference_record["datasets"] if item["name"] == name)
-    backbones = _source_backbones(source)
+    backbones, source_tokens = _source_references(source, alphabet)
     order = sorted(backbones)
     reference_tokens = None
     measurement = None
@@ -249,9 +259,10 @@ def _load_dataset_pair(
             "config_sha256": jobs[name]["config_sha256"],
         }
     for identifier, tokens in zip(order, reference_tokens, strict=True):
-        decoded = alphabet.decode(torch.tensor(tokens), remove_special_tokens=True, remove_modifications=True)
-        if decoded.replace("I", "L") != backbones[identifier]:
-            raise ValueError(f"Prediction truth differs from the source backbone: {name}/{identifier}")
+        expected = source_tokens[identifier]
+        expected += (alphabet.padding_idx,) * (len(tokens) - len(expected))
+        if tokens != expected:
+            raise ValueError(f"Prediction truth differs from the encoded source reference: {name}/{identifier}")
     return (
         [(name, identifier) for identifier in order],
         [backbones[i] for i in order],

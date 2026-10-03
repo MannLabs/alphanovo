@@ -82,3 +82,25 @@ def test_existing_manifest_cannot_hide_missing_declared_panel_datasets(tmp_path)
     selected = run.InferenceSelection(path, variant="baseline", profile="holdouts")
     with pytest.raises(ValueError, match="declared panel"):
         run.selection_ready(selected, ["first", "missing"])
+
+
+def test_caption_states_resampling_settings_and_reports_pending_comparisons(tmp_path, monkeypatch):
+    pending = [{"family": "training", "panel": "Validation", "variants": ["rope_off_pseudo_none"]}]
+    report = {
+        "complete": False,
+        "pending": pending,
+        "bootstrap": {"replicates": 2000, "seed": 42},
+        "rows": [{"family": "training", "variant": "baseline"}],
+    }
+    source = tmp_path / "analysis.json"
+    source.write_text(json.dumps(report))
+    rendered = []
+    monkeypatch.setattr(run, "render_panels", lambda records, output_root, **kwargs: rendered.extend(records))
+    output = tmp_path / "panels"
+    run.render_analysis(source, output)
+    caption = (output / "caption.md").read_text()
+    assert "2,000" in caption
+    assert "RNG seed 42" in caption
+    assert "training-seed variation is not estimated" in caption
+    assert json.loads((output / "coverage.json").read_text()) == {"complete": False, "pending": pending}
+    assert rendered == report["rows"]

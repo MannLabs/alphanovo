@@ -166,7 +166,8 @@ def render_analysis(path: Path, output_root: Path) -> None:
         )
     caption = (
         "Points show final-checkpoint peptide-recall differences from the stated baseline. "
-        "Intervals are 95% paired peptide-backbone bootstrap percentile intervals, conditional "
+        f"Intervals use {report['bootstrap']['replicates']:,} paired peptide-backbone bootstrap "
+        f"draws (RNG seed {report['bootstrap']['seed']}) and the 95% percentile interval, conditional "
         "on the trained checkpoints; training-seed variation is not estimated. Unmodified "
         "I/L-normalized backbones are resampled together with replacement at the full observed "
         "cluster count, retaining spectrum-weighted point estimates.\n\n"
