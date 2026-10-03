@@ -197,7 +197,7 @@ def test_job_identity_is_recorded_before_releasing_new_array(prepared_task, monk
 
 
 def test_prepare_excludes_existing_baseline_before_creating_artifacts(tmp_path):
-    assert len(run.remaining_variants()) == 5
+    assert len(run.remaining_variants()) == 6
     assert "baseline" not in run.remaining_variants()
     output = tmp_path / "study"
     result = CliRunner().invoke(run.app, ["prepare", "--output-root", str(output), "--variant", "baseline"])

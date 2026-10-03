@@ -1,10 +1,13 @@
 # Training ablations
 
-The existing baseline is reused. The five remaining variants retain 58,144
+The existing baseline is reused. The six ablation variants retain 58,144
 optimizer updates, effective batch size 8,192, and seed 3,407. Each requests the
 baseline's eight-B200 allocation and runs bounded 22-hour sessions within a
 24-hour job limit. A successful incomplete session saves at an optimizer boundary
 and requeues its own array task, retaining checkpoints and W&B/Stonks identities.
+
+The combined RoPE/pseudopeak ablation tests whether the two mass cues compensate
+for each other.
 
 Run the quick smoke matrix first, then prepare full configurations without
 submitting them:

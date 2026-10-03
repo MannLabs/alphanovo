@@ -76,7 +76,8 @@ def test_smoke_retains_architecture_decoders_and_beam_budgets(inputs, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "variant", ["rope_off", "pseudo_none", "loss_ce_only", "direction_c_to_n_train", "bootstrap_none"]
+    "variant",
+    ["rope_off", "pseudo_none", "rope_off_pseudo_none", "loss_ce_only", "direction_c_to_n_train", "bootstrap_none"],
 )
 def test_training_variant_smoke_loads_its_own_architecture(inputs, tmp_path, variant):
     inputs["checkpoints"] = {variant: inputs["checkpoints"]["baseline"]}
@@ -84,8 +85,13 @@ def test_training_variant_smoke_loads_its_own_architecture(inputs, tmp_path, var
     assert len(record["jobs"]) == 1
     config = OmegaConf.create(record["jobs"][0]["config_yaml"])
     assert config.ablation.name == variant
-    assert config.model.partial_rotary_factor == (0.0 if variant == "rope_off" else 0.5)
-    assert config.model.precursor_encoding.encoder_pseudo_peak is (variant != "pseudo_none")
+    assert config.model.partial_rotary_factor == (0.0 if variant in {"rope_off", "rope_off_pseudo_none"} else 0.5)
+    assert config.model.precursor_encoding.encoder_pseudo_peak is (
+        variant not in {"pseudo_none", "rope_off_pseudo_none"}
+    )
+    assert config.model.precursor_encoding.encoder_pseudo_peak_charge2 is (
+        variant not in {"pseudo_none", "rope_off_pseudo_none"}
+    )
     assert list(config.model.decoder_directions) == (
         ["c_to_n"] if variant == "direction_c_to_n_train" else ["n_to_c", "c_to_n"]
     )

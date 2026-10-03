@@ -70,6 +70,7 @@ def test_variants_are_only_named_training_configs(runner):
         "loss_ce_only",
         "pseudo_none",
         "rope_off",
+        "rope_off_pseudo_none",
     ]
     assert [runner.variant_from_index(index) for index in range(len(names))] == names
 

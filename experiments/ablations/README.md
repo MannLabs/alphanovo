@@ -19,12 +19,13 @@ All training studies retain the same validation dataset and update budget.
 
 ## Ablated components
 
-The primary study is six models: the baseline above and these five ablations.
+The study is seven models: the baseline above and these six ablations.
 
 | Component and change | Why |
 | --- | --- |
 | [RoPE: off](training/rope_off.yaml) | Measure the contribution of mass-aware attention. |
 | [Precursor pseudopeaks: both off](training/pseudo_none.yaml) | Test the value of precursor-mass anchors. |
+| [RoPE and precursor pseudopeaks: all off](training/rope_off_pseudo_none.yaml) | Test whether precursor-mass anchors compensate for removing mass-aware attention. |
 | [Auxiliary losses: both off](training/loss_ce_only.yaml) | Measure the combined value of fragment and composition supervision over token cross-entropy alone. |
 | [Decoder direction: C-to-N only](training/direction_c_to_n_train.yaml) | Measure the benefit of the joint directional model. |
 | [Training-data expansion: off](training/bootstrap_none.yaml) | Measure the combined value of observed-noise and PeptDeep expansion over observed-only training. |

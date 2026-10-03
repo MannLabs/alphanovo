@@ -205,7 +205,9 @@ def submission_command(manifest_path: Path, matrix: dict, concurrency: int, afte
 def prepare(
     output_root: Annotated[Path | None, typer.Option()] = None,
     environment: Annotated[Path, typer.Option()] = REPOSITORY / ".venv",
-    variant: Annotated[list[str] | None, typer.Option(help="Repeat to select a subset; defaults to all five.")] = None,
+    variant: Annotated[
+        list[str] | None, typer.Option(help="Repeat to select a subset; defaults to all ablations.")
+    ] = None,
 ) -> None:
     """Prepare reviewable production configurations without submitting jobs."""
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")

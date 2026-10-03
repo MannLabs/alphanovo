@@ -13,6 +13,7 @@ VARIANTS = (
     "baseline",
     "rope_off",
     "pseudo_none",
+    "rope_off_pseudo_none",
     "loss_ce_only",
     "direction_c_to_n_train",
     "bootstrap_none",
@@ -118,6 +119,7 @@ def test_studies_supply_valid_architecture_and_augmentation(study_config):
         ("baseline", 0.5, True, True, True),
         ("rope_off", 0.0, True, True, True),
         ("pseudo_none", 0.5, False, False, True),
+        ("rope_off_pseudo_none", 0.0, False, False, True),
     ],
 )
 def test_rope_pseudopeak_and_retrieval_controls_compose(name, factor, z1, z2, retrieval):
@@ -126,6 +128,23 @@ def test_rope_pseudopeak_and_retrieval_controls_compose(name, factor, z1, z2, re
     assert cfg.model.precursor_encoding.encoder_pseudo_peak is z1
     assert cfg.model.precursor_encoding.encoder_pseudo_peak_charge2 is z2
     assert cfg.training.multi_objective.fragment_annotation.retrieval_enabled is retrieval
+
+
+def test_combined_ablation_changes_only_rope_and_precursor_pseudopeaks():
+    baseline = _compose("baseline")
+    combined = _compose("rope_off_pseudo_none")
+    expected_model = OmegaConf.to_container(baseline.model, resolve=True)
+    expected_model["partial_rotary_factor"] = 0.0
+    expected_model["precursor_encoding"]["encoder_pseudo_peak"] = False
+    expected_model["precursor_encoding"]["encoder_pseudo_peak_charge2"] = False
+    assert OmegaConf.to_container(combined.model, resolve=True) == expected_model
+    for key in ("data", "training", "optimizer", "augmentation", "preprocessing", "loaders", "compute"):
+        expected = OmegaConf.to_container(baseline[key], resolve=True)
+        actual = OmegaConf.to_container(combined[key], resolve=True)
+        if key == "training":
+            expected["checkpoint"].pop("model_save_folder_path")
+            actual["checkpoint"].pop("model_save_folder_path")
+        assert actual == expected
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,15 @@ from typer.testing import CliRunner
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-VARIANTS = {"baseline", "rope_off", "pseudo_none", "loss_ce_only", "direction_c_to_n_train", "bootstrap_none"}
+VARIANTS = {
+    "baseline",
+    "rope_off",
+    "pseudo_none",
+    "rope_off_pseudo_none",
+    "loss_ce_only",
+    "direction_c_to_n_train",
+    "bootstrap_none",
+}
 
 
 @pytest.fixture
@@ -111,9 +119,13 @@ def test_holdout_evaluation_retains_each_checkpoint_architecture(variant):
     config = compose_inference("holdouts", variant)
     assert config.ablation.name == variant
     assert config.inference.decoder_directions is None
-    assert config.model.partial_rotary_factor == (0.0 if variant == "rope_off" else 0.5)
-    assert config.model.precursor_encoding.encoder_pseudo_peak is (variant != "pseudo_none")
-    assert config.model.precursor_encoding.encoder_pseudo_peak_charge2 is (variant != "pseudo_none")
+    assert config.model.partial_rotary_factor == (0.0 if variant in {"rope_off", "rope_off_pseudo_none"} else 0.5)
+    assert config.model.precursor_encoding.encoder_pseudo_peak is (
+        variant not in {"pseudo_none", "rope_off_pseudo_none"}
+    )
+    assert config.model.precursor_encoding.encoder_pseudo_peak_charge2 is (
+        variant not in {"pseudo_none", "rope_off_pseudo_none"}
+    )
     directions = ["c_to_n"] if variant == "direction_c_to_n_train" else ["n_to_c", "c_to_n"]
     assert list(config.model.decoder_directions) == directions
     assert config.training.multi_objective.enabled is False
@@ -129,7 +141,7 @@ def test_plan_pairs_each_checkpoint_and_dataset_without_starting_inference(runne
     validated = runner.load_inputs(path, ["metadata", "directions", "holdouts"])
     manifest = runner.build_plan(validated, tmp_path / "outputs", ["metadata", "directions", "holdouts"])
     assert not calls
-    assert len(manifest["jobs"]) == 55
+    assert len(manifest["jobs"]) == 60
     for study, profiles in runner.PROFILES.items():
         jobs = [job for job in manifest["jobs"] if job["study"] == study]
         variants = VARIANTS if study == "holdouts" else {"baseline"}
