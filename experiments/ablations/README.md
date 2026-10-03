@@ -44,3 +44,7 @@ These reuse the trained checkpoints and require no additional training.
 | [Evaluation regime: tryptic, nontryptic, phospho, HLA, PTM](inference/holdouts.yaml) | Check whether the training ablations transfer across peptide regimes. |
 
 Setup and commands: [inference/README.md](inference/README.md).
+
+Paired confidence intervals and separate training/inference plots:
+[figures/README.md](figures/README.md). Validation is primary; the species test
+panel is reported separately, using the same beam settings.
