@@ -9,11 +9,16 @@ inference. This leaves the checkpoint weights and training setup intact.
 | `metadata` | Both decoders, ten beams each; isolation window vs 50 ppm. |
 | `directions` | N-to-C only, C-to-N only, or pooled; ten beams total (10, 10, or 5+5). |
 | `holdouts` | Every supplied training checkpoint on every supplied dataset; ten beams per available decoder. |
+| `beam_search` | Baseline checkpoint, both decoders; ten beams each vs one constrained greedy candidate each. |
 
 All profiles use constrained decoding, isotope errors `[0, 1]`, one returned
 sequence, minimum peptide length six, up to 800 peaks, and minimum intensity
 0.01. Existing confidence scores and precursor-mismatch penalties are retained.
 Predictions, metrics, resolved settings, and Stonks logs are saved per evaluation.
+
+The no-beam profile sets `n_beams=1` in the existing constrained generation
+path, retaining mass/length constraints and confidence scoring. Plan it with
+`--study beam_search` and the baseline checkpoint.
 
 ## Plan
 

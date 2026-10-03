@@ -8,11 +8,13 @@ from pathlib import Path
 import h5py
 import pyarrow as pa
 import pytest
+import torch
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 from pyarrow import ipc
 from typer.testing import CliRunner
 
+from alphanovo.model.constraints import MinimumLengthLogitsProcessor, PrecursorMassLogitsProcessor
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -114,6 +116,65 @@ def test_direction_controls_share_weights_and_total_beam_budget(profile):
     assert config.training.multi_objective.enabled is False
 
 
+def test_no_beam_search_retains_constraints_and_changes_only_search_width():
+    beam = compose_inference("holdouts")
+    greedy = compose_inference("no_beam_search")
+    assert greedy.model.prediction_method == "constrained"
+    assert greedy.model.n_beams == 1
+    assert beam.model.prediction_method == "constrained"
+    assert beam.model.n_beams == 10
+    assert greedy.model.use_constraints is beam.model.use_constraints is True
+    assert greedy.inference.decoder_directions is None
+    assert greedy.inference_ablation.study == "beam_search"
+    beam_model = OmegaConf.to_container(beam.model, resolve=True)
+    greedy_model = OmegaConf.to_container(greedy.model, resolve=True)
+    beam_model.pop("n_beams")
+    greedy_model.pop("n_beams")
+    assert greedy_model == beam_model
+    for key in ("inference", "preprocessing", "augmentation", "loaders", "compute"):
+        assert OmegaConf.to_container(greedy[key], resolve=True) == OmegaConf.to_container(beam[key], resolve=True)
+
+
+def test_no_beam_search_runs_greedy_generation_with_constraints_and_geometric_confidence(
+    greedy_alphanovo_model, create_test_batch, monkeypatch
+):
+    model = greedy_alphanovo_model
+    config = compose_inference("no_beam_search")
+    assert model.generation_config.num_beams == config.model.n_beams == 1
+    assert model.generation_config.get_generation_mode().value == "greedy_search"
+    assert model.use_constraints is config.model.use_constraints is True
+    generate = model.generate
+    calls = []
+
+    def constrained_generate(**kwargs):
+        processors = kwargs["logits_processor"]
+        assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
+        assert any(isinstance(processor, MinimumLengthLogitsProcessor) for processor in processors)
+        calls.append(kwargs["generation_config"].num_beams)
+        return generate(**kwargs)
+
+    monkeypatch.setattr(model, "generate", constrained_generate)
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = model.inference_step(batch, prediction_method=config.model.prediction_method)
+    assert calls == [1, 1]
+    assert output.prediction.shape[:2] == (2, 1)
+    assert torch.isfinite(output.conf).all()
+    scored = output.token_scores > 0
+    log_probs = torch.where(scored, output.token_scores, torch.ones_like(output.token_scores)).log()
+    geometric = torch.exp(log_probs.sum(dim=-1) / scored.sum(dim=-1).clamp_min(1))
+    depenalized = torch.where(output.conf < 0, output.conf + 1, output.conf)
+    torch.testing.assert_close(geometric, depenalized, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("study", ["metadata", "directions", "beam_search"])
+def test_paired_studies_require_the_baseline_checkpoint(runner, inputs, tmp_path, study):
+    inputs["checkpoints"].pop("baseline")
+    path = tmp_path / "inputs.yaml"
+    OmegaConf.save(OmegaConf.create(inputs), path)
+    with pytest.raises(ValueError, match="require the baseline checkpoint"):
+        runner.load_inputs(path, [study])
+
+
 @pytest.mark.parametrize("variant", sorted(VARIANTS))
 def test_holdout_evaluation_retains_each_checkpoint_architecture(variant):
     config = compose_inference("holdouts", variant)
@@ -138,10 +199,10 @@ def test_plan_pairs_each_checkpoint_and_dataset_without_starting_inference(runne
     monkeypatch.setattr(runner.subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     path = tmp_path / "inputs.yaml"
     OmegaConf.save(OmegaConf.create(inputs), path)
-    validated = runner.load_inputs(path, ["metadata", "directions", "holdouts"])
-    manifest = runner.build_plan(validated, tmp_path / "outputs", ["metadata", "directions", "holdouts"])
+    validated = runner.load_inputs(path, ["metadata", "directions", "holdouts", "beam_search"])
+    manifest = runner.build_plan(validated, tmp_path / "outputs", ["metadata", "directions", "holdouts", "beam_search"])
     assert not calls
-    assert len(manifest["jobs"]) == 60
+    assert len(manifest["jobs"]) == 70
     for study, profiles in runner.PROFILES.items():
         jobs = [job for job in manifest["jobs"] if job["study"] == study]
         variants = VARIANTS if study == "holdouts" else {"baseline"}

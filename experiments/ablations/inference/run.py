@@ -28,6 +28,7 @@ PROFILES = {
     "metadata": ("metadata_window", "metadata_ppm"),
     "directions": ("direction_n_to_c", "direction_c_to_n", "direction_pooled"),
     "holdouts": ("holdouts",),
+    "beam_search": ("holdouts", "no_beam_search"),
 }
 REGIMES = {"tryptic", "nontryptic", "phospho", "hla", "ptm"}
 app = typer.Typer(no_args_is_help=True)
@@ -77,8 +78,8 @@ def load_inputs(path: Path, studies: list[str]) -> dict:
     names = training_variants()
     if not checkpoints or set(checkpoints) - names:
         raise ValueError(f"Checkpoint names must be drawn from {sorted(names)}.")
-    if {"metadata", "directions"} & set(studies) and "baseline" not in checkpoints:
-        raise ValueError("Paired metadata and direction studies require the baseline checkpoint.")
+    if {"metadata", "directions", "beam_search"} & set(studies) and "baseline" not in checkpoints:
+        raise ValueError("Paired metadata, direction, and beam-search studies require the baseline checkpoint.")
     for name, checkpoint in checkpoints.items():
         checkpoints[name] = resolve_path(checkpoint, path.resolve().parent)
         if Path(checkpoints[name]).suffix != ".ckpt":
@@ -173,7 +174,7 @@ def build_plan(inputs: dict, output_root: Path, studies: list[str]) -> dict:
     output_root : pathlib.Path
         Fresh artifact directory, outside source data.
     studies : list of str
-        One or more of ``metadata``, ``directions``, and ``holdouts``.
+        One or more of ``metadata``, ``directions``, ``holdouts``, and ``beam_search``.
 
     Returns
     -------

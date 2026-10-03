@@ -40,6 +40,7 @@ These reuse the trained checkpoints and require no additional training.
 | --- | --- |
 | [Precursor metadata: isolation window vs 50 ppm](inference/metadata_window.yaml) | Measure the advantage of isolation-window metadata using identical spectra, weights, and scoring. |
 | [Decoder selection: N-to-C, C-to-N, pooled](inference/direction_pooled.yaml) | Measure the benefit of pooling at ten beams total: ten for one decoder or five per decoder. |
+| [Beam search: off](inference/no_beam_search.yaml) | Measure the value of search over one constrained greedy candidate per decoder. |
 | [Evaluation regime: tryptic, nontryptic, phospho, HLA, PTM](inference/holdouts.yaml) | Check whether the training ablations transfer across peptide regimes. |
 
 Setup and commands: [inference/README.md](inference/README.md).
