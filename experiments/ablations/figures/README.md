@@ -1,10 +1,10 @@
 # Ablation figures
 
-Forest plots show peptide-recall differences in percentage points with paired
-95% confidence intervals. Training, matched-beam decoder selection, and beam
-search comparisons have separate panels. The primary cohort is the fixed
-Monodelphis validation set; additional panels cover the four test species
-together and individually. Both splits use the same comparison settings.
+One combined forest figure shows all peptide-recall differences in percentage
+points with paired 95% confidence intervals, visually separating training from
+inference ablations. The primary Monodelphis validation cohort and the four
+pooled test species appear side by side. Both splits use the same comparison
+settings. Separate panels remain available for individual test species.
 
 Points use all spectra. Each bootstrap draw samples the full observed number of
 unmodified, I/L-normalized peptide backbones with replacement, sharing cluster
@@ -78,3 +78,35 @@ bounded CPU job on DAIS `small`, records its dependencies and study digest, and
 rebuilds statistics and plots after all prerequisites succeed. Final refresh
 requires complete coverage. A separate preview trigger may use `--allow-partial`;
 it reports missing comparisons rather than manufacturing results.
+
+## Combined figure
+
+Render the combined figure from the existing analysis without recomputing
+statistics:
+
+```bash
+uv run --no-sync python -m experiments.ablations.figures.combined \
+  --analysis logs/ablations/figures/statistics/analysis.json \
+  --output-root logs/ablations/figures/combined
+```
+
+The unlettered PNG/PDF/SVG outputs retain editable vector text. Section labels
+identify training and inference; row references retain the joint baseline for
+training and beam search, and the pooled 5+5 baseline for decoder selection.
+Pending comparisons are labelled and have no plotted estimate or interval.
+
+Queue a separate CPU callback after the final refresh job succeeds:
+
+```bash
+sbatch --partition=small --qos=cpu --account=mel_inst \
+  --ntasks=1 --cpus-per-task=1 --mem=1G --time=00:05:00 \
+  --dependency=afterok:FINAL_REFRESH_JOB_ID \
+  --output=logs/ablations/figures/combined-%j.out \
+  experiments/ablations/figures/combined_refresh.sh \
+  --analysis /absolute/final/statistics/analysis.json \
+  --output-root logs/ablations/figures/combined-final
+```
+
+This callback reads the completed statistics and uses the existing repository,
+environment, and Matplotlib cache. It leaves the original completion trigger
+intact and requires no additional GPU evaluations.
