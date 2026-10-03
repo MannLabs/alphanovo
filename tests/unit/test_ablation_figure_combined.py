@@ -6,7 +6,8 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 import pytest
 
-from experiments.ablations.figures import combined
+from alphanovo.utils.figures.defaults import plot_settings
+from experiments.ablations.figures import combined, regimes
 from experiments.ablations.figures.shared import panel_style
 
 
@@ -132,3 +133,71 @@ def test_malformed_or_changed_comparisons_are_rejected(analysis, problem):
         analysis["rows"][0]["status"] = "estimable"
     with pytest.raises(ValueError):
         combined.select_rows(analysis)
+
+
+@pytest.mark.parametrize(
+    ("cohorts", "groups"),
+    [(regimes.REGIME_COHORTS, regimes.REGIME_GROUPS), (regimes.SPECIES_COHORTS, regimes.SPECIES_GROUPS)],
+)
+def test_regime_and_species_columns_preserve_intervals_and_share_ordered_group_headings(
+    analysis,
+    synthetic_font,
+    cohorts,
+    groups,
+):
+    template = combined.COHORTS[1][0]
+    for index, (panel, _) in enumerate(cohorts[1:], start=1):
+        analysis["rows"].extend(
+            {**row, "panel": panel, "n_spectra": 2000 + index, "n_groups": 1500 + index}
+            for row in list(analysis["rows"])
+            if row["panel"] == template
+        )
+        analysis["pending"].extend(
+            {**item, "panel": panel} for item in list(analysis["pending"]) if item["panel"] == template
+        )
+    rows = combined.select_rows(analysis, cohorts=cohorts)
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure()
+        try:
+            ticks, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
+            layout = combined._layout(fig, rows, labels, cohorts=cohorts, column_groups=groups)
+            combined._draw(fig, rows, ticks, labels, layout)
+            fig.canvas.draw()
+            panel_style._validate_artists(fig)
+            assert len(fig.axes) == len(cohorts)
+            for index, ax in enumerate(fig.axes):
+                intervals = [line for line in ax.lines if (line.get_gid() or "").startswith("interval-")]
+                assert [tuple(line.get_xdata()) for line in intervals] == [
+                    (row.intervals[index].lower_pp, row.intervals[index].upper_pp)
+                    for row in rows
+                    if row.intervals[index] is not None
+                ]
+                points = [line for line in ax.lines if (line.get_gid() or "").startswith("point-")]
+                assert [tuple(line.get_ydata()) for line in points] == [
+                    (y,) for row, y in zip(rows, layout.row_y, strict=True) if row.intervals[index] is not None
+                ]
+            for group in groups:
+                heading = next(text for text in fig.texts if text.get_text() == group.label)
+                centres = [
+                    fig.axes[index].get_position().x0 + fig.axes[index].get_position().width / 2
+                    for index in range(group.start, group.stop)
+                ]
+                assert heading.get_position()[0] == pytest.approx(sum(centres) / len(centres))
+            assert layout.width * 25.4 / 72 <= max(plot_settings.preset_sizes.values())
+            assert layout.height * 25.4 / 72 <= plot_settings.max_figure_height_mm
+        finally:
+            plt.close(fig)
+
+
+def test_column_groups_cannot_omit_or_overlap_species_columns(analysis, synthetic_font):
+    rows = combined.select_rows(analysis)
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure()
+        try:
+            _, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
+            with pytest.raises(ValueError, match="partition"):
+                combined._layout(fig, rows, labels, column_groups=(combined.ColumnGroup("Missing column", 0, 1),))
+        finally:
+            plt.close(fig)

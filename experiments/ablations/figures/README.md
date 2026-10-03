@@ -1,10 +1,12 @@
 # Ablation figures
 
-One combined forest figure shows all peptide-recall differences in percentage
+Combined forest figures show all peptide-recall differences in percentage
 points with paired 95% confidence intervals, visually separating training from
-inference ablations. The primary Monodelphis validation cohort and the four
-pooled test species appear side by side. Both splits use the same comparison
-settings. Separate panels remain available for individual test species.
+inference ablations. The regime view places the primary Monodelphis validation
+cohort beside three test regimes: tryptic Phaeodactylum, pooled nontryptic
+Chromera and Oryzias, and phospho N. crassa. A second view shows individual test
+species ordered and grouped by regime. All columns use the same comparison
+settings. The all-species pooled comparison remains available.
 
 Points use all spectra. Each bootstrap draw samples the full observed number of
 unmodified, I/L-normalized peptide backbones with replacement, sharing cluster
@@ -79,34 +81,64 @@ rebuilds statistics and plots after all prerequisites succeed. Final refresh
 requires complete coverage. A separate preview trigger may use `--allow-partial`;
 it reports missing comparisons rather than manufacturing results.
 
-## Combined figure
+## Regime and species figures
 
-Render the combined figure from the existing analysis without recomputing
-statistics:
+Render both views together. The study digest must match the original study.
+Use a fresh output directory:
 
 ```bash
-uv run --no-sync python -m experiments.ablations.figures.combined \
-  --analysis logs/ablations/figures/statistics/analysis.json \
-  --output-root logs/ablations/figures/combined
+uv run --no-sync python -m experiments.ablations.figures.regimes \
+  --study /absolute/study.json --study-sha256 STUDY_SHA256 \
+  --analysis /absolute/statistics/analysis.json \
+  --output-root /absolute/regimes
 ```
 
-The unlettered PNG/PDF/SVG outputs retain editable vector text. Section labels
-identify training and inference; row references retain the joint baseline for
-training and beam search, and the pooled 5+5 baseline for decoder selection.
-Pending comparisons are labelled and have no plotted estimate or interval.
+The output directory contains:
+
+- `by_regime/all_ablations.*`: validation plus tryptic, pooled nontryptic, and
+  phospho test columns.
+- `by_species/all_ablations.*`: validation and individual species, with grouped
+  headings Validation, Test: Tryptic, Test: Nontryptic spanning Chromera and
+  Oryzias, and Test: Phospho.
+
+Validation and all individual-species estimates and intervals are reused. Only
+the pooled nontryptic intervals are computed from the proven manifests, using
+the same paired bootstrap method. This pools spectra and clusters peptide
+backbones globally across Chromera and Oryzias; shared backbones form one
+cluster. It does not average species estimates or interval endpoints.
+
+Section labels identify training and inference. References remain the joint
+baseline for training and beam search, and pooled 5+5 for decoder selection.
+The unlettered PNG/PDF/SVG outputs retain editable vector text. Add
+`--allow-partial` for previews; pending comparisons have no estimate or interval.
 
 Queue a separate CPU callback after the final refresh job succeeds:
 
 ```bash
 sbatch --partition=small --qos=cpu --account=mel_inst \
-  --ntasks=1 --cpus-per-task=1 --mem=1G --time=00:05:00 \
+  --ntasks=1 --cpus-per-task=4 --mem=4G --time=00:10:00 \
   --dependency=afterok:FINAL_REFRESH_JOB_ID \
-  --output=logs/ablations/figures/combined-%j.out \
-  experiments/ablations/figures/combined_refresh.sh \
+  --output=logs/ablations/figures/regimes-%j.out \
+  experiments/ablations/figures/regime_refresh.sh \
+  --study /absolute/study.json --study-sha256 STUDY_SHA256 \
   --analysis /absolute/final/statistics/analysis.json \
-  --output-root logs/ablations/figures/combined-final
+  --output-root /absolute/regimes-final
 ```
 
 This callback reads the completed statistics and uses the existing repository,
-environment, and Matplotlib cache. It leaves the original completion trigger
-intact and requires no additional GPU evaluations.
+environment, and Matplotlib cache to produce both views. Existing completion
+and pooled-figure callbacks remain intact. No additional job or GPU evaluations
+are needed for the species view.
+
+## All-species pooled comparison
+
+The secondary combined figure places validation beside all four pooled test
+species and reuses the original analysis without recomputing statistics:
+
+```bash
+uv run --no-sync python -m experiments.ablations.figures.combined \
+  --analysis /absolute/statistics/analysis.json \
+  --output-root /absolute/combined
+```
+
+`combined_refresh.sh` provides the equivalent CPU callback for this renderer.
