@@ -243,9 +243,9 @@ https://www.nature.com/nature/for-authors/final-submission
   glyph across every panel it appears in. Arimo must be installed system-wide (not
   vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
   than falling back.
-- Ablation estimates, including baselines, use AlphaNovo's canonical blue. Do not assign
-  colours to ablated components. State the common bootstrap count and sample-size rule once
-  below the data, with compact `·` separators rather than repeating it for every cohort.
+- Ablation figures show relative peptide recall differences, with black baselines and a
+  restrained component palette shared across cohorts. State the common bootstrap count and
+  sample-size rule once below the data, with compact `·` separators rather than repeating it for every cohort.
 - **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
   labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
   unless a specific figure needs font-independent embedding, and say why in a comment when it does.

@@ -1,12 +1,14 @@
 # Ablation figures
 
-Combined forest figures show absolute peptide recall (%) with capped 95% CIs,
-separating training and inference rows. All estimates use canonical AlphaNovo
-blue; neutral solid and dashed guides mark the joint and pooled 5+5 baselines.
+The manuscript forest figures show peptide recall differences in percentage
+points with capped 95% CIs, separating training and inference rows. Baselines
+are black; a restrained palette identifies ablations consistently across cohorts.
+Vertical lines mark zero difference from each comparison family's reference.
 The regime view keeps Monodelphis validation beside tryptic, pooled nontryptic,
 and phospho tests; the species view separates the four test species. One compact,
 dot-separated footer states the replicate count B and the full-G replacement
-rule. Relative-difference figures remain available separately.
+rule. Each row has one estimate per cohort.
+Absolute recall exports remain available as an optional analysis.
 
 Points use all spectra. Each replicate draws G clusters from the G observed
 unmodified, I/L-normalized peptide backbones with replacement, sharing cluster
@@ -126,6 +128,19 @@ requires complete coverage. A separate preview trigger may use `--allow-partial`
 it reports missing comparisons rather than manufacturing results.
 
 ## Relative regime and species figures
+
+For a completed report that already contains the nontryptic pool, reuse every
+estimate and paired interval directly without rerunning the bootstrap:
+
+```python
+import json
+from pathlib import Path
+
+from experiments.ablations.figures.regimes import render_views
+
+report = json.loads(Path("/absolute/regimes/statistics/analysis.json").read_text())
+render_views(report, Path("/absolute/relative-paper"))
+```
 
 Render both views together. The study digest must match the original study.
 Use a fresh output directory:

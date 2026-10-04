@@ -140,6 +140,12 @@ def test_draw_preserves_effects_and_row_alignment_and_never_fabricates_pending_p
                     (interval.estimate,) for interval, _ in expected
                 ]
                 assert [tuple(line.get_ydata()) for line in points] == [(y,) for _, y in expected]
+                colours = [panel_style.ablation_color(row.variant, reference=row.is_reference) for row, _ in expected]
+                assert [line.get_color() for line in points] == colours
+                assert [line.get_color() for line in intervals] == colours
+                guides = [line for line in ax.lines if (line.get_gid() or "").startswith("baseline-")]
+                assert len(guides) == 1
+                assert tuple(guides[0].get_xdata()) == (0.0, 0.0)
                 assert not any("rope_off_pseudo_none" in line.get_gid() for line in points)
                 assert [text.get_text() for text in ax.texts] == ["Pending"]
             captions = [text.get_text() for text in fig.texts]
@@ -292,9 +298,11 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
                 assert guides[0].get_linewidth() == plot_settings.linewidths["large"]
                 assert guides[1].get_linestyle() == "--"
                 assert all(line.get_zorder() < points[0].get_zorder() for line in guides)
-                colour = panel_style.model_color("alphanovo")
                 intervals = [line for line in ax.lines if (line.get_gid() or "").startswith("interval-")]
-                assert all(line.get_color() == colour for line in (*points, *caps, *intervals))
+                colours = [panel_style.ablation_color(row.variant, reference=row.is_reference) for row in expected]
+                assert [line.get_color() for line in points] == colours
+                assert [line.get_color() for line in caps] == colours
+                assert [line.get_color() for line in intervals] == colours
                 assert "bootstrap" not in layout.headings[index].lower()
                 assert layout.headings[index] == f"{cohorts[index][1]}\nn = {expected[0].n_spectra:,}"
             assert absolute_analysis == source

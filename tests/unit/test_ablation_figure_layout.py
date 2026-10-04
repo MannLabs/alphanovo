@@ -144,7 +144,7 @@ def test_unavailable_interval_has_one_observed_point_and_explicit_label(rows, sy
     assert "CI unavailable" in text
 
 
-def test_reference_alias_uses_model_colour_at_zero(rows, synthetic_font):
+def test_reference_alias_uses_black_at_zero(rows, synthetic_font):
     rows[0].update(variant="pooled", label="Pooled reference")
     parsed = plot._rows(rows)
     with mpl.rc_context():
@@ -155,7 +155,7 @@ def test_reference_alias_uses_model_colour_at_zero(rows, synthetic_font):
             layout = plot._layout(fig, parsed, tick_labels, ("Difference (pp)", "evaluated spectra"))
             plot._draw(fig, parsed, ticks, tick_labels, layout)
             reference = next(line for line in fig.axes[0].lines if line.get_gid() == "point-pooled")
-            assert reference.get_color() == panel_style.model_color("alphanovo")
+            assert reference.get_color() == panel_style.REFERENCE_COLOR
             assert list(reference.get_xdata()) == [0.0]
         finally:
             plt.close(fig)
@@ -163,7 +163,7 @@ def test_reference_alias_uses_model_colour_at_zero(rows, synthetic_font):
 
 def test_long_component_and_greedy_labels_fit_at_manuscript_size(rows, synthetic_font, tmp_path):
     rows[3]["label"] = "No RoPE or precursor pseudo peaks"
-    rows.append({**rows[1], "variant": "greedy", "label": "No beam search (constrained greedy)"})
+    rows.append({**rows[1], "variant": "no_beam_search", "label": "No beam search (constrained greedy)"})
     report = plot.render_panels(
         rows,
         tmp_path,

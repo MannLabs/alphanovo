@@ -327,7 +327,7 @@ def _layout(
         raise ValueError("Combined ablation labels exceed the maximum manuscript width.")
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
-    measure = "Peptide recall (% of all spectra)" if absolute else "Recall difference (pp; all spectra)"
+    measure = "Peptide recall (% of all spectra)" if absolute else "Peptide recall difference (pp; all spectra)"
     xlabel = _wrap(
         fig,
         f"{measure}\n95% CI · {spec.bootstrap_replicates:,} bootstraps · size = backbone count · with replacement",
@@ -377,7 +377,7 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
         )
         return
     identity = f"{index}-{row.family.replace('/', '-')}-{row.variant}"
-    color = panel_style.model_color("alphanovo")
+    color = panel_style.ablation_color(row.variant, reference=interval.is_reference)
     if interval.ci_available:
         panel_style.draw_interval(ax, (interval.lower, interval.upper), y, color=color, identity=identity)
     else:
@@ -585,7 +585,8 @@ def render_combined(
         "study_sha256": report["study_sha256"],
         "bootstrap": report["bootstrap"],
         "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
-        "model_color": panel_style.model_color("alphanovo"),
+        "ablation_colors": panel_style.ABLATION_COLORS,
+        "reference_color": panel_style.REFERENCE_COLOR,
         "training_seed_uncertainty": report["training_seed_uncertainty"],
         "rows": [asdict(row) for row in rows],
         "cohorts": cohorts,
@@ -604,15 +605,23 @@ def _caption(report: dict, *, absolute: bool) -> str:
         "has twenty total and the C-to-N-only training model has ten total. Decoder selection uses ten total beams: "
         "five per direction for the pooled baseline or ten for either single direction. "
         if absolute
-        else "Peptide recall differences on the displayed validation and test cohorts. "
+        else "Peptide recall differences (percentage points) on the displayed validation and test cohorts. "
         "Training ablations and no-beam inference are relative to the joint baseline with ten beams per decoder; "
         "the C-to-N-only training model has ten total beams. Decoder selection uses ten total beams relative to "
         "the pooled five-plus-five reference. "
     )
+    guides = (
+        "Solid vertical lines mark joint baseline recall; decoder-selection rows also show a dashed guide at "
+        "the pooled baseline when it differs. "
+        if absolute
+        else "Vertical lines mark zero difference from each comparison family's reference. "
+        "The baseline point is structurally zero because it is compared with itself. "
+    )
     return (
-        measurement + "No-beam inference uses constrained greedy decoding in both directions. "
-        "Solid vertical lines span each column at the joint baseline recall; decoder-selection rows also show "
-        "a dashed guide at the pooled baseline when it differs. All estimates use the shared AlphaNovo blue. "
+        measurement
+        + "No-beam inference uses constrained greedy decoding in both directions. "
+        + guides
+        + "Baselines are black; colours identify ablations consistently across cohorts. "
         "Points use all evaluated spectra. Paired 95% confidence intervals resample the full observed number of "
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
         "Vertical end caps mark the exact interval endpoints. "
