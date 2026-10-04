@@ -61,7 +61,7 @@ ABSOLUTE_BLOCKS = (
         "Decoder selection: 10 total beams",
         ("pooled", *BLOCKS[1][3]),
     ),
-    (BLOCKS[2][0], BLOCKS[2][1], "Beam search: 10 + 10 beams versus constrained greedy", BLOCKS[2][3]),
+    (BLOCKS[2][0], BLOCKS[2][1], "Beam search: joint baseline (10 + 10 beams)", BLOCKS[2][3]),
 )
 
 
@@ -221,6 +221,8 @@ def _figure_spec(report: dict, cohorts: tuple, groups: tuple, *, absolute: bool)
             )
             for panel, _ in cohorts
         )
+    if baselines["training"] != baselines["inference/beam_search"]:
+        raise ValueError("Training and beam-search rows require the same joint baseline for a shared guide.")
     return FigureSpec(cohorts, groups, replicates, tuple(sizes), baselines)
 
 
@@ -368,7 +370,7 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
         )
         return
     identity = f"{index}-{row.family.replace('/', '-')}-{row.variant}"
-    color = panel_style.GT_COLOR if interval.is_reference else panel_style.model_color("alphanovo")
+    color = panel_style.ablation_color(row.variant, reference=interval.is_reference)
     if interval.ci_available:
         panel_style.draw_interval(ax, (interval.lower, interval.upper), y, color=color, identity=identity)
     else:
@@ -391,6 +393,30 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
         markeredgewidth=plot_settings.linewidths["small"],
     )
     point.set_gid(f"point-{identity}")
+
+
+def _draw_baselines(ax: Axes, layout: CombinedLayout, index: int) -> None:
+    joint = layout.blocks[0]["baseline_estimates"][index]
+    line = ax.axvline(
+        joint,
+        color=panel_style.BASELINE_GUIDE_COLOR,
+        linestyle="-",
+        linewidth=plot_settings.linewidths["large"],
+        zorder=1,
+    )
+    line.set_gid(f"baseline-{index}-joint")
+    block = layout.blocks[1]
+    pooled = block["baseline_estimates"][index]
+    if pooled != joint:
+        (line,) = ax.plot(
+            [pooled, pooled],
+            [layout.plot_height - block["end"], layout.plot_height - block["start"]],
+            color=panel_style.BASELINE_GUIDE_COLOR,
+            linestyle="--",
+            linewidth=plot_settings.linewidths["medium"],
+            zorder=1,
+        )
+        line.set_gid(f"baseline-{index}-inference-directions")
 
 
 def _draw_column(
@@ -416,17 +442,7 @@ def _draw_column(
     ax.set_xticks(ticks, tick_labels, fontsize=plot_settings.axes["tick_size"])
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)
-    for block in layout.blocks:
-        baseline = block["baseline_estimates"][index]
-        (line,) = ax.plot(
-            [baseline, baseline],
-            [layout.plot_height - block["end"], layout.plot_height - block["start"]],
-            color=panel_style.GT_COLOR,
-            linestyle="--",
-            linewidth=plot_settings.linewidths["medium"],
-            zorder=1,
-        )
-        line.set_gid(f"baseline-{index}-{block['family'].replace('/', '-')}")
+    _draw_baselines(ax, layout, index)
     for row, y in zip(rows, layout.row_y, strict=True):
         _draw_interval(ax, row, index, y, ticks)
     fig.text(
@@ -562,6 +578,7 @@ def render_combined(
         "study_sha256": report["study_sha256"],
         "bootstrap": report["bootstrap"],
         "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
+        "ablation_colors": panel_style.ABLATION_COLORS,
         "training_seed_uncertainty": report["training_seed_uncertainty"],
         "rows": [asdict(row) for row in rows],
         "cohorts": cohorts,
@@ -587,7 +604,8 @@ def _caption(report: dict, *, absolute: bool) -> str:
     )
     return (
         measurement + "No-beam inference uses constrained greedy decoding in both directions. "
-        "Dashed vertical guides show each section's corresponding baseline. "
+        "Solid vertical lines span each column at the joint baseline recall; decoder-selection rows also show "
+        "a dashed guide at the pooled baseline when it differs. Component colours are shared across columns. "
         "Points use all evaluated spectra. Paired 95% confidence intervals resample the full observed number of "
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
         "Vertical end caps mark the exact interval endpoints. "

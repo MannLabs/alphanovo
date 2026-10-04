@@ -282,10 +282,21 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
                 assert all(line.get_markersize() == np.sqrt(plot_settings.marker_sizes["medium"]) for line in caps)
                 assert [tuple(line.get_xdata()) for line in points] == [(row.estimate,) for row in expected]
                 guides = [line for line in ax.lines if (line.get_gid() or "").startswith("baseline-")]
-                assert len(guides) == len(layout.blocks)
-                assert [tuple(line.get_xdata()) for line in guides] == [(60.0, 60.0), (61.5, 61.5), (60.0, 60.0)]
-                assert all(line.get_linestyle() == "--" for line in guides)
+                assert len(guides) == 2
+                assert [tuple(line.get_xdata()) for line in guides] == [(60.0, 60.0), (61.5, 61.5)]
+                assert tuple(guides[0].get_ydata()) == (0, 1)
+                assert guides[0].get_linestyle() == "-"
+                assert guides[0].get_linewidth() == plot_settings.linewidths["large"]
+                assert guides[1].get_linestyle() == "--"
                 assert all(line.get_zorder() < points[0].get_zorder() for line in guides)
+                colours = [
+                    panel_style.ablation_color(row.variant, reference=row.intervals[index].is_reference)
+                    for row in rows
+                    if row.intervals[index] is not None
+                ]
+                assert [line.get_color() for line in points] == colours
+                assert [line.get_color() for line in caps] == colours
+                assert len(set(colours)) == 9
                 assert "Bootstrap sample size:" in layout.headings[index]
                 assert (
                     "901 backbone draws" in layout.headings[index]

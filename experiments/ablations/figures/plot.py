@@ -241,7 +241,7 @@ def _draw(
     ax.spines["left"].set_visible(False)
     ax.axvline(0, color=panel_style.GT_COLOR, linestyle="--", linewidth=plot_settings.linewidths["small"], zorder=1)
     for index, row in enumerate(rows):
-        color = panel_style.GT_COLOR if row.is_reference else panel_style.model_color("alphanovo")
+        color = panel_style.ablation_color(row.variant, reference=row.is_reference)
         if row.ci_available:
             panel_style.draw_interval(ax, (row.lower, row.upper), index, color=color, identity=row.variant)
         (point,) = ax.plot(

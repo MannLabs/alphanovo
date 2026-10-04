@@ -31,6 +31,37 @@ MODEL_ORDER = ("alphanovo",)
 MODEL_DISPLAY = {"alphanovo": "AlphaNovo"}
 MODEL_MARKERS = {"alphanovo": "o"}
 GT_COLOR = "#333333"
+BASELINE_GUIDE_COLOR = "#888888"
+ABLATION_COLORS = {
+    "rope_off": "#4477AA",
+    "pseudo_none": "#CC6677",
+    "rope_off_pseudo_none": "#DD8855",
+    "loss_ce_only": "#AA4499",
+    "direction_c_to_n_train": "#228833",
+    "bootstrap_none": "#AA9922",
+    "direction_n_to_c": "#66AACC",
+    "direction_c_to_n": "#44AA99",
+    "no_beam_search": "#882255",
+    "greedy": "#882255",
+}
+
+
+def ablation_color(variant: str, *, reference: bool) -> str:
+    """Return the shared component colour or neutral reference colour.
+
+    Parameters
+    ----------
+    variant : str
+        Declared ablation identifier, independent of its displayed label.
+    reference : bool
+        Whether the row is the comparison's supplied baseline.
+
+    Returns
+    -------
+    str
+        The colour used for this row's point, interval, and end caps.
+    """
+    return GT_COLOR if reference else ABLATION_COLORS[variant]
 
 
 def model_color(key: str) -> str:
