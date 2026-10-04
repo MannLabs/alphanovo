@@ -4,6 +4,7 @@ import copy
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from alphanovo.utils.figures.defaults import plot_settings
@@ -45,6 +46,22 @@ def synthetic_font(monkeypatch):
     monkeypatch.setitem(panel_style.MANUSCRIPT_RCPARAMS, "font.sans-serif", ["DejaVu Sans"])
 
 
+@pytest.fixture
+def absolute_analysis(analysis):
+    for record in analysis["rows"]:
+        estimate = 60.0 + record.pop("delta_pp")
+        record.pop("lower_pp")
+        record.pop("upper_pp")
+        record.update(
+            recall_percent=estimate,
+            lower_percent=estimate - 0.6,
+            upper_percent=estimate + 0.4,
+            is_reference=record["status"] == "reference",
+            status="estimable",
+        )
+    return analysis
+
+
 def test_rows_keep_each_family_and_cohort_interval_without_mutating_analysis(analysis):
     original = copy.deepcopy(analysis)
     rows = combined.select_rows(analysis)
@@ -60,7 +77,7 @@ def test_rows_keep_each_family_and_cohort_interval_without_mutating_analysis(ana
                 if (record["family"], record["variant"], record["panel"])
                 == (row.family, row.variant, combined.COHORTS[index][0])
             )
-            assert (interval.delta_pp, interval.lower_pp, interval.upper_pp) == (
+            assert (interval.estimate, interval.lower, interval.upper) == (
                 source["delta_pp"],
                 source["lower_pp"],
                 source["upper_pp"],
@@ -101,10 +118,10 @@ def test_draw_preserves_effects_and_row_alignment_and_never_fabricates_pending_p
                     if row.intervals[index] is not None
                 ]
                 assert [tuple(line.get_xdata()) for line in intervals] == [
-                    (interval.lower_pp, interval.upper_pp) for interval, _ in expected
+                    (interval.lower, interval.upper) for interval, _ in expected
                 ]
                 assert [tuple(line.get_xdata()) for line in points] == [
-                    (interval.delta_pp,) for interval, _ in expected
+                    (interval.estimate,) for interval, _ in expected
                 ]
                 assert [tuple(line.get_ydata()) for line in points] == [(y,) for _, y in expected]
                 assert not any("rope_off_pseudo_none" in line.get_gid() for line in points)
@@ -169,7 +186,7 @@ def test_regime_and_species_columns_preserve_intervals_and_share_ordered_group_h
             for index, ax in enumerate(fig.axes):
                 intervals = [line for line in ax.lines if (line.get_gid() or "").startswith("interval-")]
                 assert [tuple(line.get_xdata()) for line in intervals] == [
-                    (row.intervals[index].lower_pp, row.intervals[index].upper_pp)
+                    (row.intervals[index].lower, row.intervals[index].upper)
                     for row in rows
                     if row.intervals[index] is not None
                 ]
@@ -201,3 +218,68 @@ def test_column_groups_cannot_omit_or_overlap_species_columns(analysis, syntheti
                 combined._layout(fig, rows, labels, column_groups=(combined.ColumnGroup("Missing column", 0, 1),))
         finally:
             plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("cohorts", "groups"),
+    [(regimes.REGIME_COHORTS, regimes.REGIME_GROUPS), (regimes.SPECIES_COHORTS, regimes.SPECIES_GROUPS)],
+)
+def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
+    absolute_analysis, synthetic_font, cohorts, groups
+):
+    template = combined.COHORTS[1][0]
+    for panel, _ in cohorts[1:]:
+        absolute_analysis["rows"].extend(
+            {**row, "panel": panel} for row in list(absolute_analysis["rows"]) if row["panel"] == template
+        )
+        absolute_analysis["pending"].extend(
+            {**item, "panel": panel} for item in list(absolute_analysis["pending"]) if item["panel"] == template
+        )
+    source = copy.deepcopy(absolute_analysis)
+    rows = combined.select_rows(absolute_analysis, cohorts=cohorts, absolute=True)
+    assert len(rows) == 11
+    pooled = next(row for row in rows if row.variant == "pooled")
+    assert all(interval.is_reference and interval.lower < interval.upper for interval in pooled.intervals)
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure()
+        try:
+            ticks, labels = combined._ticks(
+                [interval for row in rows for interval in row.intervals if interval], absolute=True
+            )
+            layout = combined._layout(fig, rows, labels, cohorts=cohorts, column_groups=groups)
+            combined._draw(fig, rows, ticks, labels, layout)
+            fig.canvas.draw()
+            panel_style._validate_artists(fig)
+            assert "Peptide recall (%)" in layout.xlabel
+            assert ticks[0] > 0
+            assert ticks[-1] <= 100
+            for index, ax in enumerate(fig.axes):
+                expected = [row.intervals[index] for row in rows if row.intervals[index] is not None]
+                caps = [line for line in ax.lines if (line.get_gid() or "").startswith("caps-")]
+                points = [line for line in ax.lines if (line.get_gid() or "").startswith("point-")]
+                assert [tuple(line.get_xdata()) for line in caps] == [(row.lower, row.upper) for row in expected]
+                assert all(line.get_marker() == "|" for line in caps)
+                assert all(line.get_markersize() == np.sqrt(plot_settings.marker_sizes["medium"]) for line in caps)
+                assert [tuple(line.get_xdata()) for line in points] == [(row.estimate,) for row in expected]
+                assert all(line.get_linestyle() != "--" for line in ax.lines)
+                assert points[0].get_color() == panel_style.GT_COLOR
+                assert caps[0].get_color() == panel_style.GT_COLOR
+            assert absolute_analysis == source
+        finally:
+            plt.close(fig)
+
+
+@pytest.mark.parametrize("problem", ["structural_zero", "negative_recall", "above_100", "wrong_reference"])
+def test_absolute_views_reject_invalid_rates_or_reference_membership(absolute_analysis, problem):
+    row = absolute_analysis["rows"][0]
+    if problem == "structural_zero":
+        row.update(status="reference", recall_percent=0, lower_percent=0, upper_percent=0)
+    elif problem == "negative_recall":
+        row["recall_percent"] = -1
+    elif problem == "above_100":
+        row["upper_percent"] = 101
+    else:
+        row["is_reference"] = False
+    with pytest.raises(ValueError):
+        combined.select_rows(absolute_analysis, absolute=True)

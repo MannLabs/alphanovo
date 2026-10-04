@@ -60,10 +60,15 @@ def test_layout_preserves_exact_interval_endpoints_and_one_point_per_model(rows,
             points = [line for line in fig.axes[0].lines if line.get_gid() and line.get_gid().startswith("point-")]
             assert len(points) == len(rows)
             assert [float(line.get_xdata()[0]) for line in points] == [row["delta_pp"] for row in rows]
-            intervals = fig.axes[0].lines[1::2]
+            intervals = [line for line in fig.axes[0].lines if (line.get_gid() or "").startswith("interval-")]
             assert [tuple(line.get_xdata()) for line in intervals] == [
                 (row["lower_pp"], row["upper_pp"]) for row in rows
             ]
+            caps = [line for line in fig.axes[0].lines if (line.get_gid() or "").startswith("caps-")]
+            assert [tuple(line.get_xdata()) for line in caps] == [(row["lower_pp"], row["upper_pp"]) for row in rows]
+            assert all(line.get_marker() == "|" and line.get_linestyle() == "None" for line in caps)
+            assert all(line.get_markersize() == np.sqrt(plot_settings.marker_sizes["medium"]) for line in caps)
+            assert all(line.get_markeredgewidth() == plot_settings.linewidths["medium"] for line in caps)
             assert np.array_equal(fig.axes[0].lines[0].get_xdata(), [0, 0])
             assert fig.axes[0].get_legend() is None
         finally:
@@ -135,6 +140,7 @@ def test_unavailable_interval_has_one_observed_point_and_explicit_label(rows, sy
     text = ["".join(element.itertext()) for element in root.findall(".//{http://www.w3.org/2000/svg}text")]
     assert "point-rope_off" in identities
     assert "interval-rope_off" not in identities
+    assert "caps-rope_off" not in identities
     assert "CI unavailable" in text
 
 

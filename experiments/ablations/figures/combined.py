@@ -1,4 +1,4 @@
-"""Combine completed ablation effects without changing their comparisons."""
+"""Combine supplied ablation estimates without changing their statistics."""
 
 import json
 from dataclasses import asdict, dataclass
@@ -53,6 +53,16 @@ BLOCKS = (
         ("no_beam_search",),
     ),
 )
+ABSOLUTE_BLOCKS = (
+    (BLOCKS[0][0], BLOCKS[0][1], "10 beams per available decoder", BLOCKS[0][3]),
+    (
+        BLOCKS[1][0],
+        BLOCKS[1][1],
+        "Decoder selection: 10 total beams",
+        ("pooled", *BLOCKS[1][3]),
+    ),
+    (BLOCKS[2][0], BLOCKS[2][1], "Beam search: 10 + 10 beams versus constrained greedy", BLOCKS[2][3]),
+)
 
 
 @dataclass(frozen=True)
@@ -92,6 +102,7 @@ class CombinedLayout:
     xlabel: str
     column_groups: tuple[ColumnGroup, ...]
     group_height: float
+    absolute: bool
 
 
 def _validate_family(parsed: dict, pending: set, family: str, variants: tuple[str, ...], cohorts: tuple) -> None:
@@ -101,8 +112,14 @@ def _validate_family(parsed: dict, pending: set, family: str, variants: tuple[st
         supplied = {key[2] for key in parsed.keys() | pending if key[:2] == (family, panel)}
         if supplied != expected:
             raise ValueError(f"Unexpected or undeclared ablations for {family}, {panel}: {supplied ^ expected}.")
-        if parsed[(family, panel, reference_variant)].status != "reference":
-            raise ValueError("Each comparison family requires its supplied zero-effect reference.")
+        if not parsed[(family, panel, reference_variant)].is_reference:
+            raise ValueError("Each comparison family requires its declared reference.")
+        if any(
+            row.is_reference and variant != reference_variant
+            for (row_family, row_panel, variant), row in parsed.items()
+            if (row_family, row_panel) == (family, panel)
+        ):
+            raise ValueError("A comparison family must identify only its declared reference.")
 
 
 def _display_label(intervals: tuple, variant: str) -> str:
@@ -116,7 +133,9 @@ def _display_label(intervals: tuple, variant: str) -> str:
     raise ValueError(f"No display label supplied for pending component {variant}.")
 
 
-def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...] = COHORTS) -> list[DisplayRow]:
+def select_rows(
+    report: dict, *, cohorts: tuple[tuple[str, str], ...] = COHORTS, absolute: bool = False
+) -> list[DisplayRow]:
     """Align declared cohort effects, preserving pending rows.
 
     Parameters
@@ -125,6 +144,8 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...] = COHORTS)
         Existing analysis report with interval rows and explicit pending models.
     cohorts : tuple of tuple of str
         Explicit source panel names and their ordered display titles.
+    absolute : bool
+        Select absolute percent recall and include the pooled decoder baseline.
 
     Returns
     -------
@@ -134,14 +155,15 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...] = COHORTS)
     if not 2 <= len(cohorts) <= 5 or len({panel for panel, _ in cohorts}) != len(cohorts):
         raise ValueError("Declare between two and five unique cohort columns.")
     parsed = {}
-    for family, _, _, _ in BLOCKS:
+    blocks = ABSOLUTE_BLOCKS if absolute else BLOCKS
+    for family, _, _, _ in blocks:
         records = [row for row in report["rows"] if row["family"] == family]
-        parsed.update({(family, row.panel, row.variant): row for row in _rows(records)})
+        parsed.update({(family, row.panel, row.variant): row for row in _rows(records, absolute=absolute)})
     pending = {(item["family"], item["panel"], variant) for item in report["pending"] for variant in item["variants"]}
     if pending.intersection(parsed):
         raise ValueError("A comparison cannot be both completed and pending.")
     selected = []
-    for family, _, _, variants in BLOCKS:
+    for family, _, _, variants in blocks:
         _validate_family(parsed, pending, family, variants, cohorts)
         for variant in variants:
             intervals = tuple(parsed.get((family, panel, variant)) for panel, _ in cohorts)
@@ -165,11 +187,13 @@ def _headings(rows: list[DisplayRow], cohorts: tuple) -> tuple[str, ...]:
     return tuple(headings)
 
 
-def _bands(fig: Figure, rows: list[DisplayRow]) -> tuple[float, tuple[float, ...], tuple[dict, ...]]:
+def _bands(
+    fig: Figure, rows: list[DisplayRow], blocks_spec: tuple
+) -> tuple[float, tuple[float, ...], tuple[dict, ...]]:
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     gap = small / 2
     cursor, offsets, blocks = 0.0, [], []
-    for family, heading, reference, _ in BLOCKS:
+    for family, heading, reference, _ in blocks_spec:
         if blocks:
             cursor += gap * 2
         heading_y = None
@@ -224,6 +248,8 @@ def _layout(
     cohorts: tuple[tuple[str, str], ...] = COHORTS,
     column_groups: tuple[ColumnGroup, ...] = (),
 ) -> CombinedLayout:
+    assert rows[0].intervals[0] is not None
+    absolute = rows[0].intervals[0].absolute
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     pad, gap = plot_settings.linewidths["large"], small / 2
     headings = _headings(rows, cohorts)
@@ -244,15 +270,16 @@ def _layout(
         raise ValueError("Combined ablation labels exceed the maximum manuscript width.")
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
+    measure = "Peptide recall (%)" if absolute else "Peptide recall difference (percentage points)"
     xlabel = _wrap(
         fig,
-        "Peptide recall difference (percentage points)\n95% paired bootstrap CI; denominator: all evaluated spectra",
+        f"{measure}\n95% paired bootstrap CI; denominator: all evaluated spectra",
         plot_settings.axes["label_size"],
         width - 2 * pad,
     )
     tick_band = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"] + max(s[1] for s in tick_sizes)
     bottom = pad + _text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
-    cursor, offsets, blocks = _bands(fig, rows)
+    cursor, offsets, blocks = _bands(fig, rows, ABSOLUTE_BLOCKS if absolute else BLOCKS)
     heading_height = max(size[1] for size in heading_sizes)
     group_height = max(
         (_text_size(fig, group.label, plot_settings.axes["title_size"])[1] for group in column_groups), default=0.0
@@ -275,6 +302,7 @@ def _layout(
         xlabel,
         column_groups,
         group_height,
+        absolute,
     )
 
 
@@ -292,12 +320,9 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
         )
         return
     identity = f"{index}-{row.family.replace('/', '-')}-{row.variant}"
-    color = panel_style.GT_COLOR if interval.status == "reference" else panel_style.model_color("alphanovo")
+    color = panel_style.GT_COLOR if interval.is_reference else panel_style.model_color("alphanovo")
     if interval.ci_available:
-        (line,) = ax.plot(
-            [interval.lower_pp, interval.upper_pp], [y, y], color=color, linewidth=plot_settings.linewidths["large"]
-        )
-        line.set_gid(f"interval-{identity}")
+        panel_style.draw_interval(ax, (interval.lower, interval.upper), y, color=color, identity=identity)
     else:
         ax.text(
             (ticks[0] + ticks[-1]) / 2,
@@ -309,7 +334,7 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
             color=panel_style.GT_COLOR,
         )
     (point,) = ax.plot(
-        [interval.delta_pp],
+        [interval.estimate],
         [y],
         linestyle="none",
         color=color,
@@ -343,7 +368,7 @@ def _draw_column(
     ax.set_xticks(ticks, tick_labels, fontsize=plot_settings.axes["tick_size"])
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)
-    for block in layout.blocks:
+    for block in () if layout.absolute else layout.blocks:
         ax.plot(
             [0, 0],
             [layout.plot_height - block["end"], layout.plot_height - block["start"]],
@@ -363,13 +388,8 @@ def _draw_column(
     )
 
 
-def _draw(
-    fig: Figure, rows: list[DisplayRow], ticks: np.ndarray, tick_labels: tuple[str, ...], layout: CombinedLayout
-) -> None:
-    fig.set_size_inches(layout.width / 72, layout.height / 72)
+def _draw_group_headings(fig: Figure, layout: CombinedLayout) -> None:
     pad, gap = plot_settings.linewidths["large"], plot_settings.font_sizes["small"] / 2
-    for index in range(len(layout.headings)):
-        _draw_column(fig, rows, (ticks, tick_labels), layout, index)
     for group in layout.column_groups:
         left = layout.left + group.start * (layout.column_width + layout.column_gap)
         right = layout.left + group.stop * (layout.column_width + layout.column_gap) - layout.column_gap
@@ -391,6 +411,16 @@ def _draw(
                 linewidth=plot_settings.linewidths["small"],
             )
         )
+
+
+def _draw(
+    fig: Figure, rows: list[DisplayRow], ticks: np.ndarray, tick_labels: tuple[str, ...], layout: CombinedLayout
+) -> None:
+    fig.set_size_inches(layout.width / 72, layout.height / 72)
+    pad, gap = plot_settings.linewidths["large"], plot_settings.font_sizes["small"] / 2
+    for index in range(len(layout.headings)):
+        _draw_column(fig, rows, (ticks, tick_labels), layout, index)
+    _draw_group_headings(fig, layout)
     for row, y in zip(rows, layout.row_y, strict=True):
         fig.text(
             pad / layout.width,
@@ -438,6 +468,7 @@ def render_combined(
     *,
     cohorts: tuple[tuple[str, str], ...] = COHORTS,
     column_groups: tuple[ColumnGroup, ...] = (),
+    absolute: bool = False,
 ) -> dict:
     """Export one combined figure from existing analysis statistics.
 
@@ -451,18 +482,20 @@ def render_combined(
         Explicit analysis panel names and ordered display titles.
     column_groups : tuple of ColumnGroup
         Optional higher-level headings spanning adjacent columns.
+    absolute : bool
+        Render supplied percent recall with empirical reference intervals.
 
     Returns
     -------
     dict
         Exact plotted intervals, references, physical geometry, and ink coverage.
     """
-    rows = select_rows(report, cohorts=cohorts)
+    rows = select_rows(report, cohorts=cohorts, absolute=absolute)
     output_root = _output_root(output_root)
     if output_root.exists():
         raise FileExistsError(f"Use a fresh output directory: {output_root}.")
     intervals = [interval for row in rows for interval in row.intervals if interval is not None]
-    ticks, tick_labels = _ticks(intervals)
+    ticks, tick_labels = _ticks(intervals, absolute=absolute)
     with mpl.rc_context():
         panel_style.apply_panel_style()
         fig = plt.figure()
@@ -473,6 +506,7 @@ def render_combined(
         finally:
             plt.close(fig)
     metadata = {
+        "measure": "spectrum_weighted_absolute_peptide_recall" if absolute else "paired_peptide_recall_difference",
         "study_sha256": report["study_sha256"],
         "bootstrap": report["bootstrap"],
         "training_seed_uncertainty": report["training_seed_uncertainty"],
@@ -482,18 +516,31 @@ def render_combined(
         **artifacts,
     }
     (output_root / "layout.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    (output_root / "caption.md").write_text(
-        "Peptide recall differences on the displayed validation and test cohorts. "
+    (output_root / "caption.md").write_text(_caption(report, absolute=absolute))
+    return metadata
+
+
+def _caption(report: dict, *, absolute: bool) -> str:
+    measurement = (
+        "Absolute peptide recall (%) on the displayed validation and test cohorts. Baselines have their own "
+        "empirical sampling intervals. Training ablations use ten beams per available decoder; the joint baseline "
+        "has twenty total and the C-to-N-only training model has ten total. Decoder selection uses ten total beams: "
+        "five per direction for the pooled baseline or ten for either single direction. "
+        if absolute
+        else "Peptide recall differences on the displayed validation and test cohorts. "
         "Training ablations and no-beam inference are relative to the joint baseline with ten beams per decoder; "
         "the C-to-N-only training model has ten total beams. Decoder selection uses ten total beams relative to "
-        "the pooled five-plus-five reference. No-beam inference uses constrained greedy decoding in both directions. "
+        "the pooled five-plus-five reference. "
+    )
+    return (
+        measurement + "No-beam inference uses constrained greedy decoding in both directions. "
         "Points use all evaluated spectra. Paired 95% confidence intervals resample the full observed number of "
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
+        "Vertical end caps mark the exact interval endpoints. "
         f"The analysis uses {report['bootstrap']['replicates']:,} replicates and seed {report['bootstrap']['seed']}. "
         "Intervals are conditional on fixed checkpoints and do not estimate training-seed variability. "
         "Pending comparisons have no plotted estimate or interval.\n"
     )
-    return metadata
 
 
 @app.command()

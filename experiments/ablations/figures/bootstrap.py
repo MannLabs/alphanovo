@@ -1,4 +1,4 @@
-"""Paired backbone-cluster intervals for spectrum-weighted ablation effects."""
+"""Paired backbone-cluster intervals for spectrum-weighted peptide recall."""
 
 from dataclasses import dataclass
 
@@ -14,11 +14,11 @@ class BootstrapResult:
     Parameters
     ----------
     rows : list of dict
-        Effects and confidence intervals in percentage points.
+        Values and confidence intervals in percent or percentage points.
     metadata : dict
         Sampling unit, replicate count, seeds and conditional inference scope.
     replicates : numpy.ndarray
-        Paired effects shaped ``(replicates, variants)``.
+        Paired sampled values shaped ``(replicates, variants)``.
     """
 
     rows: list[dict]
@@ -94,6 +94,21 @@ def _metadata(panel: PanelData, n_groups: int, replicates: int, seed: int) -> di
     }
 
 
+def _resample(counts: np.ndarray, numerators: np.ndarray, *, replicates: int, seed: int, chunk_size: int) -> np.ndarray:
+    n_groups = len(counts)
+    draws = np.empty((replicates, numerators.shape[1]))
+    rng = np.random.default_rng(seed)
+    probabilities = np.full(n_groups, 1 / n_groups)
+    for start in range(0, replicates, chunk_size):
+        stop = min(start + chunk_size, replicates)
+        weights = rng.multinomial(n_groups, probabilities, size=stop - start)
+        if not np.all(weights.sum(axis=1) == n_groups):
+            raise RuntimeError("Bootstrap multiplicities do not retain the full cluster draw size.")
+        denominators = weights @ counts
+        draws[start:stop] = (weights @ numerators) / denominators[:, None] * 100
+    return draws
+
+
 def paired_bootstrap(
     panel: PanelData, *, replicates: int = 2000, seed: int = 42, chunk_size: int = 32
 ) -> BootstrapResult:
@@ -125,16 +140,61 @@ def paired_bootstrap(
     baseline = panel.variants.index(panel.reference)
     differences = successes - successes[:, baseline, None]
     points = differences.sum(axis=0) / n_spectra * 100
-    draws = np.empty((replicates, len(panel.variants)))
-    rng = np.random.default_rng(seed)
-    probabilities = np.full(n_groups, 1 / n_groups)
-    for start in range(0, replicates, chunk_size):
-        stop = min(start + chunk_size, replicates)
-        weights = rng.multinomial(n_groups, probabilities, size=stop - start)
-        if not np.all(weights.sum(axis=1) == n_groups):
-            raise RuntimeError("Bootstrap multiplicities do not retain the full cluster draw size.")
-        denominators = weights @ counts
-        draws[start:stop] = (weights @ differences) / denominators[:, None] * 100
+    draws = _resample(counts, differences, replicates=replicates, seed=seed, chunk_size=chunk_size)
     return BootstrapResult(
         _summary_rows(panel, points, draws, n_groups), _metadata(panel, n_groups, replicates, seed), draws
     )
+
+
+def _absolute_summary_rows(panel: PanelData, points: np.ndarray, draws: np.ndarray, n_groups: int) -> list[dict]:
+    rows = []
+    for column, variant in enumerate(panel.variants):
+        low, high, status = _interval(draws[:, column], n_groups, reference=False)
+        rows.append(
+            {
+                "variant": variant,
+                "panel": panel.name,
+                "recall_percent": float(points[column]),
+                "lower_percent": low,
+                "upper_percent": high,
+                "n_spectra": len(panel.spectrum_ids),
+                "n_groups": n_groups,
+                "status": status,
+                "is_reference": variant == panel.reference,
+            }
+        )
+    return rows
+
+
+def absolute_bootstrap(
+    panel: PanelData, *, replicates: int = 2000, seed: int = 42, chunk_size: int = 32
+) -> BootstrapResult:
+    """Estimate absolute recall with shared full-size backbone-cluster draws.
+
+    Parameters
+    ----------
+    panel : PanelData
+        Aligned per-spectrum successes and global reference backbone identities.
+    replicates : int, default=2000
+        Monte Carlo replicate count, independent of evaluation sample size.
+    seed : int, default=42
+        Resampling RNG seed, independent of model training seeds.
+    chunk_size : int, default=32
+        Bounded number of replicates materialized together.
+
+    Returns
+    -------
+    BootstrapResult
+        Spectrum-weighted absolute recall in percent and paired percentile
+        intervals for every checkpoint, including the declared reference.
+    """
+    _validate_panel(panel, replicates, chunk_size)
+    groups, membership, counts = np.unique(panel.backbone_ids, return_inverse=True, return_counts=True)
+    n_groups = len(groups)
+    successes = np.zeros((n_groups, len(panel.variants)), dtype=np.int64)
+    np.add.at(successes, membership, panel.correctness)
+    points = successes.sum(axis=0) / len(panel.spectrum_ids) * 100
+    draws = _resample(counts, successes, replicates=replicates, seed=seed, chunk_size=chunk_size)
+    metadata = _metadata(panel, n_groups, replicates, seed)
+    metadata["estimand"] = "spectrum_weighted_absolute_peptide_recall"
+    return BootstrapResult(_absolute_summary_rows(panel, points, draws, n_groups), metadata, draws)

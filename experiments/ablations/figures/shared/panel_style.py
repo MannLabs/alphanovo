@@ -10,6 +10,7 @@ from pathlib import Path
 import matplotlib as mpl
 import matplotlib.image as mpimg
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.colors import to_hex
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
@@ -62,6 +63,39 @@ def model_marker(key: str) -> str:
         Matplotlib marker identifier.
     """
     return MODEL_MARKERS[key]
+
+
+def draw_interval(ax: Axes, endpoints: tuple[float, float], y: float, *, color: str, identity: str) -> None:
+    """Draw supplied horizontal interval endpoints with vertical end caps.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Data axes containing the observed point estimate.
+    endpoints : tuple of float
+        Exact, finite, ordered confidence interval endpoints.
+    y : float
+        Row position in data coordinates.
+    color : str
+        Shared figure-family colour.
+    identity : str
+        Unique row identifier retained in the vector exports.
+    """
+    lower, upper = endpoints
+    assert np.isfinite([lower, upper, y]).all()
+    assert lower <= upper
+    (interval,) = ax.plot([lower, upper], [y, y], color=color, linewidth=plot_settings.linewidths["large"])
+    interval.set_gid(f"interval-{identity}")
+    (caps,) = ax.plot(
+        [lower, upper],
+        [y, y],
+        linestyle="none",
+        marker="|",
+        markersize=np.sqrt(plot_settings.marker_sizes["medium"]),
+        markeredgewidth=plot_settings.linewidths["medium"],
+        color=color,
+    )
+    caps.set_gid(f"caps-{identity}")
 
 
 def apply_panel_style() -> None:

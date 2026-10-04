@@ -1,12 +1,12 @@
 # Ablation figures
 
-Combined forest figures show all peptide-recall differences in percentage
-points with paired 95% confidence intervals, visually separating training from
+Combined forest figures show absolute peptide recall (%) with horizontal 95%
+confidence intervals and vertical endcaps, visually separating training from
 inference ablations. The regime view places the primary Monodelphis validation
 cohort beside three test regimes: tryptic Phaeodactylum, pooled nontryptic
 Chromera and Oryzias, and phospho N. crassa. A second view shows individual test
 species ordered and grouped by regime. All columns use the same comparison
-settings. The all-species pooled comparison remains available.
+settings. Relative-difference figures remain available as a separate mode.
 
 Points use all spectra. Each bootstrap draw samples the full observed number of
 unmodified, I/L-normalized peptide backbones with replacement, sharing cluster
@@ -22,6 +22,50 @@ Direction comparisons use ten total beams against the pooled 5+5 reference.
 No-beam inference uses one constrained greedy candidate per decoder against the
 joint ten-beam-per-decoder baseline. Filtering, constraints, scores, and metric
 definitions are retained.
+
+## Absolute recall figures
+
+Compute absolute intervals from the verified prediction manifests and render
+both views. The study digest must match the original study. Use a fresh output
+directory:
+
+```bash
+uv run --no-sync python -m experiments.ablations.figures.absolute \
+  --study /absolute/study.json --study-sha256 STUDY_SHA256 \
+  --output-root /absolute/absolute-recall
+```
+
+Every model, including each baseline, receives an interval from its own peptide
+successes using the shared backbone draws described above. Absolute intervals
+are recomputed; shifting relative interval endpoints would not recover them.
+Nontryptic pooling combines spectra and clusters backbones globally across
+Chromera and Oryzias, with shared backbones forming one cluster.
+
+The output directory contains:
+
+- `statistics/analysis.json`, `statistics/intervals.csv`, and
+  `statistics/paired_replicates.npz`: estimates, intervals, provenance, and draws.
+- `by_regime/all_ablations.*`: validation plus tryptic, pooled nontryptic, and
+  phospho test columns.
+- `by_species/all_ablations.*`: validation and individual species, with grouped
+  headings Validation, Test: Tryptic, Test: Nontryptic spanning Chromera and
+  Oryzias, and Test: Phospho.
+
+Both views use training and inference row sections and unlettered PNG/PDF/SVG
+exports with editable vector text. Add `--allow-partial` for previews; pending
+comparisons have no estimate or interval. Run the CPU job with:
+
+```bash
+sbatch --partition=small --qos=cpu --account=mel_inst \
+  --ntasks=1 --cpus-per-task=4 --mem=4G --time=00:20:00 \
+  --output=logs/ablations/figures/absolute-%j.out \
+  experiments/ablations/figures/absolute_refresh.sh \
+  --study /absolute/study.json --study-sha256 STUDY_SHA256 \
+  --output-root /absolute/absolute-recall-final
+```
+
+This job uses the existing repository, environment, and Matplotlib cache. Both
+views use the completed predictions without further GPU evaluations.
 
 ## Prepare evaluations
 
@@ -43,7 +87,7 @@ selected profile, and writes `full/manifest.json` and a successful `pilot.json`.
 Queue the full manifest with the existing `inference/evaluate.sh` array wrapper
 and `--dependency=afterok:PILOT_ID`, capping array concurrency.
 
-## Analyze and render
+## Relative analysis
 
 A local study JSON declares `models` with every training variant and its exact
 `validation_manifest` and `test_manifest`, a `validation_dataset`, unique
@@ -81,7 +125,7 @@ rebuilds statistics and plots after all prerequisites succeed. Final refresh
 requires complete coverage. A separate preview trigger may use `--allow-partial`;
 it reports missing comparisons rather than manufacturing results.
 
-## Regime and species figures
+## Relative regime and species figures
 
 Render both views together. The study digest must match the original study.
 Use a fresh output directory:
@@ -130,7 +174,7 @@ environment, and Matplotlib cache to produce both views. Existing completion
 and pooled-figure callbacks remain intact. No additional job or GPU evaluations
 are needed for the species view.
 
-## All-species pooled comparison
+## Relative all-species pooled comparison
 
 The secondary combined figure places validation beside all four pooled test
 species and reuses the original analysis without recomputing statistics:
