@@ -12,6 +12,22 @@ from experiments.ablations.figures import combined, regimes
 from experiments.ablations.figures.shared import panel_style
 
 
+def _spec(report, cohorts=combined.COHORTS, groups=(), *, absolute=False):
+    sources = []
+    for panel, _ in cohorts:
+        for family, _, _, _ in combined.BLOCKS:
+            row = next(row for row in report["rows"] if (row["family"], row["panel"]) == (family, panel))
+            sources.append(
+                {
+                    "panel": panel,
+                    "family": family,
+                    "draw_size": row["n_groups"],
+                    "num_replicates": report["bootstrap"]["replicates"],
+                }
+            )
+    return combined._figure_spec({**report, "sources": sources}, cohorts, groups, absolute=absolute)
+
+
 @pytest.fixture
 def analysis():
     records, pending = [], []
@@ -37,7 +53,7 @@ def analysis():
                         "n_groups": 900 + cohort_index,
                     }
                 )
-    return {"rows": records, "pending": pending}
+    return {"rows": records, "pending": pending, "bootstrap": {"replicates": 2000, "seed": 42}}
 
 
 @pytest.fixture
@@ -49,7 +65,7 @@ def synthetic_font(monkeypatch):
 @pytest.fixture
 def absolute_analysis(analysis):
     for record in analysis["rows"]:
-        estimate = 60.0 + record.pop("delta_pp")
+        estimate = 60.0 + record.pop("delta_pp") + (1.5 if record["variant"] == "pooled" else 0.0)
         record.pop("lower_pp")
         record.pop("upper_pp")
         record.update(
@@ -106,7 +122,7 @@ def test_draw_preserves_effects_and_row_alignment_and_never_fabricates_pending_p
         fig = plt.figure()
         try:
             ticks, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
-            layout = combined._layout(fig, rows, labels)
+            layout = combined._layout(fig, rows, labels, spec=_spec(analysis))
             combined._draw(fig, rows, ticks, labels, layout)
             assert len(fig.axes) == 2
             for index, ax in enumerate(fig.axes):
@@ -178,7 +194,7 @@ def test_regime_and_species_columns_preserve_intervals_and_share_ordered_group_h
         fig = plt.figure()
         try:
             ticks, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
-            layout = combined._layout(fig, rows, labels, cohorts=cohorts, column_groups=groups)
+            layout = combined._layout(fig, rows, labels, spec=_spec(analysis, cohorts, groups))
             combined._draw(fig, rows, ticks, labels, layout)
             fig.canvas.draw()
             panel_style._validate_artists(fig)
@@ -215,7 +231,9 @@ def test_column_groups_cannot_omit_or_overlap_species_columns(analysis, syntheti
         try:
             _, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
             with pytest.raises(ValueError, match="partition"):
-                combined._layout(fig, rows, labels, column_groups=(combined.ColumnGroup("Missing column", 0, 1),))
+                combined._layout(
+                    fig, rows, labels, spec=_spec(analysis, groups=(combined.ColumnGroup("Missing column", 0, 1),))
+                )
         finally:
             plt.close(fig)
 
@@ -247,11 +265,12 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
             ticks, labels = combined._ticks(
                 [interval for row in rows for interval in row.intervals if interval], absolute=True
             )
-            layout = combined._layout(fig, rows, labels, cohorts=cohorts, column_groups=groups)
+            layout = combined._layout(fig, rows, labels, spec=_spec(absolute_analysis, cohorts, groups, absolute=True))
             combined._draw(fig, rows, ticks, labels, layout)
             fig.canvas.draw()
             panel_style._validate_artists(fig)
             assert "Peptide recall (%)" in layout.xlabel
+            assert "2,000 paired bootstrap samples" in layout.xlabel
             assert ticks[0] > 0
             assert ticks[-1] <= 100
             for index, ax in enumerate(fig.axes):
@@ -262,7 +281,17 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
                 assert all(line.get_marker() == "|" for line in caps)
                 assert all(line.get_markersize() == np.sqrt(plot_settings.marker_sizes["medium"]) for line in caps)
                 assert [tuple(line.get_xdata()) for line in points] == [(row.estimate,) for row in expected]
-                assert all(line.get_linestyle() != "--" for line in ax.lines)
+                guides = [line for line in ax.lines if (line.get_gid() or "").startswith("baseline-")]
+                assert len(guides) == len(layout.blocks)
+                assert [tuple(line.get_xdata()) for line in guides] == [(60.0, 60.0), (61.5, 61.5), (60.0, 60.0)]
+                assert all(line.get_linestyle() == "--" for line in guides)
+                assert all(line.get_zorder() < points[0].get_zorder() for line in guides)
+                assert "Bootstrap sample size:" in layout.headings[index]
+                assert (
+                    "901 backbone draws" in layout.headings[index]
+                    if index
+                    else "900 backbone draws" in layout.headings[index]
+                )
                 assert points[0].get_color() == panel_style.GT_COLOR
                 assert caps[0].get_color() == panel_style.GT_COLOR
             assert absolute_analysis == source

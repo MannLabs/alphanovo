@@ -85,6 +85,17 @@ class ColumnGroup:
 
 
 @dataclass(frozen=True)
+class FigureSpec:
+    """Column headings, sampling annotations, and supplied baseline estimates."""
+
+    cohorts: tuple[tuple[str, str], ...]
+    column_groups: tuple[ColumnGroup, ...]
+    bootstrap_replicates: int
+    bootstrap_sizes: tuple[int, ...]
+    baselines: dict[str, tuple[float, ...]]
+
+
+@dataclass(frozen=True)
 class CombinedLayout:
     """Measured physical geometry in points for the selected result columns."""
 
@@ -179,16 +190,52 @@ def select_rows(
     return selected
 
 
-def _headings(rows: list[DisplayRow], cohorts: tuple) -> tuple[str, ...]:
+def _figure_spec(report: dict, cohorts: tuple, groups: tuple, *, absolute: bool) -> FigureSpec:
+    replicates = report["bootstrap"]["replicates"]
+    if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates < 2:
+        raise ValueError("Supply the actual positive bootstrap replicate count.")
+    sizes, baselines = [], {}
+    families = {family for family, _, _, _ in BLOCKS}
+    for panel, _ in cohorts:
+        sources = [source for source in report["sources"] if source["panel"] == panel]
+        if len(sources) != len(families) or {source["family"] for source in sources} != families:
+            raise ValueError(f"Every comparison family needs bootstrap metadata in {panel}.")
+        draw_sizes = {source["draw_size"] for source in sources}
+        if len(draw_sizes) != 1 or any(source["num_replicates"] != replicates for source in sources):
+            raise ValueError(f"Bootstrap sizes and replicate counts must agree across families in {panel}.")
+        size = next(iter(draw_sizes))
+        counts = {row["n_groups"] for row in report["rows"] if row["panel"] == panel}
+        if counts != {size}:
+            raise ValueError(f"Bootstrap draws must retain the full observed backbone count in {panel}.")
+        sizes.append(size)
+    key = "recall_percent" if absolute else "delta_pp"
+    for family in families:
+        reference = "pooled" if family == "inference/directions" else "baseline"
+        baselines[family] = tuple(
+            float(
+                next(
+                    row[key]
+                    for row in report["rows"]
+                    if (row["family"], row["panel"], row["variant"]) == (family, panel, reference)
+                )
+            )
+            for panel, _ in cohorts
+        )
+    return FigureSpec(cohorts, groups, replicates, tuple(sizes), baselines)
+
+
+def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
     headings = []
-    for index, (_, title) in enumerate(cohorts):
+    for index, (_, title) in enumerate(spec.cohorts):
         interval = next(row.intervals[index] for row in rows if row.intervals[index] is not None)
-        headings.append(f"{title}\nn = {interval.n_spectra:,} spectra\ng = {interval.n_groups:,} backbones")
+        headings.append(
+            f"{title}\nn = {interval.n_spectra:,} spectra\nBootstrap sample size:\n{spec.bootstrap_sizes[index]:,} backbone draws"
+        )
     return tuple(headings)
 
 
 def _bands(
-    fig: Figure, rows: list[DisplayRow], blocks_spec: tuple
+    fig: Figure, rows: list[DisplayRow], blocks_spec: tuple, baselines: dict
 ) -> tuple[float, tuple[float, ...], tuple[dict, ...]]:
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     gap = small / 2
@@ -220,6 +267,7 @@ def _bands(
                 "reference_y": reference_y,
                 "start": start,
                 "end": cursor,
+                "baseline_estimates": baselines[family],
             }
         )
     return cursor, tuple(cursor - offset for offset in offsets), tuple(blocks)
@@ -245,14 +293,14 @@ def _layout(
     rows: list[DisplayRow],
     tick_labels: tuple[str, ...],
     *,
-    cohorts: tuple[tuple[str, str], ...] = COHORTS,
-    column_groups: tuple[ColumnGroup, ...] = (),
+    spec: FigureSpec,
 ) -> CombinedLayout:
     assert rows[0].intervals[0] is not None
     absolute = rows[0].intervals[0].absolute
+    cohorts, column_groups = spec.cohorts, spec.column_groups
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     pad, gap = plot_settings.linewidths["large"], small / 2
-    headings = _headings(rows, cohorts)
+    headings = _headings(rows, spec)
     label_sizes = [_text_size(fig, row.label, medium) for row in rows]
     tick_sizes = [_text_size(fig, text, medium) for text in tick_labels]
     tick_width = sum((left[0] + right[0]) / 2 + gap for left, right in pairwise(tick_sizes))
@@ -273,13 +321,13 @@ def _layout(
     measure = "Peptide recall (%)" if absolute else "Peptide recall difference (percentage points)"
     xlabel = _wrap(
         fig,
-        f"{measure}\n95% paired bootstrap CI; denominator: all evaluated spectra",
+        f"{measure}\n95% CI; {spec.bootstrap_replicates:,} paired bootstrap samples; denominator: all evaluated spectra",
         plot_settings.axes["label_size"],
         width - 2 * pad,
     )
     tick_band = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"] + max(s[1] for s in tick_sizes)
     bottom = pad + _text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
-    cursor, offsets, blocks = _bands(fig, rows, ABSOLUTE_BLOCKS if absolute else BLOCKS)
+    cursor, offsets, blocks = _bands(fig, rows, ABSOLUTE_BLOCKS if absolute else BLOCKS, spec.baselines)
     heading_height = max(size[1] for size in heading_sizes)
     group_height = max(
         (_text_size(fig, group.label, plot_settings.axes["title_size"])[1] for group in column_groups), default=0.0
@@ -368,14 +416,17 @@ def _draw_column(
     ax.set_xticks(ticks, tick_labels, fontsize=plot_settings.axes["tick_size"])
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)
-    for block in () if layout.absolute else layout.blocks:
-        ax.plot(
-            [0, 0],
+    for block in layout.blocks:
+        baseline = block["baseline_estimates"][index]
+        (line,) = ax.plot(
+            [baseline, baseline],
             [layout.plot_height - block["end"], layout.plot_height - block["start"]],
             color=panel_style.GT_COLOR,
             linestyle="--",
-            linewidth=plot_settings.linewidths["small"],
+            linewidth=plot_settings.linewidths["medium"],
+            zorder=1,
         )
+        line.set_gid(f"baseline-{index}-{block['family'].replace('/', '-')}")
     for row, y in zip(rows, layout.row_y, strict=True):
         _draw_interval(ax, row, index, y, ticks)
     fig.text(
@@ -491,6 +542,7 @@ def render_combined(
         Exact plotted intervals, references, physical geometry, and ink coverage.
     """
     rows = select_rows(report, cohorts=cohorts, absolute=absolute)
+    spec = _figure_spec(report, cohorts, column_groups, absolute=absolute)
     output_root = _output_root(output_root)
     if output_root.exists():
         raise FileExistsError(f"Use a fresh output directory: {output_root}.")
@@ -500,7 +552,7 @@ def render_combined(
         panel_style.apply_panel_style()
         fig = plt.figure()
         try:
-            layout = _layout(fig, rows, tick_labels, cohorts=cohorts, column_groups=column_groups)
+            layout = _layout(fig, rows, tick_labels, spec=spec)
             _draw(fig, rows, ticks, tick_labels, layout)
             artifacts = panel_style.save_tile(fig, output_root, "all_ablations")
         finally:
@@ -509,6 +561,7 @@ def render_combined(
         "measure": "spectrum_weighted_absolute_peptide_recall" if absolute else "paired_peptide_recall_difference",
         "study_sha256": report["study_sha256"],
         "bootstrap": report["bootstrap"],
+        "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
         "training_seed_uncertainty": report["training_seed_uncertainty"],
         "rows": [asdict(row) for row in rows],
         "cohorts": cohorts,
@@ -534,10 +587,13 @@ def _caption(report: dict, *, absolute: bool) -> str:
     )
     return (
         measurement + "No-beam inference uses constrained greedy decoding in both directions. "
+        "Dashed vertical guides show each section's corresponding baseline. "
         "Points use all evaluated spectra. Paired 95% confidence intervals resample the full observed number of "
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
         "Vertical end caps mark the exact interval endpoints. "
-        f"The analysis uses {report['bootstrap']['replicates']:,} replicates and seed {report['bootstrap']['seed']}. "
+        "Every bootstrap sample draws the full observed number of backbone clusters with replacement; "
+        "sample sizes are shown per column and the resulting spectrum count varies between samples. "
+        f"The analysis uses {report['bootstrap']['replicates']:,} samples and seed {report['bootstrap']['seed']}. "
         "Intervals are conditional on fixed checkpoints and do not estimate training-seed variability. "
         "Pending comparisons have no plotted estimate or interval.\n"
     )

@@ -5,7 +5,10 @@ confidence intervals and vertical endcaps, visually separating training from
 inference ablations. The regime view places the primary Monodelphis validation
 cohort beside three test regimes: tryptic Phaeodactylum, pooled nontryptic
 Chromera and Oryzias, and phospho N. crassa. A second view shows individual test
-species ordered and grouped by regime. All columns use the same comparison
+species ordered and grouped by regime. Dashed vertical guides show the corresponding
+baseline in each section: joint for training and no-beam inference, pooled 5+5
+for decoder selection. Each figure shows the number of bootstrap samples and
+each column's sample size in backbone draws. All columns use the same comparison
 settings. Relative-difference figures remain available as a separate mode.
 
 Points use all spectra. Each bootstrap draw samples the full observed number of
