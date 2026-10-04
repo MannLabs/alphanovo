@@ -4,6 +4,10 @@ Reuse the final training checkpoints. Each evaluation loads the exact supplied
 file with its matching `training/` architecture, then selects decoders for
 inference. This leaves the checkpoint weights and training setup intact.
 
+For the recorded isolation-window versus 50-ppm comparison, see the
+[handoff](ISOLATION_WINDOW_HANDOFF.md): exact study checkpoint, source-data
+locations, agreed offset/precision–recall analyses, and smoke-first commands.
+
 | Study | Settings |
 | --- | --- |
 | `metadata` | Both decoders, ten beams each; isolation window vs 50 ppm. |
