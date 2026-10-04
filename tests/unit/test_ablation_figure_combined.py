@@ -112,7 +112,7 @@ def test_completed_last_ablation_replaces_pending_in_both_cohorts(analysis):
     analysis["pending"] = []
     last = next(row for row in combined.select_rows(analysis) if row.variant == "rope_off_pseudo_none")
     assert all(interval is not None and interval.ci_available for interval in last.intervals)
-    assert last.label == "Combined component"
+    assert last.label == "No RoPE or pseudopeaks"
 
 
 def test_draw_preserves_effects_and_row_alignment_and_never_fabricates_pending_points(analysis, synthetic_font):
@@ -143,10 +143,10 @@ def test_draw_preserves_effects_and_row_alignment_and_never_fabricates_pending_p
                 assert not any("rope_off_pseudo_none" in line.get_gid() for line in points)
                 assert [text.get_text() for text in ax.texts] == ["Pending"]
             captions = [text.get_text() for text in fig.texts]
-            assert "Training ablations" in captions
-            assert "Inference ablations" in captions
-            assert "Decoder selection: reference pooled 5 + 5 beams" in captions
-            assert "Beam search: reference joint 10 + 10 beams" in captions
+            assert "Training" in captions
+            assert "Inference" in captions
+            assert "Baseline: 5 + 5 beams" in captions
+            assert "Baseline: 10 + 10 beams" in captions
             assert layout.blocks[0]["end"] < layout.blocks[1]["start"]
         finally:
             plt.close(fig)
@@ -269,8 +269,11 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
             combined._draw(fig, rows, ticks, labels, layout)
             fig.canvas.draw()
             panel_style._validate_artists(fig)
-            assert "Peptide recall (%)" in layout.xlabel
-            assert "2,000 paired bootstrap samples" in layout.xlabel
+            assert "Peptide recall (% of all spectra)" in layout.xlabel
+            assert "2,000 bootstraps" in layout.xlabel
+            assert "size = backbone count" in layout.xlabel
+            assert "with replacement" in layout.xlabel
+            assert " · " in layout.xlabel
             assert ticks[0] > 0
             assert ticks[-1] <= 100
             for index, ax in enumerate(fig.axes):
@@ -289,22 +292,11 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
                 assert guides[0].get_linewidth() == plot_settings.linewidths["large"]
                 assert guides[1].get_linestyle() == "--"
                 assert all(line.get_zorder() < points[0].get_zorder() for line in guides)
-                colours = [
-                    panel_style.ablation_color(row.variant, reference=row.intervals[index].is_reference)
-                    for row in rows
-                    if row.intervals[index] is not None
-                ]
-                assert [line.get_color() for line in points] == colours
-                assert [line.get_color() for line in caps] == colours
-                assert len(set(colours)) == 9
-                assert "Bootstrap sample size:" in layout.headings[index]
-                assert (
-                    "901 backbone draws" in layout.headings[index]
-                    if index
-                    else "900 backbone draws" in layout.headings[index]
-                )
-                assert points[0].get_color() == panel_style.GT_COLOR
-                assert caps[0].get_color() == panel_style.GT_COLOR
+                colour = panel_style.model_color("alphanovo")
+                intervals = [line for line in ax.lines if (line.get_gid() or "").startswith("interval-")]
+                assert all(line.get_color() == colour for line in (*points, *caps, *intervals))
+                assert "bootstrap" not in layout.headings[index].lower()
+                assert layout.headings[index] == f"{cohorts[index][1]}\nn = {expected[0].n_spectra:,}"
             assert absolute_analysis == source
         finally:
             plt.close(fig)

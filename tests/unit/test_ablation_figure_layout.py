@@ -144,7 +144,7 @@ def test_unavailable_interval_has_one_observed_point_and_explicit_label(rows, sy
     assert "CI unavailable" in text
 
 
-def test_reference_alias_uses_neutral_zero_point(rows, synthetic_font):
+def test_reference_alias_uses_model_colour_at_zero(rows, synthetic_font):
     rows[0].update(variant="pooled", label="Pooled reference")
     parsed = plot._rows(rows)
     with mpl.rc_context():
@@ -155,7 +155,7 @@ def test_reference_alias_uses_neutral_zero_point(rows, synthetic_font):
             layout = plot._layout(fig, parsed, tick_labels, ("Difference (pp)", "evaluated spectra"))
             plot._draw(fig, parsed, ticks, tick_labels, layout)
             reference = next(line for line in fig.axes[0].lines if line.get_gid() == "point-pooled")
-            assert reference.get_color() == panel_style.GT_COLOR
+            assert reference.get_color() == panel_style.model_color("alphanovo")
             assert list(reference.get_xdata()) == [0.0]
         finally:
             plt.close(fig)

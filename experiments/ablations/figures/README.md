@@ -1,24 +1,20 @@
 # Ablation figures
 
-Combined forest figures show absolute peptide recall (%) with horizontal 95%
-confidence intervals and vertical endcaps, visually separating training from
-inference ablations. The regime view places the primary Monodelphis validation
-cohort beside three test regimes: tryptic Phaeodactylum, pooled nontryptic
-Chromera and Oryzias, and phospho N. crassa. A second view shows individual test
-species ordered and grouped by regime. Each ablation has a shared colour across
-columns. A solid vertical line spans each column at the joint baseline recall;
-decoder selection also shows a dashed guide at its pooled 5+5 baseline when it
-differs. Each figure shows the number of bootstrap samples and
-each column's sample size in backbone draws. All columns use the same comparison
-settings. Relative-difference figures remain available as a separate mode.
+Combined forest figures show absolute peptide recall (%) with capped 95% CIs,
+separating training and inference rows. All estimates use canonical AlphaNovo
+blue; neutral solid and dashed guides mark the joint and pooled 5+5 baselines.
+The regime view keeps Monodelphis validation beside tryptic, pooled nontryptic,
+and phospho tests; the species view separates the four test species. One compact,
+dot-separated footer states the replicate count B and the full-G replacement
+rule. Relative-difference figures remain available separately.
 
-Points use all spectra. Each bootstrap draw samples the full observed number of
+Points use all spectra. Each replicate draws G clusters from the G observed
 unmodified, I/L-normalized peptide backbones with replacement, sharing cluster
-weights across models and retaining spectrum weighting. Use 2,000 replicates
-and seed 42. This reduces the benchmark suite's Monte Carlo work, not the
-evaluation sample size. Intervals describe evaluation-sample uncertainty
-conditional on the checkpoints; one training seed cannot estimate seed
-variability. Degenerate intervals are explicitly labelled unavailable.
+weights across models and retaining spectrum weighting. B = 2,000 is the
+replicate count; seed 42 fixes the draws. There is no prescribed percentage of
+distinct backbones in a resample. Intervals describe evaluation-sample uncertainty
+conditional on the checkpoints; training-seed variability is not estimated.
+Degenerate intervals are explicitly labelled unavailable.
 
 Training comparisons use ten beams per available decoder. The C-to-N-only
 training model therefore has ten total beams, while joint models have twenty.

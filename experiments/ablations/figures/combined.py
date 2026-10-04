@@ -28,8 +28,8 @@ COHORTS = (
 BLOCKS = (
     (
         "training",
-        "Training ablations",
-        "Reference: joint baseline (10 + 10 beams)",
+        "Training",
+        "Baseline: 10 + 10 beams",
         (
             "baseline",
             "rope_off",
@@ -42,27 +42,40 @@ BLOCKS = (
     ),
     (
         "inference/directions",
-        "Inference ablations",
-        "Decoder selection: reference pooled 5 + 5 beams",
+        "Inference",
+        "Baseline: 5 + 5 beams",
         ("direction_n_to_c", "direction_c_to_n"),
     ),
     (
         "inference/beam_search",
         "",
-        "Beam search: reference joint 10 + 10 beams",
+        "Baseline: 10 + 10 beams",
         ("no_beam_search",),
     ),
 )
 ABSOLUTE_BLOCKS = (
-    (BLOCKS[0][0], BLOCKS[0][1], "10 beams per available decoder", BLOCKS[0][3]),
+    (BLOCKS[0][0], BLOCKS[0][1], "10 beams/decoder", BLOCKS[0][3]),
     (
         BLOCKS[1][0],
         BLOCKS[1][1],
-        "Decoder selection: 10 total beams",
+        "10 beams total",
         ("pooled", *BLOCKS[1][3]),
     ),
-    (BLOCKS[2][0], BLOCKS[2][1], "Beam search: joint baseline (10 + 10 beams)", BLOCKS[2][3]),
+    (BLOCKS[2][0], BLOCKS[2][1], "Baseline: 20 beams", BLOCKS[2][3]),
 )
+COMPACT_LABELS = {
+    "baseline": "Baseline",
+    "rope_off": "No RoPE",
+    "pseudo_none": "No pseudopeaks",
+    "rope_off_pseudo_none": "No RoPE or pseudopeaks",
+    "loss_ce_only": "CE only",
+    "direction_c_to_n_train": "C→N only",
+    "bootstrap_none": "No data expansion",
+    "direction_n_to_c": "N→C only",
+    "direction_c_to_n": "C→N only",
+    "pooled": "Pooled (5 + 5 beams)",
+    "no_beam_search": "No beam search",
+}
 
 
 @dataclass(frozen=True)
@@ -137,11 +150,7 @@ def _display_label(intervals: tuple, variant: str) -> str:
     labels = {row.label for row in intervals if row is not None}
     if len(labels) > 1:
         raise ValueError("A component must have the same label in every cohort.")
-    if labels:
-        return next(iter(labels))
-    if variant == "rope_off_pseudo_none":
-        return "No RoPE or precursor pseudo peaks"
-    raise ValueError(f"No display label supplied for pending component {variant}.")
+    return COMPACT_LABELS[variant]
 
 
 def select_rows(
@@ -230,9 +239,7 @@ def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
     headings = []
     for index, (_, title) in enumerate(spec.cohorts):
         interval = next(row.intervals[index] for row in rows if row.intervals[index] is not None)
-        headings.append(
-            f"{title}\nn = {interval.n_spectra:,} spectra\nBootstrap sample size:\n{spec.bootstrap_sizes[index]:,} backbone draws"
-        )
+        headings.append(f"{title}\nn = {interval.n_spectra:,}")
     return tuple(headings)
 
 
@@ -320,10 +327,10 @@ def _layout(
         raise ValueError("Combined ablation labels exceed the maximum manuscript width.")
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
-    measure = "Peptide recall (%)" if absolute else "Peptide recall difference (percentage points)"
+    measure = "Peptide recall (% of all spectra)" if absolute else "Recall difference (pp; all spectra)"
     xlabel = _wrap(
         fig,
-        f"{measure}\n95% CI; {spec.bootstrap_replicates:,} paired bootstrap samples; denominator: all evaluated spectra",
+        f"{measure}\n95% CI · {spec.bootstrap_replicates:,} bootstraps · size = backbone count · with replacement",
         plot_settings.axes["label_size"],
         width - 2 * pad,
     )
@@ -370,7 +377,7 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
         )
         return
     identity = f"{index}-{row.family.replace('/', '-')}-{row.variant}"
-    color = panel_style.ablation_color(row.variant, reference=interval.is_reference)
+    color = panel_style.model_color("alphanovo")
     if interval.ci_available:
         panel_style.draw_interval(ax, (interval.lower, interval.upper), y, color=color, identity=identity)
     else:
@@ -578,7 +585,7 @@ def render_combined(
         "study_sha256": report["study_sha256"],
         "bootstrap": report["bootstrap"],
         "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
-        "ablation_colors": panel_style.ABLATION_COLORS,
+        "model_color": panel_style.model_color("alphanovo"),
         "training_seed_uncertainty": report["training_seed_uncertainty"],
         "rows": [asdict(row) for row in rows],
         "cohorts": cohorts,
@@ -605,14 +612,15 @@ def _caption(report: dict, *, absolute: bool) -> str:
     return (
         measurement + "No-beam inference uses constrained greedy decoding in both directions. "
         "Solid vertical lines span each column at the joint baseline recall; decoder-selection rows also show "
-        "a dashed guide at the pooled baseline when it differs. Component colours are shared across columns. "
+        "a dashed guide at the pooled baseline when it differs. All estimates use the shared AlphaNovo blue. "
         "Points use all evaluated spectra. Paired 95% confidence intervals resample the full observed number of "
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
         "Vertical end caps mark the exact interval endpoints. "
         "Every bootstrap sample draws the full observed number of backbone clusters with replacement; "
-        "sample sizes are shown per column and the resulting spectrum count varies between samples. "
+        "the rule is stated once below the data and the resulting spectrum count varies between samples. "
         f"The analysis uses {report['bootstrap']['replicates']:,} samples and seed {report['bootstrap']['seed']}. "
         "Intervals are conditional on fixed checkpoints and do not estimate training-seed variability. "
+        "CE denotes cross-entropy, pseudopeaks are precursor pseudopeaks, and data expansion is training-data expansion. "
         "Pending comparisons have no plotted estimate or interval.\n"
     )
 

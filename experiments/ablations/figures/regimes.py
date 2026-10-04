@@ -28,29 +28,29 @@ TEST_REGIMES = {
 }
 NONTRYPTIC = ("Chromera_Velia", "Oryzias_latipes")
 REGIME_COHORTS = (
-    ("Validation: Monodelphis domestica", "Monodelphis\ndomestica"),
-    ("Test: Phaeodactylum tricornutum", "Phaeodactylum\ntricornutum"),
+    ("Validation: Monodelphis domestica", "M. domestica"),
+    ("Test: Phaeodactylum tricornutum", "P. tricornutum"),
     ("Test: nontryptic", "C. velia + O. latipes"),
     ("Test: N crassa", "N. crassa"),
 )
 SPECIES_COHORTS = (
     REGIME_COHORTS[0],
     REGIME_COHORTS[1],
-    ("Test: Chromera Velia", "Chromera\nvelia"),
-    ("Test: Oryzias latipes", "Oryzias\nlatipes"),
+    ("Test: Chromera Velia", "C. velia"),
+    ("Test: Oryzias latipes", "O. latipes"),
     REGIME_COHORTS[3],
 )
 REGIME_GROUPS = (
     ColumnGroup("Validation", 0, 1),
-    ColumnGroup("Test: tryptic", 1, 2),
-    ColumnGroup("Test: nontryptic", 2, 3),
-    ColumnGroup("Test: phospho", 3, 4),
+    ColumnGroup("Test · tryptic", 1, 2),
+    ColumnGroup("Test · nontryptic", 2, 3),
+    ColumnGroup("Test · phospho", 3, 4),
 )
 SPECIES_GROUPS = (
     ColumnGroup("Validation", 0, 1),
-    ColumnGroup("Test: tryptic", 1, 2),
-    ColumnGroup("Test: nontryptic", 2, 4),
-    ColumnGroup("Test: phospho", 4, 5),
+    ColumnGroup("Test · tryptic", 1, 2),
+    ColumnGroup("Test · nontryptic", 2, 4),
+    ColumnGroup("Test · phospho", 4, 5),
 )
 
 
