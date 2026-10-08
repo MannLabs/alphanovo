@@ -12,6 +12,8 @@ locations, agreed offset/precision–recall analyses, and smoke-first commands.
 | --- | --- |
 | `metadata` | Both decoders, ten beams each; isolation window vs 50 ppm. |
 | `directions` | N-to-C only, C-to-N only, or pooled; ten beams total (10, 10, or 5+5). |
+| `directions_20` | N-to-C only or C-to-N only, twenty beams each; compare with the existing 10+10 `holdouts` reference. |
+| `beam_count` | Baseline checkpoint, both decoders; two or twenty beams per decoder for the beam-count curve. |
 | `holdouts` | Every supplied training checkpoint on every supplied dataset; ten beams per available decoder. |
 | `beam_search` | Baseline checkpoint, both decoders; ten beams each vs one constrained greedy candidate each. |
 

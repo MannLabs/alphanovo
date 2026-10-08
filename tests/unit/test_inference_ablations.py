@@ -116,6 +116,35 @@ def test_direction_controls_share_weights_and_total_beam_budget(profile):
     assert config.training.multi_objective.enabled is False
 
 
+@pytest.mark.parametrize("profile", ["direction_n_to_c_20", "direction_c_to_n_20", "holdouts"])
+def test_twenty_beam_direction_comparisons_share_total_budget(profile):
+    config = compose_inference(profile)
+    directions = (
+        config.model.decoder_directions
+        if config.inference.decoder_directions is None
+        else config.inference.decoder_directions
+    )
+    assert len(directions) * config.model.n_beams == 20
+    assert list(config.model.decoder_directions) == ["n_to_c", "c_to_n"]
+    assert config.model.use_constraints is True
+    assert config.model.num_return_sequences == 1
+    assert config.inference.precursor_match_mode == "ppm"
+
+
+@pytest.mark.parametrize("beams", [2, 20])
+def test_joint_beam_count_profiles_change_only_beam_width(beams):
+    config = compose_inference(f"joint_beams_{beams}")
+    reference = compose_inference("holdouts")
+    model = OmegaConf.to_container(config.model, resolve=True)
+    baseline_model = OmegaConf.to_container(reference.model, resolve=True)
+    assert model.pop("n_beams") == beams
+    assert baseline_model.pop("n_beams") == 10
+    assert model == baseline_model
+    assert list(config.inference.decoder_directions) == ["n_to_c", "c_to_n"]
+    for key in ("preprocessing", "augmentation", "loaders", "compute"):
+        assert OmegaConf.to_container(config[key], resolve=True) == OmegaConf.to_container(reference[key], resolve=True)
+
+
 def test_no_beam_search_retains_constraints_and_changes_only_search_width():
     beam = compose_inference("holdouts")
     greedy = compose_inference("no_beam_search")
@@ -199,11 +228,13 @@ def test_plan_pairs_each_checkpoint_and_dataset_without_starting_inference(runne
     monkeypatch.setattr(runner.subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     path = tmp_path / "inputs.yaml"
     OmegaConf.save(OmegaConf.create(inputs), path)
-    validated = runner.load_inputs(path, ["metadata", "directions", "holdouts", "beam_search"])
-    manifest = runner.build_plan(validated, tmp_path / "outputs", ["metadata", "directions", "holdouts", "beam_search"])
+    studies = ["metadata", "directions", "holdouts", "beam_search", "directions_20", "beam_count"]
+    validated = runner.load_inputs(path, studies)
+    manifest = runner.build_plan(validated, tmp_path / "outputs", studies)
     assert not calls
-    assert len(manifest["jobs"]) == 70
-    for study, profiles in runner.PROFILES.items():
+    assert len(manifest["jobs"]) == 90
+    for study in studies:
+        profiles = runner.PROFILES[study]
         jobs = [job for job in manifest["jobs"] if job["study"] == study]
         variants = VARIANTS if study == "holdouts" else {"baseline"}
         assert {(job["variant"], job["profile"], job["dataset"]) for job in jobs} == {

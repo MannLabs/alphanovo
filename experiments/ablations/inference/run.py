@@ -27,6 +27,8 @@ REPOSITORY = DIRECTORY.parents[2]
 PROFILES = {
     "metadata": ("metadata_window", "metadata_ppm"),
     "directions": ("direction_n_to_c", "direction_c_to_n", "direction_pooled"),
+    "directions_20": ("direction_n_to_c_20", "direction_c_to_n_20"),
+    "beam_count": ("joint_beams_2", "joint_beams_20"),
     "holdouts": ("holdouts",),
     "beam_search": ("holdouts", "no_beam_search"),
 }
@@ -78,7 +80,9 @@ def load_inputs(path: Path, studies: list[str]) -> dict:
     names = training_variants()
     if not checkpoints or set(checkpoints) - names:
         raise ValueError(f"Checkpoint names must be drawn from {sorted(names)}.")
-    if {"metadata", "directions", "beam_search"} & set(studies) and "baseline" not in checkpoints:
+    if {"metadata", "directions", "directions_20", "beam_search", "beam_count"} & set(
+        studies
+    ) and "baseline" not in checkpoints:
         raise ValueError("Paired metadata, direction, and beam-search studies require the baseline checkpoint.")
     for name, checkpoint in checkpoints.items():
         checkpoints[name] = resolve_path(checkpoint, path.resolve().parent)
@@ -174,7 +178,8 @@ def build_plan(inputs: dict, output_root: Path, studies: list[str]) -> dict:
     output_root : pathlib.Path
         Fresh artifact directory, outside source data.
     studies : list of str
-        One or more of ``metadata``, ``directions``, ``holdouts``, and ``beam_search``.
+        One or more of ``metadata``, ``directions``, ``directions_20``,
+        ``holdouts``, ``beam_count``, and ``beam_search``.
 
     Returns
     -------
