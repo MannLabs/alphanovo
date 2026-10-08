@@ -110,7 +110,7 @@ def remove_execution(study, variant, split, dataset, profile="holdouts"):
     (Path(job["destination"]) / "execution.json").unlink()
 
 
-def test_cli_writes_absolute_statistics_and_dispatches_both_views(study_spec, aligned_inputs, renderer, tmp_path):
+def test_cli_writes_absolute_statistics_and_dispatches_only_species(study_spec, aligned_inputs, renderer, tmp_path):
     path, _study, digest = study_spec
     output = tmp_path / "absolute"
     result = CliRunner().invoke(
@@ -131,7 +131,6 @@ def test_cli_writes_absolute_statistics_and_dispatches_both_views(study_spec, al
         rows = list(csv.DictReader(handle))
     assert len(rows) == len(report["rows"])
     assert [(call[1].name, call[2]) for call in renderer] == [
-        ("by_regime", {"cohorts": regimes.REGIME_COHORTS, "column_groups": regimes.REGIME_GROUPS, "absolute": True}),
         ("by_species", {"cohorts": regimes.SPECIES_COHORTS, "column_groups": regimes.SPECIES_GROUPS, "absolute": True}),
     ]
     assert all(json.dumps(call[0]) == json.dumps(report) for call in renderer)

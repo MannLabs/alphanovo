@@ -101,6 +101,61 @@ def test_rows_keep_each_family_and_cohort_interval_without_mutating_analysis(ana
     assert analysis == original
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_massive_training_row_is_optional_and_requires_all_cohorts(analysis, pending):
+    assert "massive_deleaked" not in {row.variant for row in combined.select_rows(analysis)}
+    for panel, _ in combined.COHORTS:
+        if pending:
+            analysis["pending"].append({"family": "training", "panel": panel, "variants": ["massive_deleaked"]})
+        else:
+            source = next(
+                row
+                for row in analysis["rows"]
+                if row["family"] == "training" and row["panel"] == panel and row["variant"] == "rope_off"
+            )
+            analysis["rows"].append({**source, "variant": "massive_deleaked", "label": "Massive data"})
+    rows = combined.select_rows(analysis)
+    training = [row for row in rows if row.family == "training"]
+    assert training[-1].variant == "massive_deleaked"
+    assert training[-1].label == "MassiveKB"
+    assert all((interval is None) == pending for interval in training[-1].intervals)
+    assert len(rows) == 11
+    collection = analysis["pending"] if pending else analysis["rows"]
+    collection.pop()
+    with pytest.raises(ValueError, match="Unexpected or undeclared"):
+        combined.select_rows(analysis)
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_massive_row_draws_with_shared_colour_and_measured_layout(request, synthetic_font, absolute):
+    report = request.getfixturevalue("absolute_analysis" if absolute else "analysis")
+    for panel, _ in combined.COHORTS:
+        source = next(
+            row
+            for row in report["rows"]
+            if row["family"] == "training" and row["panel"] == panel and row["variant"] == "rope_off"
+        )
+        report["rows"].append({**source, "variant": "massive_deleaked", "label": "Massive data"})
+    rows = combined.select_rows(report, absolute=absolute)
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure()
+        try:
+            ticks, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
+            layout = combined._layout(fig, rows, labels, spec=_spec(report, absolute=absolute))
+            combined._draw(fig, rows, ticks, labels, layout)
+            assert len(layout.row_y) == len(rows)
+            for ax in fig.axes:
+                point = next(
+                    line
+                    for line in ax.lines
+                    if (line.get_gid() or "").startswith("point-") and "massive_deleaked" in line.get_gid()
+                )
+                assert point.get_color() == panel_style.ABLATION_COLORS["massive_deleaked"]
+        finally:
+            plt.close(fig)
+
+
 def test_completed_last_ablation_replaces_pending_in_both_cohorts(analysis):
     for item in analysis["pending"]:
         source = next(
@@ -276,10 +331,8 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
             fig.canvas.draw()
             panel_style._validate_artists(fig)
             assert "Peptide recall (% of all spectra)" in layout.xlabel
-            assert "2,000 bootstraps" in layout.xlabel
-            assert "size = backbone count" in layout.xlabel
-            assert "with replacement" in layout.xlabel
-            assert " · " in layout.xlabel
+            assert "2,000 samples" in combined._caption(absolute_analysis, absolute=True)
+            assert "with replacement" in combined._caption(absolute_analysis, absolute=True)
             assert ticks[0] > 0
             assert ticks[-1] <= 100
             for index, ax in enumerate(fig.axes):
@@ -323,3 +376,42 @@ def test_absolute_views_reject_invalid_rates_or_reference_membership(absolute_an
         row["is_reference"] = False
     with pytest.raises(ValueError):
         combined.select_rows(absolute_analysis, absolute=True)
+
+
+def test_common_baseline_layout_and_caption_follow_actual_beam_budget(analysis, synthetic_font):
+    analysis["direction_total_beams"] = 20
+    rows = combined.select_rows(analysis)
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure()
+        try:
+            spec = _spec(analysis)
+            _, labels = combined._ticks([interval for row in rows for interval in row.intervals if interval])
+            layout = combined._layout(fig, rows, labels, spec=spec)
+            assert [block["reference"] for block in layout.blocks] == [
+                "Baseline: 10 + 10 beams",
+                "Baseline: 10 + 10 beams",
+                "",
+            ]
+            assert layout.blocks[-1]["reference_y"] is None
+            assert "percentage points" in layout.xlabel
+        finally:
+            plt.close(fig)
+    for absolute in (False, True):
+        caption = combined._caption(analysis, absolute=absolute)
+        assert "same joint baseline" in caption
+        assert "Single-direction inference uses twenty beams" in caption
+        assert "five-plus-five" not in caption
+
+
+def test_common_baseline_absolute_rows_cannot_use_a_different_pooled_reference(absolute_analysis):
+    absolute_analysis["direction_total_beams"] = 20
+    with pytest.raises(ValueError, match="same joint reference"):
+        _spec(absolute_analysis, absolute=True)
+    for row in absolute_analysis["rows"]:
+        if row["variant"] == "pooled":
+            row["recall_percent"] = 60.0
+    spec = _spec(absolute_analysis, absolute=True)
+    assert spec.direction_total_beams == 20
+    pooled = next(row for row in combined.select_rows(absolute_analysis, absolute=True) if row.variant == "pooled")
+    assert pooled.label == "Baseline"

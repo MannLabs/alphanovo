@@ -47,6 +47,36 @@ def test_training_and_inference_use_explicit_comparison_profiles(study):
     assert search[3]["no_beam_search"].profile == "no_beam_search"
 
 
+def test_massive_training_row_selects_baseline_prediction_identity(study):
+    path, value = study
+    value["models"]["massive_deleaked"] = {
+        **value["models"]["baseline"],
+        "prediction_variant": "baseline",
+    }
+    path.write_text(json.dumps(value))
+    loaded = run.read_study(path)
+    training = [group for group in run.panel_groups(loaded) if group[0] == "training"]
+    for _, _, _, selections, reference in training:
+        assert reference == "baseline"
+        assert selections["massive_deleaked"].variant == "baseline"
+        assert selections["massive_deleaked"].profile == "holdouts"
+        assert selections["massive_deleaked"].manifest == selections["baseline"].manifest
+
+
+@pytest.mark.parametrize("problem", ["unknown_model", "missing_standard", "unknown_prediction"])
+def test_study_rejects_unsupported_training_comparisons(study, problem):
+    path, value = study
+    if problem == "unknown_model":
+        value["models"]["unknown"] = value["models"]["baseline"]
+    elif problem == "missing_standard":
+        del value["models"]["rope_off"]
+    else:
+        value["models"]["baseline"]["prediction_variant"] = "unknown"
+    path.write_text(json.dumps(value))
+    with pytest.raises(ValueError):
+        run.read_study(path)
+
+
 def test_callback_waits_for_all_evaluations_and_requires_complete_results(study, tmp_path, monkeypatch):
     path, _value = study
     calls = []
@@ -104,3 +134,59 @@ def test_caption_states_resampling_settings_and_reports_pending_comparisons(tmp_
     assert "training-seed variation is not estimated" in caption
     assert json.loads((output / "coverage.json").read_text()) == {"complete": False, "pending": pending}
     assert rendered == report["rows"]
+
+
+def test_common_baseline_routes_to_twenty_beam_direction_evaluations(study):
+    path, value = study
+    comparison = {
+        "total_beams": 20,
+        "validation_manifest": str(path.parent / "directions-validation.json"),
+        "test_manifest": str(path.parent / "directions-test.json"),
+    }
+    value["direction_comparison"] = comparison
+    path.write_text(json.dumps(value))
+    loaded = run.read_study(path)
+    for family, panel, _, selections, _ in run.panel_groups(loaded):
+        if family != "inference/directions":
+            continue
+        split = "validation" if panel.startswith("Validation") else "test"
+        assert selections["pooled"].manifest == Path(value["models"]["baseline"][f"{split}_manifest"])
+        assert selections["pooled"].profile == "holdouts"
+        for alias in ("direction_n_to_c", "direction_c_to_n"):
+            assert selections[alias].manifest == Path(comparison[f"{split}_manifest"])
+            assert selections[alias].profile == f"{alias}_20"
+    assert run.study_labels(loaded)["pooled"] == "Pooled baseline (10 + 10 beams)"
+    assert run.study_labels(loaded)["direction_n_to_c"] == "N-to-C only (20 beams)"
+
+
+@pytest.mark.parametrize("problem", ["old_budget", "relative_path"])
+def test_common_baseline_requires_explicit_new_direction_sources(study, problem):
+    path, value = study
+    value["direction_comparison"] = {
+        "total_beams": 10 if problem == "old_budget" else 20,
+        "validation_manifest": "relative.json" if problem == "relative_path" else str(path),
+        "test_manifest": str(path),
+    }
+    path.write_text(json.dumps(value))
+    with pytest.raises(ValueError):
+        run.read_study(path)
+
+
+@pytest.mark.parametrize("problem", ["old_beams", "wrong_direction", "none"])
+def test_common_direction_budget_checks_actual_completed_job_settings(problem):
+    settings = {
+        "pooled": {"total_beams": 20, "decoder_directions": ["n_to_c", "c_to_n"]},
+        "direction_n_to_c": {"total_beams": 20, "decoder_directions": ["n_to_c"]},
+        "direction_c_to_n": {"total_beams": 20, "decoder_directions": ["c_to_n"]},
+    }
+    if problem == "old_beams":
+        settings["direction_n_to_c"]["total_beams"] = 10
+    elif problem == "wrong_direction":
+        settings["direction_n_to_c"]["decoder_directions"] = ["c_to_n"]
+    panel = SimpleNamespace(metadata={"species": settings})
+    study = {"direction_comparison": {"total_beams": 20}}
+    if problem == "none":
+        run.validate_direction_budget(panel, "inference/directions", study)
+    else:
+        with pytest.raises(ValueError, match="Direction beam budget"):
+            run.validate_direction_budget(panel, "inference/directions", study)

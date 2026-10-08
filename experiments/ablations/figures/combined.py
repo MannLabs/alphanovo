@@ -71,9 +71,10 @@ COMPACT_LABELS = {
     "loss_ce_only": "CE only",
     "direction_c_to_n_train": "C→N only",
     "bootstrap_none": "No data expansion",
+    "massive_deleaked": "MassiveKB",
     "direction_n_to_c": "N→C only",
     "direction_c_to_n": "C→N only",
-    "pooled": "Pooled (5 + 5 beams)",
+    "pooled": "Pooled",
     "no_beam_search": "No beam search",
 }
 
@@ -106,6 +107,7 @@ class FigureSpec:
     bootstrap_replicates: int
     bootstrap_sizes: tuple[int, ...]
     baselines: dict[str, tuple[float, ...]]
+    direction_total_beams: int
 
 
 @dataclass(frozen=True)
@@ -176,6 +178,13 @@ def select_rows(
         raise ValueError("Declare between two and five unique cohort columns.")
     parsed = {}
     blocks = ABSOLUTE_BLOCKS if absolute else BLOCKS
+    declared_training = {row["variant"] for row in report["rows"] if row["family"] == "training"}
+    declared_training.update(
+        variant for item in report["pending"] if item["family"] == "training" for variant in item["variants"]
+    )
+    if "massive_deleaked" in declared_training:
+        family, heading, reference, variants = blocks[0]
+        blocks = ((family, heading, reference, (*variants, "massive_deleaked")), *blocks[1:])
     for family, _, _, _ in blocks:
         records = [row for row in report["rows"] if row["family"] == family]
         parsed.update({(family, row.panel, row.variant): row for row in _rows(records, absolute=absolute)})
@@ -187,7 +196,10 @@ def select_rows(
         _validate_family(parsed, pending, family, variants, cohorts)
         for variant in variants:
             intervals = tuple(parsed.get((family, panel, variant)) for panel, _ in cohorts)
-            selected.append(DisplayRow(family, variant, _display_label(intervals, variant), intervals))
+            label = _display_label(intervals, variant)
+            if variant == "pooled" and report.get("direction_total_beams", 10) == 20:
+                label = "Baseline"
+            selected.append(DisplayRow(family, variant, label, intervals))
     for index, (panel, _) in enumerate(cohorts):
         counts = {
             (row.intervals[index].n_spectra, row.intervals[index].n_groups)
@@ -232,7 +244,12 @@ def _figure_spec(report: dict, cohorts: tuple, groups: tuple, *, absolute: bool)
         )
     if baselines["training"] != baselines["inference/beam_search"]:
         raise ValueError("Training and beam-search rows require the same joint baseline for a shared guide.")
-    return FigureSpec(cohorts, groups, replicates, tuple(sizes), baselines)
+    direction_beams = report.get("direction_total_beams", 10)
+    if direction_beams not in (10, 20):
+        raise ValueError("Declare the measured direction beam budget.")
+    if direction_beams == 20 and baselines["training"] != baselines["inference/directions"]:
+        raise ValueError("Common-baseline direction rows require the same joint reference.")
+    return FigureSpec(cohorts, groups, replicates, tuple(sizes), baselines, direction_beams)
 
 
 def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
@@ -257,9 +274,11 @@ def _bands(
             height = _text_size(fig, heading, plot_settings.axes["title_size"])[1]
             heading_y = cursor + height / 2
             cursor += height + gap
-        reference_height = _text_size(fig, reference, small)[1]
-        reference_y = cursor + reference_height / 2
-        cursor += reference_height + gap
+        reference_y = None
+        if reference:
+            reference_height = _text_size(fig, reference, small)[1]
+            reference_y = cursor + reference_height / 2
+            cursor += reference_height + gap
         start = cursor
         for row in (row for row in rows if row.family == family):
             row_height = max(_text_size(fig, row.label, medium)[1], np.sqrt(plot_settings.marker_sizes["small"])) + gap
@@ -327,16 +346,22 @@ def _layout(
         raise ValueError("Combined ablation labels exceed the maximum manuscript width.")
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
-    measure = "Peptide recall (% of all spectra)" if absolute else "Peptide recall difference (pp; all spectra)"
+    measure = "Peptide recall (% of all spectra)" if absolute else "Peptide recall difference (percentage points)"
     xlabel = _wrap(
         fig,
-        f"{measure}\n95% CI · {spec.bootstrap_replicates:,} bootstraps · size = backbone count · with replacement",
+        measure,
         plot_settings.axes["label_size"],
         width - 2 * pad,
     )
     tick_band = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"] + max(s[1] for s in tick_sizes)
     bottom = pad + _text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
-    cursor, offsets, blocks = _bands(fig, rows, ABSOLUTE_BLOCKS if absolute else BLOCKS, spec.baselines)
+    block_spec = ABSOLUTE_BLOCKS if absolute else BLOCKS
+    if spec.direction_total_beams == 20:
+        block_spec = tuple(
+            (family, heading, "" if family == "inference/beam_search" else "Baseline: 10 + 10 beams", variants)
+            for family, heading, _, variants in block_spec
+        )
+    cursor, offsets, blocks = _bands(fig, rows, block_spec, spec.baselines)
     heading_height = max(size[1] for size in heading_sizes)
     group_height = max(
         (_text_size(fig, group.label, plot_settings.axes["title_size"])[1] for group in column_groups), default=0.0
@@ -513,13 +538,14 @@ def _draw(
                 fontsize=plot_settings.axes["title_size"],
                 fontweight="bold",
             )
-        fig.text(
-            pad / layout.width,
-            (layout.bottom + layout.plot_height - block["reference_y"]) / layout.height,
-            block["reference"],
-            va="center",
-            fontsize=plot_settings.font_sizes["small"],
-        )
+        if block["reference_y"] is not None:
+            fig.text(
+                pad / layout.width,
+                (layout.bottom + layout.plot_height - block["reference_y"]) / layout.height,
+                block["reference"],
+                va="center",
+                fontsize=plot_settings.font_sizes["small"],
+            )
     separation = layout.bottom + layout.plot_height - layout.blocks[1]["heading_y"] + gap
     separation += _text_size(fig, layout.blocks[1]["heading"], plot_settings.axes["title_size"])[1] / 2
     fig.add_artist(
@@ -531,8 +557,14 @@ def _draw(
             linewidth=plot_settings.linewidths["small"],
         )
     )
+    columns_width = len(layout.headings) * layout.column_width + (len(layout.headings) - 1) * layout.column_gap
     fig.text(
-        0.5, pad / layout.height, layout.xlabel, ha="center", va="bottom", fontsize=plot_settings.axes["label_size"]
+        (layout.left + columns_width / 2) / layout.width,
+        pad / layout.height,
+        layout.xlabel,
+        ha="center",
+        va="bottom",
+        fontsize=plot_settings.axes["label_size"],
     )
 
 
@@ -617,6 +649,19 @@ def _caption(report: dict, *, absolute: bool) -> str:
         else "Vertical lines mark zero difference from each comparison family's reference. "
         "The baseline point is structurally zero because it is compared with itself. "
     )
+    if report.get("direction_total_beams", 10) == 20:
+        measurement = (
+            "Absolute peptide recall (%) on the displayed validation and test cohorts. "
+            "Baselines have their own empirical sampling intervals. "
+            if absolute
+            else "Peptide recall differences (percentage points) on the displayed validation and test cohorts. "
+        ) + (
+            "All comparisons use the same joint baseline with ten beams per decoder (twenty total). "
+            "Single-direction inference uses twenty beams. Training ablations use ten beams per available "
+            "decoder, so the C-to-N-only training model has ten total. "
+        )
+        if absolute:
+            guides = "Solid vertical lines mark the common joint baseline recall. "
     return (
         measurement
         + "No-beam inference uses constrained greedy decoding in both directions. "
@@ -626,7 +671,7 @@ def _caption(report: dict, *, absolute: bool) -> str:
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
         "Vertical end caps mark the exact interval endpoints. "
         "Every bootstrap sample draws the full observed number of backbone clusters with replacement; "
-        "the rule is stated once below the data and the resulting spectrum count varies between samples. "
+        "the resulting spectrum count varies between samples. "
         f"The analysis uses {report['bootstrap']['replicates']:,} samples and seed {report['bootstrap']['seed']}. "
         "Intervals are conditional on fixed checkpoints and do not estimate training-seed variability. "
         "CE denotes cross-entropy, pseudopeaks are precursor pseudopeaks, and data expansion is training-data expansion. "

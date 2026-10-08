@@ -1,4 +1,4 @@
-"""Compute absolute peptide-recall intervals and render the two ablation views."""
+"""Compute absolute peptide-recall intervals and render species ablation figures."""
 
 import csv
 import hashlib
@@ -17,14 +17,18 @@ from experiments.ablations.figures.combined import render_combined
 from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel
 from experiments.ablations.figures.regimes import (
     NONTRYPTIC,
-    REGIME_COHORTS,
-    REGIME_GROUPS,
     SPECIES_COHORTS,
     SPECIES_GROUPS,
     TEST_REGIMES,
     validate_regimes,
 )
-from experiments.ablations.figures.run import LABELS, panel_groups, read_study, selection_ready
+from experiments.ablations.figures.run import (
+    panel_groups,
+    read_study,
+    selection_ready,
+    study_labels,
+    validate_direction_budget,
+)
 from experiments.ablations.run import validate_output_root
 
 app = typer.Typer()
@@ -70,11 +74,12 @@ def _collect_statistics(study: dict, *, allow_partial: bool) -> tuple[list, list
         if reference not in ready:
             raise RuntimeError(f"Absolute figures require a completed reference: {family}, {name}, {reference}.")
         panel = load_aligned_panel(ready, name=name, datasets=datasets, reference=reference)
+        validate_direction_budget(panel, family, study)
         result = absolute_bootstrap(
             panel, replicates=study["bootstrap"]["replicates"], seed=study["bootstrap"]["seed"], chunk_size=32
         )
         for row in result.rows:
-            row.update(family=family, label=LABELS[row["variant"]])
+            row.update(family=family, label=study_labels(study)[row["variant"]])
         key = f"panel_{index}"
         rows.extend(result.rows)
         sources.append(
@@ -124,7 +129,7 @@ def analyze_absolute(study_path: Path, output_root: Path, *, study_sha256: str, 
     _check_study(study_path, study_sha256)
     study = read_study(study_path)
     validate_regimes(study)
-    if f"Validation: {study['validation_dataset'].replace('_', ' ')}" != REGIME_COHORTS[0][0]:
+    if f"Validation: {study['validation_dataset'].replace('_', ' ')}" != SPECIES_COHORTS[0][0]:
         raise ValueError("Absolute views require the declared Monodelphis validation cohort.")
     output_root = validate_output_root(output_root)
     output_root.mkdir(parents=True, exist_ok=False)
@@ -139,6 +144,7 @@ def analyze_absolute(study_path: Path, output_root: Path, *, study_sha256: str, 
         "complete": not pending,
         "pending": pending,
         "bootstrap": study["bootstrap"],
+        "direction_total_beams": 20 if "direction_comparison" in study else 10,
         "test_regimes": TEST_REGIMES,
         "training_seed_uncertainty": "not_estimated_one_seed_per_checkpoint",
         "rows": rows,
@@ -149,20 +155,18 @@ def analyze_absolute(study_path: Path, output_root: Path, *, study_sha256: str, 
 
 
 def render_views(report: dict, output_root: Path) -> None:
-    """Render absolute regime and species views from the same interval table.
+    """Render absolute species figures from the interval table.
 
     Parameters
     ----------
     report : dict
         Absolute statistics for validation, each test species, and both pools.
     output_root : pathlib.Path
-        Artifact root with fresh by_regime and by_species directories.
+        Artifact root with a fresh by_species directory.
     """
-    for name, cohorts, groups in (
-        ("by_regime", REGIME_COHORTS, REGIME_GROUPS),
-        ("by_species", SPECIES_COHORTS, SPECIES_GROUPS),
-    ):
-        render_combined(report, output_root / name, cohorts=cohorts, column_groups=groups, absolute=True)
+    render_combined(
+        report, output_root / "by_species", cohorts=SPECIES_COHORTS, column_groups=SPECIES_GROUPS, absolute=True
+    )
 
 
 @app.command()
@@ -173,14 +177,14 @@ def refresh(
     *,
     allow_partial: Annotated[bool, typer.Option()] = False,
 ) -> None:
-    """Compute genuine absolute intervals and render both ablation views.
+    """Compute genuine absolute intervals and render species ablation figures.
 
     Parameters
     ----------
     study : pathlib.Path
         Frozen checkpoint, dataset, and bootstrap specification.
     output_root : pathlib.Path
-        Fresh destination for statistics and both figure views.
+        Fresh destination for statistics and species figures.
     study_sha256 : str
         Required digest of the exact study specification.
     allow_partial : bool, default=False
@@ -189,7 +193,7 @@ def refresh(
     report = analyze_absolute(study, output_root, study_sha256=study_sha256, allow_partial=allow_partial)
     render_views(report, output_root)
     _check_study(study, study_sha256)
-    logger.info("Rendered absolute regime and species views to {}", output_root)
+    logger.info("Rendered absolute species figures to {}", output_root)
 
 
 if __name__ == "__main__":

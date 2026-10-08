@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from experiments.ablations.figures import regimes, run
+from experiments.ablations.figures import regimes, run, separate_scale
 from experiments.ablations.figures.data import PanelData
 
 
@@ -189,3 +189,52 @@ def test_rejects_changed_cohorts_or_bootstrap_policy(study, report, paired_input
         regimes.add_nontryptic(report, study, allow_partial=True)
     assert not calls
     assert report == original
+
+
+def test_species_renderer_selects_individual_cohorts_without_changing_statistics(report, monkeypatch, tmp_path):
+    original = deepcopy(report)
+    calls = []
+
+    def render(statistics, destination, **kwargs):
+        calls.append((statistics, destination, kwargs))
+        destination.mkdir()
+        (destination / "caption.md").write_text("Completed relative estimates.\n")
+
+    monkeypatch.setattr(regimes, "render_combined", render)
+    regimes.render_views(report, tmp_path)
+    assert calls == [
+        (
+            report,
+            tmp_path / "by_species",
+            {
+                "cohorts": regimes.SPECIES_COHORTS,
+                "column_groups": regimes.SPECIES_GROUPS,
+            },
+        )
+    ]
+    assert report == original
+    assert not (tmp_path / "by_regime").exists()
+    assert "Each species retains its own estimate and interval" in (tmp_path / "by_species" / "caption.md").read_text()
+
+
+def test_massive_species_renderer_preserves_supplied_intervals(report, monkeypatch, tmp_path):
+    analysis = tmp_path / "analysis.json"
+    analysis.write_text(json.dumps(report))
+    calls = []
+
+    def render(statistics, destination, **kwargs):
+        calls.append((statistics, destination, kwargs))
+
+    monkeypatch.setattr(separate_scale, "render_separate_scale", render)
+    output = tmp_path / "exports"
+    separate_scale.render(analysis, output)
+    assert calls == [
+        (
+            report,
+            output / "by_species",
+            {
+                "cohorts": regimes.SPECIES_COHORTS,
+                "column_groups": regimes.SPECIES_GROUPS,
+            },
+        )
+    ]

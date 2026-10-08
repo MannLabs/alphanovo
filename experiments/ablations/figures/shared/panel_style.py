@@ -40,9 +40,26 @@ ABLATION_COLORS = {
     "loss_ce_only": "#DA8BC3",
     "direction_c_to_n_train": "#937860",
     "bootstrap_none": "#55A868",
+    "massive_deleaked": "#64B5CD",
     "direction_n_to_c": "#8172B3",
     "direction_c_to_n": "#C44E52",
     "no_beam_search": "#DD8452",
+}
+
+
+SPECIES_COLORS = {
+    "Validation: Monodelphis domestica": "#0072B2",
+    "Test: Phaeodactylum tricornutum": "#009E73",
+    "Test: Chromera Velia": "#D55E00",
+    "Test: Oryzias latipes": "#CC79A7",
+    "Test: N crassa": "#E69F00",
+}
+SPECIES_MARKERS = {
+    "Validation: Monodelphis domestica": "o",
+    "Test: Phaeodactylum tricornutum": "s",
+    "Test: Chromera Velia": "^",
+    "Test: Oryzias latipes": "D",
+    "Test: N crassa": "v",
 }
 
 

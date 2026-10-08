@@ -32,6 +32,7 @@ VARIANT_DISPLAY = {
     "loss_ce_only": "Cross-entropy only",
     "direction_c_to_n_train": "C-to-N training only",
     "bootstrap_none": "No training-data expansion",
+    "massive_deleaked": "MassiveKB",
     "direction_n_to_c": "N-to-C only",
     "direction_c_to_n": "C-to-N only",
     "direction_pooled": "Pooled, matched beams",
@@ -338,7 +339,7 @@ def render_panels(records: Sequence[Mapping], output_root: Path, *, metric_label
 def render(
     intervals: Annotated[Path, typer.Option(help="JSON list of already computed interval rows.")],
     output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/figures"),
-    metric_label: Annotated[str, typer.Option()] = "Peptide recall difference vs baseline (pp)",
+    metric_label: Annotated[str, typer.Option()] = "Peptide recall difference vs baseline (%)",
     denominator_label: Annotated[str, typer.Option()] = "all evaluated spectra",
 ) -> None:
     """Export supplied intervals as editable PDF/SVG and compact PNG panels."""

@@ -1,4 +1,4 @@
-"""Add paired nontryptic intervals and render regime and species comparisons."""
+"""Retain paired nontryptic statistics and render species comparisons."""
 
 import csv
 import hashlib
@@ -16,7 +16,13 @@ from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.bootstrap import paired_bootstrap
 from experiments.ablations.figures.combined import ColumnGroup, render_combined
 from experiments.ablations.figures.data import load_aligned_panel
-from experiments.ablations.figures.run import LABELS, panel_groups, read_study, selection_ready
+from experiments.ablations.figures.run import (
+    panel_groups,
+    read_study,
+    selection_ready,
+    study_labels,
+    validate_direction_budget,
+)
 from experiments.ablations.run import validate_output_root
 
 app = typer.Typer()
@@ -28,29 +34,29 @@ TEST_REGIMES = {
 }
 NONTRYPTIC = ("Chromera_Velia", "Oryzias_latipes")
 REGIME_COHORTS = (
-    ("Validation: Monodelphis domestica", "M. domestica"),
-    ("Test: Phaeodactylum tricornutum", "P. tricornutum"),
-    ("Test: nontryptic", "C. velia + O. latipes"),
-    ("Test: N crassa", "N. crassa"),
+    ("Validation: Monodelphis domestica", r"$\mathit{M.\ domestica}$"),
+    ("Test: Phaeodactylum tricornutum", r"$\mathit{P.\ tricornutum}$"),
+    ("Test: nontryptic", r"$\mathit{C.\ velia}$ + $\mathit{O.\ latipes}$"),
+    ("Test: N crassa", r"$\mathit{N.\ crassa}$"),
 )
 SPECIES_COHORTS = (
     REGIME_COHORTS[0],
     REGIME_COHORTS[1],
-    ("Test: Chromera Velia", "C. velia"),
-    ("Test: Oryzias latipes", "O. latipes"),
+    ("Test: Chromera Velia", r"$\mathit{C.\ velia}$"),
+    ("Test: Oryzias latipes", r"$\mathit{O.\ latipes}$"),
     REGIME_COHORTS[3],
 )
 REGIME_GROUPS = (
-    ColumnGroup("Validation", 0, 1),
-    ColumnGroup("Test · tryptic", 1, 2),
-    ColumnGroup("Test · nontryptic", 2, 3),
-    ColumnGroup("Test · phospho", 3, 4),
+    ColumnGroup("Validation (nontryptic)", 0, 1),
+    ColumnGroup("Test (tryptic)", 1, 2),
+    ColumnGroup("Test (nontryptic)", 2, 3),
+    ColumnGroup("Test (phospho)", 3, 4),
 )
 SPECIES_GROUPS = (
-    ColumnGroup("Validation", 0, 1),
-    ColumnGroup("Test · tryptic", 1, 2),
-    ColumnGroup("Test · nontryptic", 2, 4),
-    ColumnGroup("Test · phospho", 4, 5),
+    ColumnGroup("Validation (nontryptic)", 0, 1),
+    ColumnGroup("Test (tryptic)", 1, 2),
+    ColumnGroup("Test (nontryptic)", 2, 4),
+    ColumnGroup("Test (phospho)", 4, 5),
 )
 
 
@@ -90,6 +96,7 @@ def add_nontryptic(report: dict, study: dict, *, allow_partial: bool) -> tuple[d
     validate_regimes(study)
     if report["bootstrap"] != study["bootstrap"]:
         raise ValueError("The existing bootstrap settings must be retained.")
+    _validate_existing_budget(report, study)
     if any(row["panel"] == "Test: nontryptic" for row in report["rows"]):
         raise ValueError("Supply the original analysis without an existing nontryptic pool.")
     result, draws = deepcopy(report), {}
@@ -107,11 +114,12 @@ def add_nontryptic(report: dict, study: dict, *, allow_partial: bool) -> tuple[d
         if reference not in ready or len(ready) < 2:
             raise RuntimeError(f"The nontryptic pool requires completed reference and ablation predictions: {family}.")
         panel = load_aligned_panel(ready, name="Test: nontryptic", datasets=list(NONTRYPTIC), reference=reference)
+        validate_direction_budget(panel, family, study)
         bootstrapped = paired_bootstrap(
             panel, replicates=study["bootstrap"]["replicates"], seed=study["bootstrap"]["seed"], chunk_size=32
         )
         for row in bootstrapped.rows:
-            row.update(family=family, label=LABELS[row["variant"]])
+            row.update(family=family, label=study_labels(study)[row["variant"]])
         result["rows"].extend(bootstrapped.rows)
         result["sources"].append({"family": family, "panel": "Test: nontryptic", **bootstrapped.metadata})
         draws[family.replace("/", "_")] = bootstrapped.replicates
@@ -121,6 +129,11 @@ def add_nontryptic(report: dict, study: dict, *, allow_partial: bool) -> tuple[d
     result["test_regimes"] = TEST_REGIMES
     result["regime_created_at"] = datetime.now(UTC).isoformat()
     return result, draws
+
+
+def _validate_existing_budget(report: dict, study: dict) -> None:
+    if report.get("direction_total_beams", 10) != (20 if "direction_comparison" in study else 10):
+        raise ValueError("The existing direction beam budget must be retained.")
 
 
 def _save_statistics(report: dict, draws: dict[str, np.ndarray], output_root: Path) -> None:
@@ -134,27 +147,23 @@ def _save_statistics(report: dict, draws: dict[str, np.ndarray], output_root: Pa
 
 
 def render_views(report: dict, output_root: Path) -> None:
-    """Render both ordered views from the same paired interval table.
+    """Render species figures from the paired interval table.
 
     Parameters
     ----------
     report : dict
         Analysis containing validation, every species, and the nontryptic pool.
     output_root : pathlib.Path
-        Ignored root with fresh ``by_regime`` and ``by_species`` directories.
+        Ignored root with a fresh ``by_species`` directory.
     """
-    for name, cohorts, groups in (
-        ("by_regime", REGIME_COHORTS, REGIME_GROUPS),
-        ("by_species", SPECIES_COHORTS, SPECIES_GROUPS),
-    ):
-        render_combined(report, output_root / name, cohorts=cohorts, column_groups=groups)
-        caption = output_root / name / "caption.md"
-        caption.write_text(
-            caption.read_text() + "Test regimes: tryptic, Phaeodactylum tricornutum; nontryptic, Chromera velia and "
-            "Oryzias latipes; phospho, N. crassa. The nontryptic regime pools spectra from both "
-            "species and resamples shared backbone clusters globally; the species view preserves "
-            "their separate estimates.\n"
-        )
+    destination = output_root / "by_species"
+    render_combined(report, destination, cohorts=SPECIES_COHORTS, column_groups=SPECIES_GROUPS)
+    caption = destination / "caption.md"
+    caption.write_text(
+        caption.read_text() + "Validation: nontryptic, Monodelphis domestica. "
+        "Test species: tryptic, Phaeodactylum tricornutum; nontryptic, Chromera velia and "
+        "Oryzias latipes; phospho, N. crassa. Each species retains its own estimate and interval.\n"
+    )
 
 
 @app.command()
@@ -166,7 +175,7 @@ def refresh(
     *,
     allow_partial: Annotated[bool, typer.Option()] = False,
 ) -> None:
-    """Reuse existing intervals, add the nontryptic pool, and render both views."""
+    """Reuse existing intervals, retain pooled statistics, and render species figures."""
     digest = hashlib.sha256(study.read_bytes()).hexdigest()
     report = json.loads(analysis.read_text())
     if digest != study_sha256 or report["study_sha256"] != digest:
@@ -181,7 +190,7 @@ def refresh(
     }
     _save_statistics(report, draws, output_root / "statistics")
     render_views(report, output_root)
-    logger.info("Rendered regime and species views to {}", output_root)
+    logger.info("Rendered species figures to {}", output_root)
 
 
 if __name__ == "__main__":
