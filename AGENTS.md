@@ -234,9 +234,6 @@ https://www.nature.com/nature/for-authors/final-submission
 - **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
   lettering is applied by hand during assembly, and a script that stamps its own letters produces an
   artifact that has to be taken apart before it can be used.
-- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
-  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
-  legend per figure family, not one per panel.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
