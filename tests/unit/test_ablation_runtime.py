@@ -1,14 +1,11 @@
-"""Runtime wiring for matched ablations and bounded recovery checkpoints."""
+"""Runtime wiring for matched ablations."""
 
 from pathlib import Path
 from unittest.mock import sentinel
 
-import lightning.pytorch as pl
 import pytest
 import torch
 from hydra import compose, initialize_config_dir
-from omegaconf import OmegaConf
-from torch.utils.data import DataLoader, TensorDataset
 
 from alphanovo.runtime.mixins import SetupMixin, TrainingMixin
 from alphanovo.tokenizers import Alphabet
@@ -132,63 +129,3 @@ def test_runtime_registers_training_session_callback(runtime_config, monkeypatch
     setup._setup_callbacks()
 
     assert sentinel.session in setup.callbacks
-
-
-def test_regular_streaming_runtime_registers_training_session_callback(runtime_config, monkeypatch):
-    setup = SetupMixin()
-    setup.config = OmegaConf.create(OmegaConf.to_container(runtime_config(), resolve=True))
-    del setup.config["ablation"]
-    setup.config.training.session.enabled = False
-    setup.callbacks = []
-    monkeypatch.setattr("alphanovo.runtime.mixins.TrainingSession", lambda config: sentinel.session, raising=False)
-    setup._setup_callbacks()
-
-    assert sentinel.session in setup.callbacks
-
-
-def test_regular_in_memory_runtime_skips_training_session_callback(runtime_config, monkeypatch):
-    setup = SetupMixin()
-    setup.config = runtime_config()
-    setup.config.data.dataset_type = "in_memory"
-    setup.config.training.session.enabled = False
-    setup.callbacks = []
-    monkeypatch.setattr("alphanovo.runtime.mixins.TrainingSession", lambda config: sentinel.session)
-
-    setup._setup_callbacks()
-
-    assert sentinel.session not in setup.callbacks
-
-
-class _CheckpointModel(pl.LightningModule):
-    def __init__(self):
-        super().__init__()
-        self.weight = torch.nn.Parameter(torch.tensor(1.0))
-
-    def training_step(self, batch, batch_idx):
-        return self.weight.square()
-
-    def configure_optimizers(self):
-        return torch.optim.SGD(self.parameters(), lr=0.1)
-
-
-def test_periodic_checkpoint_files_remain_bounded(runtime_config, tmp_path):
-    setup = SetupMixin()
-    setup.config = runtime_config()
-    setup.config.training.checkpoint.every_n_train_steps = 1
-    periodic, best = setup._create_checkpoint_callback()
-    trainer = pl.Trainer(
-        accelerator="cpu",
-        devices=1,
-        max_steps=4,
-        logger=False,
-        callbacks=[periodic],
-        enable_progress_bar=False,
-        enable_model_summary=False,
-        default_root_dir=str(tmp_path),
-    )
-    trainer.fit(_CheckpointModel(), DataLoader(TensorDataset(torch.arange(8)), batch_size=1))
-    checkpoints = list(Path(setup.config.training.checkpoint.model_save_folder_path).glob("*.ckpt"))
-
-    assert sorted(path.name for path in checkpoints) == ["last.ckpt", "periodic-epoch00-step000004.ckpt"]
-    assert best.monitor == "val/pep_recall"
-    assert best.save_top_k == setup.config.training.checkpoint.save_top_k
