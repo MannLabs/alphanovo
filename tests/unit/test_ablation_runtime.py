@@ -104,6 +104,7 @@ def test_ce_only_annotation_augmentation_collates_real_arrow(training_runtime, t
     split = _make_hf_split(tmp_path, "ce_only", [data])
     runtime = training_runtime("loss_ce_only")
     runtime.config.loaders.train_batch_size = 1
+    runtime.config.training.accumulate_grad_batches = 1
     runtime.config.loaders.is_preprocessed = True
     runtime.initialize_data_module(train_paths=str(split))
     runtime.datamodule.setup("fit")

@@ -8,6 +8,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.transforms import PeakMask
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
@@ -254,6 +255,38 @@ def test_streaming_mask_preserves_float_audit_fields(hf_annotated_split: Path) -
     np.testing.assert_array_equal(item["mzs"], [300, 400])
     np.testing.assert_array_equal(item["audit_weights"], [0.5, 0.75])
     np.testing.assert_array_equal(item["fragment_types"], [121, 255])
+
+
+def test_streaming_annotation_mask_uses_real_fragment_labels(hf_annotated_split: Path) -> None:
+    cfg = AugmentationConfig.from_mapping(
+        {
+            "enabled": True,
+            "peak_mask_mode": "annotation_aware",
+            "peak_mask_prob": None,
+            "peak_mask_min_peaks": 1,
+            "peak_mask_intensity_bin_edges": [0.25],
+            "peak_mask_intensity_keep_probs": [1.0, 1.0],
+            "peak_mask_noise_keep_probs": [0.0, 0.0],
+            "peak_mask_target_keep_rate": 0.5,
+        }
+    )
+    dataset = StreamingDataset(
+        root_dir=hf_annotated_split,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        peak_field_columns=("fragment_types", "fragment_charges", "fragment_numbers", "audit_weights"),
+        augmentation=build_augmentation(cfg),
+    )
+
+    item = next(iter(dataset))
+
+    np.testing.assert_array_equal(item["mzs"], [100, 300])
+    np.testing.assert_array_equal(item["fragment_types"], [98, 121])
+    np.testing.assert_array_equal(item["fragment_charges"], [1, 2])
+    np.testing.assert_array_equal(item["fragment_numbers"], [3, 4])
+    np.testing.assert_array_equal(item["audit_weights"], [0.125, 0.5])
+    assert np.linalg.norm(item["intensities"]) == pytest.approx(1.0)
 
 
 def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: Path) -> None:

@@ -55,8 +55,13 @@ def multi_batch_split(tmp_path: Path) -> Path:
 def _dataset(split, *, buffer=7, seed=3407, augmentation=False):
     cfg = AugmentationConfig(
         enabled=augmentation,
-        peak_mask_prob=0.1,
+        peak_mask_mode="annotation_aware",
+        peak_mask_prob=None,
         peak_mask_min_peaks=5,
+        peak_mask_intensity_bin_edges=(1e-6, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5),
+        peak_mask_intensity_keep_probs=(0.581, 0.581, 0.663, 0.738, 0.832, 0.905, 0.949, 0.978, 0.991),
+        peak_mask_noise_keep_probs=(0.184, 0.184, 0.264, 0.338, 0.451, 0.572, 0.666, 0.751, 0.814),
+        peak_mask_target_keep_rate=0.9,
         intensity_noise_sigma=0.1,
         mz_jitter_sigma_ppm=5.0,
     )
