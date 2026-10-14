@@ -82,8 +82,10 @@ provide no ground-truth correctness or theoretical-offset measurement.
 
 `audit_raw_links.py --raw-root RAW_ROOT --mzml-root MZML_ROOT --output OUTPUT_JSON
 --workers 8` independently links mzML acquisitions to original raw bytes. It
-reads a bounded XML header, requires exact source-path and filename coverage,
-and compares each recorded SHA-1 with the complete original raw. The receipt
+reads a bounded XML header, requires exact filename coverage, and compares each
+recorded SHA-1 with the complete raw under the supplied local root. Source-file
+locations may name a directory or full file, including a historical Windows
+path; their original location and name remain in the receipt. The receipt
 also records SHA-256, source sizes and unchanged modification times. Run the
 full raw hashing through a CPU SLURM allocation. Match these header records to
 the full mzML receipts before claiming a raw-to-HDF acquisition chain.

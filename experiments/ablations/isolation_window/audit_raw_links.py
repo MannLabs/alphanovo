@@ -4,7 +4,7 @@ import hashlib
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 from urllib.parse import unquote, urlparse
 
@@ -55,8 +55,11 @@ def verify_link(mzml: Path, raw_root: Path) -> dict:
         raise ValueError(f"Require exactly one acquisition source: {mzml}")
     source = header["source_files"][0]
     raw = raw_root / (mzml.stem + ".raw")
-    declared = Path(unquote(urlparse(source["location"]).path))
-    if declared.resolve() != raw.resolve() or source["name"] not in (raw.name, raw.stem):
+    # Conversion locations describe the original machine; local bytes are authenticated below.
+    declared = PurePosixPath(unquote(urlparse(source["location"]).path).replace("\\", "/"))
+    if source["name"] not in (raw.name, raw.stem):
+        raise ValueError(f"Declared original raw differs from the supplied source: {mzml}")
+    if declared.suffix.lower() == ".raw" and declared.name != raw.name:
         raise ValueError(f"Declared original raw differs from the supplied source: {mzml}")
     expected = [p["value"].lower() for p in source["parameters"] if p["accession"] == "MS:1000569"]
     if len(expected) != 1 or len(expected[0]) != 40:
