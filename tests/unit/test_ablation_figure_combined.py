@@ -1,6 +1,7 @@
 """Verify aligned comparisons and exact statistics in the combined figure."""
 
 import copy
+from itertools import pairwise
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -26,6 +27,22 @@ def _spec(report, cohorts=combined.COHORTS, groups=(), *, absolute=False):
                 }
             )
     return combined._figure_spec({**report, "sources": sources}, cohorts, groups, absolute=absolute)
+
+
+def _assert_column_geometry(fig, layout):
+    assert layout.width * 25.4 / 72 <= max(plot_settings.preset_sizes.values())
+    assert layout.height * 25.4 / 72 <= plot_settings.max_figure_height_mm
+    renderer = fig.canvas.get_renderer()
+    for group in layout.column_groups:
+        heading = next(text for text in fig.texts if text.get_text() == group.label)
+        left = fig.axes[group.start].get_window_extent(renderer).x0
+        right = fig.axes[group.stop - 1].get_window_extent(renderer).x1
+        bounds = heading.get_window_extent(renderer)
+        assert bounds.x0 >= left - 1e-10
+        assert bounds.x1 <= right + 1e-10
+    for ax in fig.axes:
+        bounds = [tick.get_window_extent(renderer) for tick in ax.get_xticklabels()]
+        assert all(left.x1 < right.x0 for left, right in pairwise(bounds))
 
 
 @pytest.fixture
@@ -272,7 +289,7 @@ def test_regime_and_species_columns_preserve_intervals_and_share_ordered_group_h
                     (y,) for row, y in zip(rows, layout.row_y, strict=True) if row.intervals[index] is not None
                 ]
             for group in groups:
-                heading = next(text for text in fig.texts if text.get_text() == group.label)
+                heading = next(text for text in fig.texts if text.get_text().replace("\n", " ") == group.label)
                 centres = [
                     fig.axes[index].get_position().x0 + fig.axes[index].get_position().width / 2
                     for index in range(group.start, group.stop)
@@ -330,6 +347,7 @@ def test_absolute_views_keep_real_baseline_intervals_with_exact_vertical_caps(
             combined._draw(fig, rows, ticks, labels, layout)
             fig.canvas.draw()
             panel_style._validate_artists(fig)
+            _assert_column_geometry(fig, layout)
             assert "Peptide recall (% of all spectra)" in layout.xlabel
             assert "2,000 samples" in combined._caption(absolute_analysis, absolute=True)
             assert "with replacement" in combined._caption(absolute_analysis, absolute=True)

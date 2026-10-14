@@ -306,12 +306,35 @@ def _group_minimum(fig: Figure, groups: tuple[ColumnGroup, ...], n_columns: int,
         return 0.0
     coverage = [index for group in groups for index in range(group.start, group.stop)]
     if coverage != list(range(n_columns)) or any(
-        not group.label or not 0 <= group.start < group.stop <= n_columns for group in groups
+        not group.label.strip() or not 0 <= group.start < group.stop <= n_columns for group in groups
     ):
         raise ValueError("Column headings must partition the ordered cohort columns exactly.")
     return max(
-        (_text_size(fig, group.label, plot_settings.axes["title_size"])[0] - (group.stop - group.start - 1) * gap)
+        (
+            max(_text_size(fig, word, plot_settings.axes["title_size"])[0] for word in group.label.split())
+            - (group.stop - group.start - 1) * gap
+        )
         / (group.stop - group.start)
+        for group in groups
+    )
+
+
+def _wrap_group_headings(
+    fig: Figure, groups: tuple[ColumnGroup, ...], column_width: float, gap: float
+) -> tuple[ColumnGroup, ...]:
+    assert column_width > 0
+    assert gap >= 0
+    return tuple(
+        ColumnGroup(
+            _wrap(
+                fig,
+                group.label,
+                plot_settings.axes["title_size"],
+                (group.stop - group.start) * column_width + (group.stop - group.start - 1) * gap,
+            ),
+            group.start,
+            group.stop,
+        )
         for group in groups
     )
 
@@ -346,6 +369,7 @@ def _layout(
         raise ValueError("Combined ablation labels exceed the maximum manuscript width.")
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
+    column_groups = _wrap_group_headings(fig, column_groups, column_width, column_gap)
     measure = "Peptide recall (% of all spectra)" if absolute else "Peptide recall difference (percentage points)"
     xlabel = _wrap(
         fig,
