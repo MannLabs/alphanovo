@@ -80,7 +80,17 @@ def aligned_inputs(monkeypatch):
                 backbones.append(backbone)
                 successes.append([correct if alias == reference else not correct for alias in variants])
             metadata[dataset] = {
-                alias: {"training_seed": 3407, "profile": selection.profile, "manifest": str(selection.manifest)}
+                alias: {
+                    "training_seed": 3407,
+                    "profile": selection.profile,
+                    "manifest": str(selection.manifest),
+                    "manifest_checkpoint": {
+                        "path": f"/checkpoints/{selection.variant}.ckpt",
+                        "exists": True,
+                        "size_bytes": 100,
+                        "mtime_ns": 123,
+                    },
+                }
                 for alias, selection in selections.items()
             }
         panel = PanelData(
@@ -306,3 +316,25 @@ def test_source_alignment_failure_cannot_produce_statistics(study_spec, tmp_path
     with pytest.raises(ValueError, match="identities differ"):
         absolute.analyze_absolute(path, output, study_sha256=digest, allow_partial=False)
     assert not (output / "statistics").exists()
+
+
+@pytest.mark.parametrize("alias", ["direction_n_to_c", "no_beam_search"])
+def test_mixed_inference_checkpoints_cannot_produce_absolute_statistics(
+    study_spec, aligned_inputs, renderer, tmp_path, monkeypatch, alias
+):
+    path, _study, digest = study_spec
+    original = absolute.load_aligned_panel
+
+    def load_mixed_checkpoint(*args, **kwargs):
+        panel = original(*args, **kwargs)
+        for settings in panel.metadata.values():
+            if alias in settings:
+                settings[alias]["manifest_checkpoint"]["path"] = "/checkpoints/other.ckpt"
+        return panel
+
+    monkeypatch.setattr(absolute, "load_aligned_panel", load_mixed_checkpoint)
+    output = tmp_path / "absolute"
+    with pytest.raises(ValueError, match="Inference checkpoint differs"):
+        absolute.analyze_absolute(path, output, study_sha256=digest, allow_partial=False)
+    assert not (output / "statistics").exists()
+    assert not renderer

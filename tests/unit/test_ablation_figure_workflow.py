@@ -190,3 +190,54 @@ def test_common_direction_budget_checks_actual_completed_job_settings(problem):
     else:
         with pytest.raises(ValueError, match="Direction beam budget"):
             run.validate_direction_budget(panel, "inference/directions", study)
+
+
+@pytest.fixture
+def inference_panel():
+    checkpoint = {"path": "/checkpoints/baseline.ckpt", "exists": True, "size_bytes": 100, "mtime_ns": 123}
+    settings = {
+        alias: {"manifest_checkpoint": dict(checkpoint)} for alias in ("pooled", "direction_n_to_c", "direction_c_to_n")
+    }
+    return SimpleNamespace(metadata={"species": settings}, reference="pooled")
+
+
+@pytest.mark.parametrize("family", ["inference/directions", "inference/beam_search"])
+@pytest.mark.parametrize("changed_field", ["path", "size_bytes", "mtime_ns"])
+def test_inference_comparisons_reject_different_checkpoint_identities(inference_panel, family, changed_field):
+    checkpoint = inference_panel.metadata["species"]["direction_n_to_c"]["manifest_checkpoint"]
+    checkpoint[changed_field] = "/checkpoints/other.ckpt" if changed_field == "path" else checkpoint[changed_field] + 1
+    with pytest.raises(ValueError, match="Inference checkpoint differs"):
+        run.validate_inference_checkpoints(inference_panel, family)
+
+
+@pytest.mark.parametrize("family", ["inference/directions", "inference/beam_search"])
+def test_inference_comparisons_accept_the_same_completed_checkpoint(inference_panel, family):
+    assert run.validate_inference_checkpoints(inference_panel, family) is None
+
+
+def test_training_comparisons_can_use_different_checkpoints(inference_panel):
+    inference_panel.metadata["species"]["direction_n_to_c"]["manifest_checkpoint"]["path"] = "/checkpoints/other.ckpt"
+    assert run.validate_inference_checkpoints(inference_panel, "training") is None
+
+
+def test_analysis_rejects_changed_inference_checkpoint_before_bootstrapping(
+    study, tmp_path, monkeypatch, inference_panel
+):
+    path, value = study
+    selections = {
+        alias: run.InferenceSelection(Path(value["models"]["baseline"]["validation_manifest"]), "baseline")
+        for alias in inference_panel.metadata["species"]
+    }
+    inference_panel.metadata["species"]["direction_n_to_c"]["manifest_checkpoint"]["path"] = "/checkpoints/other.ckpt"
+    monkeypatch.setattr(
+        run,
+        "panel_groups",
+        lambda study: [("inference/directions", "Validation", ["species"], selections, "pooled")],
+    )
+    monkeypatch.setattr(run, "selection_ready", lambda selection, datasets: True)
+    monkeypatch.setattr(run, "load_aligned_panel", lambda *args, **kwargs: inference_panel)
+    monkeypatch.setattr(run, "paired_bootstrap", lambda *args, **kwargs: pytest.fail("Wrong checkpoint was measured"))
+    output = tmp_path / "analysis"
+    with pytest.raises(ValueError, match="Inference checkpoint differs"):
+        run.analyze_study(path, output, allow_partial=False)
+    assert not (output / "analysis.json").exists()

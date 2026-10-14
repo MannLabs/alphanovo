@@ -28,6 +28,7 @@ from experiments.ablations.figures.run import (
     selection_ready,
     study_labels,
     validate_direction_budget,
+    validate_inference_checkpoints,
 )
 from experiments.ablations.run import validate_output_root
 
@@ -74,6 +75,7 @@ def _collect_statistics(study: dict, *, allow_partial: bool) -> tuple[list, list
         if reference not in ready:
             raise RuntimeError(f"Absolute figures require a completed reference: {family}, {name}, {reference}.")
         panel = load_aligned_panel(ready, name=name, datasets=datasets, reference=reference)
+        validate_inference_checkpoints(panel, family)
         validate_direction_budget(panel, family, study)
         result = absolute_bootstrap(
             panel, replicates=study["bootstrap"]["replicates"], seed=study["bootstrap"]["seed"], chunk_size=32

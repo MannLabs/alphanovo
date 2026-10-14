@@ -117,6 +117,11 @@ bootstrapping and records `direction_total_beams` in the report. Labels and
 captions follow that metadata. Omitting this object selects the original
 ten-beam direction study and its pooled 5+5 reference.
 
+Direction and beam-search panels require every selected evaluation to record
+the same checkpoint identity as its reference, including when the evaluations
+come from separate manifests. Different checkpoint paths or file identities
+stop analysis before bootstrapping.
+
 The optional `massive_deleaked` model adds the MassiveKB training-data
 comparison as the final training row, retaining the existing joint baseline.
 Declare its exact validation and test manifests and `"prediction_variant":

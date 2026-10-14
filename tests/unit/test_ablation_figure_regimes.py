@@ -66,7 +66,21 @@ def paired_inputs(monkeypatch):
         variants = tuple(selections)
         baseline = np.asarray([False, True, True, True, True])
         correctness = np.column_stack([baseline if alias == reference else ~baseline for alias in variants])
-        metadata = {dataset: {alias: {"training_seed": 3407} for alias in variants} for dataset in regimes.NONTRYPTIC}
+        metadata = {
+            dataset: {
+                alias: {
+                    "training_seed": 3407,
+                    "manifest_checkpoint": {
+                        "path": f"/checkpoints/{selections[alias].variant}.ckpt",
+                        "exists": True,
+                        "size_bytes": 100,
+                        "mtime_ns": 123,
+                    },
+                }
+                for alias in variants
+            }
+            for dataset in regimes.NONTRYPTIC
+        }
         return PanelData(
             name,
             variants,
@@ -129,6 +143,24 @@ def test_routes_each_family_to_its_original_reference_and_profiles(study, report
     assert search[0]["baseline"].manifest == Path(study["models"]["baseline"]["test_manifest"])
     assert search[0]["no_beam_search"].manifest == Path(study["models"]["baseline"]["validation_manifest"])
     assert search[0]["no_beam_search"].profile == "no_beam_search"
+
+
+@pytest.mark.parametrize("alias", ["direction_n_to_c", "no_beam_search"])
+def test_mixed_inference_checkpoints_cannot_produce_pooled_statistics(study, report, paired_inputs, monkeypatch, alias):
+    original = deepcopy(report)
+    load = regimes.load_aligned_panel
+
+    def load_mixed_checkpoint(*args, **kwargs):
+        panel = load(*args, **kwargs)
+        for settings in panel.metadata.values():
+            if alias in settings:
+                settings[alias]["manifest_checkpoint"]["path"] = "/checkpoints/other.ckpt"
+        return panel
+
+    monkeypatch.setattr(regimes, "load_aligned_panel", load_mixed_checkpoint)
+    with pytest.raises(ValueError, match="Inference checkpoint differs"):
+        regimes.add_nontryptic(report, study, allow_partial=False)
+    assert report == original
 
 
 def test_missing_evaluation_is_explicit_in_preview_and_rejected_for_final(study, report, paired_inputs):

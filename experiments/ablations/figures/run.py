@@ -89,6 +89,17 @@ def validate_direction_budget(panel: PanelData, family: str, study: dict) -> Non
                 raise ValueError(f"Direction beam budget differs from the common baseline: {dataset}/{alias}.")
 
 
+def validate_inference_checkpoints(panel: PanelData, family: str) -> None:
+    """Require inference comparisons to reuse their reference checkpoint identity."""
+    if not family.startswith("inference/"):
+        return
+    for dataset, settings in panel.metadata.items():
+        checkpoint = settings[panel.reference]["manifest_checkpoint"]
+        for alias, values in settings.items():
+            if values["manifest_checkpoint"] != checkpoint:
+                raise ValueError(f"Inference checkpoint differs from the reference: {dataset}/{alias}.")
+
+
 def panel_groups(study: dict) -> list[tuple[str, str, list[str], dict, str]]:
     """Keep training effects, matched-beam directions and search-width effects separate."""
     panels = [
@@ -172,6 +183,7 @@ def analyze_study(study_path: Path, output_root: Path, *, allow_partial: bool) -
         if reference not in ready or len(ready) < 2:
             continue
         panel = load_aligned_panel(ready, name=name, datasets=datasets, reference=reference)
+        validate_inference_checkpoints(panel, family)
         validate_direction_budget(panel, family, study)
         result = paired_bootstrap(
             panel, replicates=study["bootstrap"]["replicates"], seed=study["bootstrap"]["seed"], chunk_size=32

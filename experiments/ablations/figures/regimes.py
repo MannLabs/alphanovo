@@ -22,6 +22,7 @@ from experiments.ablations.figures.run import (
     selection_ready,
     study_labels,
     validate_direction_budget,
+    validate_inference_checkpoints,
 )
 from experiments.ablations.run import validate_output_root
 
@@ -114,6 +115,7 @@ def add_nontryptic(report: dict, study: dict, *, allow_partial: bool) -> tuple[d
         if reference not in ready or len(ready) < 2:
             raise RuntimeError(f"The nontryptic pool requires completed reference and ablation predictions: {family}.")
         panel = load_aligned_panel(ready, name="Test: nontryptic", datasets=list(NONTRYPTIC), reference=reference)
+        validate_inference_checkpoints(panel, family)
         validate_direction_budget(panel, family, study)
         bootstrapped = paired_bootstrap(
             panel, replicates=study["bootstrap"]["replicates"], seed=study["bootstrap"]["seed"], chunk_size=32
