@@ -220,7 +220,6 @@ def test_holdout_evaluation_retains_each_checkpoint_architecture(variant):
     assert list(config.model.decoder_directions) == directions
     assert config.training.multi_objective.enabled is False
     assert config.compute.devices == 1
-    assert config.logs.stonks.enable is True
 
 
 def test_plan_pairs_each_checkpoint_and_dataset_without_starting_inference(runner, inputs, tmp_path, monkeypatch):
@@ -250,8 +249,6 @@ def test_plan_pairs_each_checkpoint_and_dataset_without_starting_inference(runne
                 dataset["path"] for dataset in inputs["datasets"] if dataset["name"] == job["dataset"]
             )
             assert config.inference.output_path == str(Path(job["destination"]) / "results")
-            assert config.logs.stonks.id == config.inference_ablation.run_id
-            assert config.logs.stonks.save_dir == str(Path(job["destination"]) / "stonks")
     assert len({job["destination"] for job in manifest["jobs"]}) == len(manifest["jobs"])
 
 

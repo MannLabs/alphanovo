@@ -56,10 +56,3 @@ logs:
     experiment_key: null
   tb:
     enable: false
-  stonks:
-    enable: true
-    experiment: inference_ablations
-    name: ${inference_ablation.name}
-    id: ${inference_ablation.run_id}
-    save_dir: ${logs.path}/stonks
-    resume: true

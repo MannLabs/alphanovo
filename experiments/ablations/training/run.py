@@ -66,8 +66,6 @@ def validate_configuration(config: DictConfig, manifest: dict) -> None:
         "data.hf_streaming.shuffle_buffer_size": 1000000,
         "logs.path": manifest["output_root"],
         "logs.wandb.id": manifest["wandb_id"],
-        "logs.stonks.id": manifest["wandb_id"],
-        "logs.stonks.enable": True,
     }
     for key, value in expected.items():
         if OmegaConf.select(config, key) != value:

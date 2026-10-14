@@ -57,8 +57,7 @@ def test_production_configs_preserve_variant_and_full_budget(variant, tmp_path):
     assert cfg.ablation.name == variant
     assert cfg.loaders.train_batch_size * cfg.compute.devices * cfg.training.accumulate_grad_batches == 8192
     assert cfg.training.max_epochs == (10 if variant == "bootstrap_none" else 9)
-    assert cfg.logs.stonks.id == cfg.logs.wandb.id == manifest["wandb_id"]
-    assert cfg.logs.stonks.save_dir == f"{tmp_path}/stonks"
+    assert cfg.logs.wandb.id == manifest["wandb_id"]
     assert cfg.training.session.session_seconds == 22 * 3600
 
 

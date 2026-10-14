@@ -4,7 +4,7 @@ The existing baseline is reused. The six ablation variants retain 58,144
 optimizer updates, effective batch size 8,192, and seed 3,407. Each requests the
 baseline's eight-B200 allocation and runs bounded 22-hour sessions within a
 24-hour job limit. A successful incomplete session saves at an optimizer boundary
-and requeues its own array task, retaining checkpoints and W&B/Stonks identities.
+and requeues its own array task, retaining checkpoints and the W&B run identity.
 
 The combined RoPE/pseudopeak ablation tests whether the two mass cues compensate
 for each other.
@@ -54,7 +54,7 @@ augmentation for two optimizer steps, then resumes in a fresh process for two
 more. Both sessions must produce finite training loss and decoded validation
 metrics; `baseline/smoke-report.json` records verified checkpoint restoration and
 progress. The job requests one B200, 12 CPUs and 64 GiB for at most 15 minutes.
-Checkpoints, CSV/Stonks logs and caches stay under the repository's ignored logs.
+Checkpoints, CSV logs and caches stay under the repository's ignored logs.
 
 The copied `evaluation_species/` directory lacks the parent `dataset_info.json`
 required by the streaming loader. Use the original evaluation tree above; its
@@ -76,7 +76,7 @@ The effective batch remains 8,192 (512 per GPU, eight B200s, accumulation two).
 The epoch ceiling is computed from the training split metadata so the optimizer
 target governs completion; this derivative needs a ceiling of 17 epochs. The
 resolved configuration is archived and executed directly on every continuation.
-W&B and Stonks share one run ID and retain their stores across allocations.
+W&B retains one run ID across allocations.
 
 Before submission, repeat the smoke at production batch size and GPU count:
 

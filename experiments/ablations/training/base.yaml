@@ -118,8 +118,5 @@ logs:
     id: ablation-${ablation.name}-seed${training.seed.random_seed}
     resume: allow
     tags: [alphanovo, ablations, v083_ptmsplit]
-  stonks:
-    enable: true
-    experiment: ablations
   comet:
     enable: false

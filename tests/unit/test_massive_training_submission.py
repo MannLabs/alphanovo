@@ -88,10 +88,8 @@ def test_full_configuration_uses_massive_and_reaches_the_selected_update_budget(
     assert cfg.loaders.train_batch_size * cfg.compute.devices * cfg.training.accumulate_grad_batches == 8192
     assert cfg.training.max_epochs == 17
     assert cfg.training.max_steps == 58_144
-    assert cfg.logs.wandb.id == cfg.logs.stonks.id == manifest["wandb_id"]
-    assert cfg.logs.stonks.save_dir == f"{destination}/stonks"
+    assert cfg.logs.wandb.id == manifest["wandb_id"]
     assert cfg.logs.wandb.enable is True
-    assert cfg.logs.stonks.enable is True
 
 
 def test_nine_epochs_cannot_silently_shorten_the_fixed_update_budget(prepared_run):
@@ -141,7 +139,7 @@ def test_prepare_derives_the_epoch_guard_and_freezes_real_corpus_paths(prepared_
     assert cfg.data.training_data_path == f"{manifest['data_root']}/train"
     assert cfg.data.validation_data_path == f"{manifest['evaluation_root']}/Monodelphis_domestica"
     assert cfg.logs.path == str(output_root)
-    assert cfg.logs.wandb.id == cfg.logs.stonks.id == recorded["wandb_id"]
+    assert cfg.logs.wandb.id == recorded["wandb_id"]
     assert recorded["configuration_digest"] == massive.configuration_digest(output_root / "resolved-config.yaml")
 
 

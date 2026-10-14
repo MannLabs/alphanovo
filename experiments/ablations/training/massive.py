@@ -70,9 +70,7 @@ def validate_configuration(config: DictConfig, manifest: dict) -> None:
         "compute.n_workers": 2,
         "logs.path": manifest["output_root"],
         "logs.wandb.id": manifest["wandb_id"],
-        "logs.stonks.id": manifest["wandb_id"],
         "logs.wandb.enable": True,
-        "logs.stonks.enable": True,
     }
     for key, value in expected.items():
         if OmegaConf.select(config, key) != value:

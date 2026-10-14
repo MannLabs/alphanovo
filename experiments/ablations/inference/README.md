@@ -20,7 +20,7 @@ locations, agreed offset/precision–recall analyses, and smoke-first commands.
 All profiles use constrained decoding, isotope errors `[0, 1]`, one returned
 sequence, minimum peptide length six, up to 800 peaks, and minimum intensity
 0.01. Existing confidence scores and precursor-mismatch penalties are retained.
-Predictions, metrics, resolved settings, and Stonks logs are saved per evaluation.
+Predictions, metrics, and resolved settings are saved per evaluation.
 
 The no-beam profile sets `n_beams=1` in the existing constrained generation
 path, retaining mass/length constraints and confidence scoring. Plan it with
