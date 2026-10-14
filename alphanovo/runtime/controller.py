@@ -24,12 +24,14 @@ from alphanovo.utils.data import Results
 
 
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
-    """Find the latest checkpoint in a directory.
+    """Find the checkpoint with the greatest saved optimizer step.
 
-    Searches for checkpoints in priority order:
-    1. last.ckpt (preferred - saved by ModelCheckpoint with save_last=True)
-    2. hpc_ckpt_*.ckpt (Lightning's preemption checkpoints from SLURMEnvironment)
-    3. model-*.ckpt (regular model checkpoints, sorted by name descending)
+    Inspect completed last, SLURM preemption, periodic, and model checkpoints.
+    Memory-map tensor storage onto CPU so selecting a checkpoint reads its
+    metadata without materializing model or optimizer tensors. Equal steps
+    prefer last, preemption, periodic, then model checkpoints.
+    Checkpoints captured mid-accumulation are inference artifacts, not
+    training-resume candidates.
 
     Parameters
     ----------
@@ -39,28 +41,44 @@ def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
     Returns
     -------
     str | None
-        Path to the latest checkpoint, or None if no checkpoint found.
+        Path to the furthest completed checkpoint, or None if none are present.
+
+    Raises
+    ------
+    KeyError
+        If a checkpoint omits ``global_step``.
+    ValueError
+        If a checkpoint's ``global_step`` is not a nonnegative integer.
+    RuntimeError
+        If a candidate checkpoint cannot be deserialized.
     """
     checkpoint_dir = Path(checkpoint_dir)
     if not checkpoint_dir.exists():
         return None
 
-    # Priority 1: last.ckpt (ModelCheckpoint with save_last=True)
-    last_ckpt = checkpoint_dir / "last.ckpt"
-    if last_ckpt.exists():
-        return str(last_ckpt)
-
-    # Priority 2: hpc_ckpt_*.ckpt (Lightning's SLURM preemption checkpoints)
-    hpc_ckpts = sorted(checkpoint_dir.glob("hpc_ckpt_*.ckpt"), reverse=True)
-    if hpc_ckpts:
-        return str(hpc_ckpts[0])
-
-    # Priority 3: model-*.ckpt (regular checkpoints, newest first)
-    model_ckpts = sorted(checkpoint_dir.glob("model-*.ckpt"), reverse=True)
-    if model_ckpts:
-        return str(model_ckpts[0])
-
-    return None
+    latest_path = None
+    latest_step = -1
+    patterns = ("last*.ckpt", "hpc_ckpt_*.ckpt", "periodic-*.ckpt", "model-*.ckpt")
+    for pattern in patterns:
+        candidates = sorted(checkpoint_dir.glob(pattern), key=lambda path: (path.name != "last.ckpt", path.name))
+        for candidate in candidates:
+            if not candidate.is_file() or ".tmp" in candidate.suffixes:
+                continue
+            checkpoint = torch.load(candidate, map_location="cpu", weights_only=False, mmap=True)
+            if (
+                "alphanovo_training_session" in checkpoint
+                and not checkpoint["alphanovo_training_session"]["optimizer_boundary"]
+            ):
+                continue
+            step = checkpoint["global_step"]
+            if type(step) is not int or step < 0:
+                raise ValueError(
+                    f"Checkpoint {str(candidate)!r} global_step must be a nonnegative integer, got {step!r}."
+                )
+            if step > latest_step:
+                latest_path = str(candidate)
+                latest_step = step
+    return latest_path
 
 
 def _validate_hf_schedule_inputs(  # noqa: PLR0913
@@ -285,6 +303,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         -------
         str | None
             Resolved checkpoint path, or None if not resuming.
+
+        Raises
+        ------
+        FileNotFoundError
+            If an explicitly requested checkpoint file does not exist.
         """
         # Check explicit argument first, then config
         ckpt_value = resume_from_checkpoint
@@ -298,11 +321,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         # Explicit path
         if ckpt_value is not None and ckpt_value != "auto":
-            if Path(ckpt_value).exists():
-                log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
-                return ckpt_value
-            log_rank_zero("warning", f"Specified checkpoint not found: {ckpt_value}")
-            return None
+            if not Path(ckpt_value).is_file():
+                raise FileNotFoundError(f"Specified checkpoint file not found: {ckpt_value}")
+            log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
+            return ckpt_value
 
         # Auto-discover
         checkpoint_dir = self.config.training.checkpoint.model_save_folder_path
@@ -329,9 +351,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
 
-        self._initialize_training_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
+        self._initialize_training_trainer(
+            train_examples=self.datamodule.train_dataset.training_num_examples
+            if self.config.data.dataset_type == "streaming"
+            else None
+        )
 
         self.initialize_model(load_weights=False)
 
@@ -485,9 +511,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule = None
         self._initialize_inference_trainer()
 
-    def _initialize_training_trainer(self) -> None:
+    def _initialize_training_trainer(self, *, train_examples: int | None = None) -> None:
         """Resolve training-only schedule values and initialize the trainer."""
-        self.resolved_training_schedule = self._resolve_training_schedule()
+        self.resolved_training_schedule = self._resolve_training_schedule(train_examples=train_examples)
         self.initialize_trainer()
 
     def _initialize_inference_trainer(self) -> None:
@@ -495,13 +521,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.resolved_training_schedule = None
         self.initialize_trainer()
 
-    def _resolve_training_schedule(self) -> TrainingSchedule | None:
+    def _resolve_training_schedule(self, *, train_examples: int | None = None) -> TrainingSchedule | None:
         """Resolve runtime-only training schedule values."""
         if self.config.data.dataset_type != "streaming":
             return None
 
         world_size = self.planned_world_size
-        train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
+        if train_examples is None:
+            train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
         limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
         steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
             train_examples=train_examples,

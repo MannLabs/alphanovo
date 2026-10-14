@@ -64,6 +64,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 ## Git commits and pull requests
 
+- Keep reusable training infrastructure in a separate PR from experiment-specific studies. Stack study PRs on the infrastructure branch until it merges.
 - No co-authorship: do not add yourself as a co-author on commits or PR descriptions.
 - Use conventional commit syntax: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc., followed by a lowercase description.
   - Example: `fix: use product for peptide confidence score`.

@@ -11,6 +11,7 @@ import torch.distributed as dist
 from loguru import logger
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
+from torchdata.stateful_dataloader import StatefulDataLoader
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
 from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
@@ -68,6 +69,8 @@ class DeNovoDataModule(pl.LightningDataModule):
     -----
     Ground-truth peptide tokens are always collated in canonical N-to-C order.
     Direction-specific training targets are constructed by the model.
+    Training and evaluation use separate loader generators so recreating
+    evaluation workers cannot change the seeds of later training epochs.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -97,6 +100,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         train_peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
         max_length: int | None = None,
+        accumulate_grad_batches: int = 1,
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -121,6 +125,7 @@ class DeNovoDataModule(pl.LightningDataModule):
         self.alphabet = alphabet
         self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.max_length = max_length
+        self.accumulate_grad_batches = accumulate_grad_batches
         self.context_path = context_path
         self.context_dim = context_dim
         self.collate_fn = Collator(
@@ -139,6 +144,8 @@ class DeNovoDataModule(pl.LightningDataModule):
 
         self._generator = torch.Generator()
         self._generator.manual_seed(seed)
+        self._eval_generator = torch.Generator()
+        self._eval_generator.manual_seed(seed)
 
     @staticmethod
     def _normalize_paths(
@@ -205,6 +212,9 @@ class DeNovoDataModule(pl.LightningDataModule):
                 )
             self.train_dataset = make_dataset_fn(self.train_paths, **train_kwargs)
             if self.dataset_type == "streaming":
+                self.train_dataset.configure_training(
+                    batch_size=self.train_batch_size, accumulate_grad_batches=self.accumulate_grad_batches
+                )
                 logger.info(f"Training dataset (global examples): {self.train_dataset.global_num_examples}")
             else:
                 logger.info(f"Training dataset: {len(self.train_dataset)}")
@@ -294,7 +304,21 @@ class DeNovoDataModule(pl.LightningDataModule):
         sampler = self._distributed_sampler(self.train_dataset, shuffle=self.shuffle_train, drop_last=True)
         num_workers = self._resolve_num_workers(self.train_dataset, evaluation=False)
 
-        return DataLoader(
+        if isinstance(self.train_dataset, StreamingDataset):
+            world_size = dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
+            update_size = self.train_batch_size * self.accumulate_grad_batches * world_size
+            rows = self.train_dataset.training_num_examples
+            if not dist.is_initialized() or dist.get_rank() == 0:
+                logger.info(
+                    "Balanced training epoch: batches_per_rank={}, retained={}, dropped={}, workers={}",
+                    rows // update_size * self.accumulate_grad_batches,
+                    rows // update_size * update_size,
+                    rows % update_size,
+                    num_workers,
+                )
+
+        loader_class = StatefulDataLoader if isinstance(self.train_dataset, StreamingDataset) else DataLoader
+        return loader_class(
             self.train_dataset,
             sampler=sampler,
             batch_size=self.train_batch_size,
@@ -326,7 +350,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             persistent_workers=num_workers > 0,
             sampler=sampler,
             worker_init_fn=seed_worker,
-            generator=self._generator,
+            generator=self._eval_generator,
             drop_last=False,
             shuffle=self.shuffle_val
             if sampler is None and not isinstance(self.valid_dataset, torch.utils.data.IterableDataset)
@@ -349,7 +373,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             persistent_workers=num_workers > 0,
             sampler=sampler,
             worker_init_fn=seed_worker,
-            generator=self._generator,
+            generator=self._eval_generator,
             drop_last=False,
             shuffle=False,
         )
@@ -370,7 +394,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             persistent_workers=num_workers > 0,
             sampler=sampler,
             worker_init_fn=seed_worker,
-            generator=self._generator,
+            generator=self._eval_generator,
             drop_last=False,
             shuffle=False,
         )

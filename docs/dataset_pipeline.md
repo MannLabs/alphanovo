@@ -1,5 +1,29 @@
 # Canonical dataset build
 
+## Distributed streaming training
+
+Training indexes eligible Arrow rows using the configured sequence-coverage and
+decoder-length filters before partitioning. Each rank receives the same number
+of complete batches, rounded down to a whole gradient-accumulation cycle. Worker
+quotas sum to that rank quota, including when batches do not divide evenly across
+workers. Unequal shard sizes therefore cannot change a rank's epoch length.
+
+Rows are assigned in disjoint ranges without decoding the other ranks' spectra.
+With training shuffle enabled, a seeded row rotation and shard shuffle change the
+assignment each epoch, then each worker applies its bounded shuffle. The excess
+rows enter that shuffle, and its tail is dropped rather than repeated. Logs record
+the retained and dropped counts. With shuffle disabled, ordering and omissions
+stay fixed.
+
+Checkpoints retain each worker's exact row cursor, shuffle buffer, and augmentation
+RNG state. Continuation requires the same files, filters, batch size, accumulation,
+rank topology, and worker count. Loader cursors from the previous whole-shard
+partition are rejected: changing that cursor requires an explicit restart policy.
+Validate changes with uneven shards, an epoch boundary, and checkpoint restoration;
+a smoke that stops early cannot exercise stream exhaustion.
+
+## Corpus layout
+
 The production corpus is built into a version root `$V` without deleting intermediate artifacts:
 
 ```text

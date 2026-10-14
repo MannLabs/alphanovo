@@ -8,6 +8,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset, read_hf_split_num_examples
+from alphanovo.dataset.transforms import PeakMask
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -222,6 +223,37 @@ def test_hf_streaming_dataset_yields_expected(hf_split_with_metadata: Path) -> N
     assert second["sequence"] == "MPEPTIDE"
     assert np.allclose(second["mzs"], np.array([300.0, 400.0, 500.0], dtype=np.float32))
     assert np.allclose(second["intensities"], np.array([30.0, 40.0, 50.0], dtype=np.float32))
+
+
+@pytest.fixture
+def hf_annotated_split(tmp_path: Path) -> Path:
+    data = {key: values[:1] for key, values in _sample_shard_data().items()}
+    data.update(
+        mzs=[[100.0, 200.0, 300.0, 400.0]],
+        intensities=[[0.2, 0.4, 0.6, 0.8]],
+        fragment_types=[[98, 255, 121, 255]],
+        fragment_charges=[[1, 255, 2, 255]],
+        fragment_numbers=[[3, 255, 4, 255]],
+        audit_weights=[[0.125, 0.25, 0.5, 0.75]],
+    )
+    return _make_hf_split(tmp_path, "annotated", [data])
+
+
+def test_streaming_mask_preserves_float_audit_fields(hf_annotated_split: Path) -> None:
+    dataset = StreamingDataset(
+        root_dir=hf_annotated_split,
+        is_preprocessed=True,
+        shuffle_buffer_size=100,
+        seed=42,
+        peak_field_columns=("fragment_types", "audit_weights"),
+        augmentation=PeakMask(prob=1.0, min_peaks=2),
+    )
+
+    item = next(iter(dataset))
+
+    np.testing.assert_array_equal(item["mzs"], [300, 400])
+    np.testing.assert_array_equal(item["audit_weights"], [0.5, 0.75])
+    np.testing.assert_array_equal(item["fragment_types"], [121, 255])
 
 
 def test_hf_streaming_dataset_sequence_coverage_filter(hf_split_with_metadata: Path) -> None:
