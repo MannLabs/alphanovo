@@ -329,9 +329,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         ckpt_path = self._resolve_checkpoint_path(resume_from_checkpoint)
 
-        self._initialize_training_trainer()
         self.initialize_data_module(train_peak_path, valid_peak_path)
         self.datamodule.setup()
+        self._initialize_training_trainer(
+            train_examples=self.datamodule.train_dataset.training_num_examples
+            if self.config.data.dataset_type == "streaming"
+            else None
+        )
 
         self.initialize_model(load_weights=False)
 
@@ -485,9 +489,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.datamodule = None
         self._initialize_inference_trainer()
 
-    def _initialize_training_trainer(self) -> None:
+    def _initialize_training_trainer(self, *, train_examples: int | None = None) -> None:
         """Resolve training-only schedule values and initialize the trainer."""
-        self.resolved_training_schedule = self._resolve_training_schedule()
+        self.resolved_training_schedule = self._resolve_training_schedule(train_examples=train_examples)
         self.initialize_trainer()
 
     def _initialize_inference_trainer(self) -> None:
@@ -495,13 +499,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self.resolved_training_schedule = None
         self.initialize_trainer()
 
-    def _resolve_training_schedule(self) -> TrainingSchedule | None:
+    def _resolve_training_schedule(self, *, train_examples: int | None = None) -> TrainingSchedule | None:
         """Resolve runtime-only training schedule values."""
         if self.config.data.dataset_type != "streaming":
             return None
 
         world_size = self.planned_world_size
-        train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
+        if train_examples is None:
+            train_examples = read_hf_split_num_examples(self.config.data.training_data_path)
         limit_train_batches = self.config.debug.limit_train_batches if self.config.debug.enable else None
         steps_per_epoch, val_check_interval = resolve_hf_training_schedule(
             train_examples=train_examples,

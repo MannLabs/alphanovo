@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 import torch
 from datasets import IterableDataset as HFIterableDataset
 from datasets import load_dataset
@@ -13,10 +15,12 @@ from datasets.distributed import split_dataset_by_node
 from loguru import logger
 from torch.utils.data import IterableDataset
 
+from alphanovo.dataset.balanced_stream import BalancedArrowShuffle
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
+from alphanovo.dataset.training_partition import TrainingPartition
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
 
@@ -127,9 +131,11 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._shuffle_buffer_size = int(shuffle_buffer_size)
         self._seed = int(seed)
         self._epoch = 0
+        self._training_partition: TrainingPartition | None = None
 
         shard_paths = _discover_shards(self.root_dir)
         self._num_examples = read_hf_split_num_examples(self.root_dir)
+        self._shard_paths = tuple(Path(path) for path in shard_paths)
         self._base_iterable = load_dataset(
             "arrow",
             data_files={"train": shard_paths},
@@ -157,6 +163,74 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         if missing:
             raise ValueError(f"Columns {missing} not found in materialized HF dataset.")
 
+    def configure_training(self, *, batch_size: int, accumulate_grad_batches: int) -> None:
+        """Index eligible rows before assigning equal distributed batch quotas.
+
+        Parameters
+        ----------
+        batch_size : int
+            Per-rank batch size.
+        accumulate_grad_batches : int
+            Batches per optimizer update. Worker quotas sum to an exact multiple.
+        """
+        if batch_size < 1 or accumulate_grad_batches < 1:
+            raise ValueError("Training batch size and accumulation must be positive.")
+        if self._training_partition is not None:
+            if (batch_size, accumulate_grad_batches) != (
+                self._training_partition.batch_size,
+                self._training_partition.accumulate_grad_batches,
+            ):
+                raise ValueError("Cannot change the batch geometry of a configured training stream.")
+            return
+        counts = []
+        indices = []
+        raw_count = 0
+        for path in self._shard_paths:
+            with pa.memory_map(str(path), "r") as source:
+                try:
+                    reader = pa.ipc.open_stream(source)
+                except pa.ArrowInvalid:
+                    source.seek(0)
+                    reader = pa.ipc.open_file(source)
+                table = reader.read_all()
+                if len(table) >= 1 << 32:
+                    raise ValueError("Packed Arrow references require fewer than 2**32 rows per shard.")
+                raw_count += len(table)
+                keep = self._eligible_training_rows(table)
+                counts.append(int(keep.sum()))
+                indices.append(None if keep.all() else np.flatnonzero(keep).astype(np.uint32))
+        if raw_count != self._num_examples:
+            raise ValueError("Arrow row count differs from dataset_info.json; refusing an incorrect training schedule.")
+        self._training_partition = TrainingPartition(
+            tuple(counts), tuple(indices), batch_size, accumulate_grad_batches, self._shuffle
+        )
+        logger.info("Indexed training rows: eligible={}, filtered={}", sum(counts), raw_count - sum(counts))
+
+    def _eligible_training_rows(self, table: pa.Table) -> np.ndarray:
+        keep = np.ones(len(table), dtype=bool)
+        if self._min_sequence_coverage > 0:
+            keep &= pc.greater_equal(table[ColumnConfig.sequence_coverage_col], self._min_sequence_coverage).to_numpy()
+        if self._alphabet is not None and self._max_length is not None:
+            # Most peptides fit even if every modification were terminal. Only
+            # ambiguous lengths need the exact tokenizer calculation.
+            lengths = pc.utf8_length(table["sequence"])
+            mods = pc.fill_null(table["mods"], "")
+            upper = pc.add(
+                lengths, pc.add(pc.count_substring(mods, pattern=";"), pc.cast(pc.not_equal(mods, ""), pa.int32()))
+            )
+            candidates = np.flatnonzero(keep & (upper.to_numpy() + 3 > self._max_length + 2))
+            for row in candidates:
+                fields = {key: table[key][int(row)].as_py() for key in ("sequence", "mods", "mod_sites")}
+                keep[row] = not self._exceeds_length_budget(fields)
+        return keep
+
+    @property
+    def training_num_examples(self) -> int:
+        """Return eligible cardinality used by the balanced training schedule."""
+        if self._training_partition is None:
+            raise RuntimeError("Configure the training partition before reading its cardinality.")
+        return self._training_partition.num_examples
+
     def set_epoch(self, epoch: int) -> None:
         """Set epoch to drive deterministic HF-native reshuffling."""
         self._epoch = int(epoch)
@@ -166,7 +240,21 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         """Return global split size from ``dataset_info.json`` metadata."""
         return self._num_examples
 
-    def _build_epoch_iterable(self) -> HFIterableDataset:
+    def _build_epoch_iterable(self) -> HFIterableDataset | BalancedArrowShuffle:
+        if self._training_partition is not None:
+            worker = torch.utils.data.get_worker_info()
+            distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
+            return BalancedArrowShuffle(
+                self._shard_paths,
+                buffer_size=self._shuffle_buffer_size if self._shuffle else 1,
+                seed=self._seed,
+                epoch=self._epoch,
+                rank=torch.distributed.get_rank() if distributed else 0,
+                world_size=torch.distributed.get_world_size() if distributed else 1,
+                worker_id=worker.id if worker is not None else None,
+                num_workers=worker.num_workers if worker is not None else 0,
+                training_partition=self._training_partition,
+            )
         iterable: HFIterableDataset = self._base_iterable
 
         if self._shuffle:
@@ -194,16 +282,19 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         try:
             for row in iterable:
                 if (
-                    self._min_sequence_coverage > 0
+                    self._training_partition is None
+                    and self._min_sequence_coverage > 0
                     and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
                 ):
                     continue
                 seen += 1
-                if self._exceeds_length_budget(row):
+                if self._training_partition is None and self._exceeds_length_budget(row):
                     skipped_max_length += 1
                     continue
                 yield self._build_streamed_item(row)
         finally:
+            if isinstance(iterable, BalancedArrowShuffle):
+                iterable.close()
             if skipped_max_length:
                 budget = self._max_length + 2 if self._max_length is not None else None
                 logger.info(
