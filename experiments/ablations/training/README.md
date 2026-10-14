@@ -34,6 +34,10 @@ provenance; source changes do not reject checkpoint continuation. Changing a
 prepared configuration requires a fresh study. Failed sessions do not requeue
 automatically.
 
+The reference-baseline launcher also executes its archived `resolved-config.yaml`
+and verifies its recorded digest on every allocation. Later edits to the training
+presets leave the prepared baseline settings intact.
+
 For the finalized MASSIVE derivative, submit the single-GPU smoke from the
 repository root:
 

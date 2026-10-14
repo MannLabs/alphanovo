@@ -1,6 +1,7 @@
 """Run only the reference baseline, retaining its full schedule across allocations."""
 
 import csv
+import hashlib
 import json
 import os
 import subprocess
@@ -32,26 +33,34 @@ HISTORY_KEYS = (
 )
 
 
-def session_overrides(manifest: dict, *, resumed: bool) -> list[str]:
-    """Return configuration overrides without replacing the reference schedule.
+def preparation_overrides(manifest: dict) -> list[str]:
+    """Resolve the reference presets before freezing a launch configuration.
 
     Parameters
     ----------
     manifest : dict
         Frozen launch metadata containing artifact path and W&B identity.
-    resumed : bool
-        Whether an existing completed checkpoint must be loaded.
 
     Returns
     -------
     list[str]
-        Overrides shared by each allocation of this reference run.
+        Reference presets and persistent launch identities.
     """
     return [
         "+ablations/training=baseline",
         "+ablations/training/production=reference",
         f"logs.path={manifest['output_root']}",
         f"logs.wandb.id={manifest['wandb_id']}",
+        "training.resume_from_checkpoint=none",
+        "training.session.require_resume=false",
+    ]
+
+
+def session_overrides(output_root: Path, *, resumed: bool) -> list[str]:
+    """Execute the archived configuration with the requested resume controls."""
+    return [
+        f"--config-path={output_root}",
+        "--config-name=resolved-config",
         f"training.resume_from_checkpoint={'auto' if resumed else 'none'}",
         f"training.session.require_resume={str(resumed).lower()}",
     ]
@@ -105,13 +114,16 @@ def run_session(output_root: Path, *, requeue: bool) -> None:
     manifest = json.loads((output_root / "manifest.json").read_text())
     if Path(manifest["output_root"]).resolve() != output_root or manifest["target_steps"] != TARGET_STEPS:
         raise ValueError("Baseline manifest does not match this output directory and reference schedule.")
+    configuration = output_root / "resolved-config.yaml"
+    if hashlib.sha256(configuration.read_bytes()).hexdigest() != manifest["configuration_digest"]:
+        raise ValueError("Prepared baseline configuration changed; create a fresh run.")
     configure_logging(output_root / "control.log")
     checkpoint = find_latest_checkpoint(output_root / "checkpoints")
     previous_step = checkpoint_progress(output_root) if checkpoint is not None else 0
     if previous_step == TARGET_STEPS:
         logger.info("Reference schedule is already complete.")
         return
-    train_session(session_overrides(manifest, resumed=checkpoint is not None), resumed=checkpoint is not None)
+    train_session(session_overrides(output_root, resumed=checkpoint is not None), resumed=checkpoint is not None)
     saved_step = checkpoint_progress(output_root)
     if saved_step <= previous_step:
         raise RuntimeError("Baseline session did not advance a completed optimizer step.")
@@ -170,7 +182,7 @@ def archive_configuration(output_root: Path, environment: Path, manifest: dict) 
         [
             str(environment.resolve() / "bin/python"),
             str(REPOSITORY / "scripts/train.py"),
-            *session_overrides(manifest, resumed=False),
+            *preparation_overrides(manifest),
             "--cfg",
             "job",
             "--resolve",
@@ -196,7 +208,9 @@ def archive_configuration(output_root: Path, environment: Path, manifest: dict) 
     for key, value in expected.items():
         if OmegaConf.select(config, key) != value:
             raise ValueError(f"Reference configuration mismatch for {key}.")
-    (output_root / "resolved-config.yaml").write_text(result.stdout)
+    configuration = output_root / "resolved-config.yaml"
+    configuration.write_text(result.stdout)
+    manifest["configuration_digest"] = hashlib.sha256(configuration.read_bytes()).hexdigest()
 
 
 @app.command()
