@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib import font_manager
 
+from alphanovo.utils.figures.fonts import MANUSCRIPT_FONT_FAMILY
 from experiments.ablations.isolation_window import effect_plot as plot
 
 
@@ -88,6 +90,10 @@ def test_existing_effect_outputs_remain_byte_identical(supplied_effects, tmp_pat
     assert previous.read_text() == "immutable"
 
 
+@pytest.mark.skipif(
+    not any(font.name == MANUSCRIPT_FONT_FAMILY for font in font_manager.fontManager.ttflist),
+    reason="System-installed Arimo required for manuscript geometry",
+)
 def test_arimo_panels_keep_counts_editable_text_and_measured_geometry(supplied_effects, tmp_path):
     report = plot.render_effects(*supplied_effects, tmp_path / "effects")
     assert report["new_bootstrap"] is False
