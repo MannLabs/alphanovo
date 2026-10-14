@@ -147,6 +147,35 @@ class DeNovoDataModule(pl.LightningDataModule):
         self._eval_generator = torch.Generator()
         self._eval_generator.manual_seed(seed)
 
+    def __getstate__(self) -> dict[str, Any]:
+        """Serialize loader RNGs without transient shared-memory descriptors.
+
+        Returns
+        -------
+        dict[str, Any]
+            Module attributes with independent loader RNG states stored as bytes.
+        """
+        state = self.__dict__.copy()
+        state["_generator"] = bytes(self._generator.get_state().tolist())
+        state["_eval_generator"] = bytes(self._eval_generator.get_state().tolist())
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore independent training and evaluation loader RNGs.
+
+        Parameters
+        ----------
+        state : dict[str, Any]
+            Module attributes serialized by ``__getstate__``.
+        """
+        self.__dict__.update(state)
+        self._generator = torch.Generator(device="cpu").set_state(
+            torch.tensor(list(state["_generator"]), dtype=torch.uint8, device="cpu")
+        )
+        self._eval_generator = torch.Generator(device="cpu").set_state(
+            torch.tensor(list(state["_eval_generator"]), dtype=torch.uint8, device="cpu")
+        )
+
     @staticmethod
     def _normalize_paths(
         paths: str | Sequence[str] | None,

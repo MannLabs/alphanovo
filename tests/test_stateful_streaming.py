@@ -16,6 +16,7 @@ from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
 from tests.test_hf_streaming_dataset import _make_hf_split, _sample_shard_data_many
+from tests.unit.distributed_utils import run_spawn_workers
 
 
 @pytest.fixture
@@ -45,7 +46,7 @@ def dataset_factory(resumable_split: Path):
 
 @pytest.fixture
 def datamodule_factory(resumable_split: Path):
-    def make_datamodule(*, workers: int, augmentation: bool = False) -> DeNovoDataModule:
+    def make_datamodule(*, workers: int, augmentation: bool = False, initialize: bool = True) -> DeNovoDataModule:
         cfg = AugmentationConfig(
             enabled=augmentation,
             peak_mask_prob=0.3,
@@ -68,7 +69,8 @@ def datamodule_factory(resumable_split: Path):
             n_workers=workers,
             augmentation_config=cfg,
         )
-        datamodule.setup("fit")
+        if initialize:
+            datamodule.setup("fit")
         return datamodule
 
     return make_datamodule
@@ -194,3 +196,27 @@ def test_evaluation_restarts_after_training_loader_resume(datamodule_factory) ->
 
     assert next(iter(datamodule.val_dataloader()))["spec_idx"].tolist() == [0, 1]
     assert next(iter(datamodule.val_dataloader()))["spec_idx"].tolist() == [0, 1]
+
+
+def _datamodule_spawn_worker(rank, _world_size, _init_method, datamodule, queue) -> None:
+    training_state = datamodule._generator.get_state()
+    evaluation_values = torch.rand(7, generator=datamodule._eval_generator).tolist()
+    assert torch.equal(datamodule._generator.get_state(), training_state)
+    queue.put((rank, torch.rand(5, generator=datamodule._generator).tolist(), evaluation_values))
+
+
+@pytest.mark.parametrize("initialize", [False, True])
+def test_spawn_preserves_independent_training_and_evaluation_generators(datamodule_factory, initialize) -> None:
+    datamodule = datamodule_factory(workers=0, initialize=initialize)
+    torch.rand(3, generator=datamodule._generator)
+    torch.rand(11, generator=datamodule._eval_generator)
+    training_state = datamodule._generator.get_state()
+    evaluation_state = datamodule._eval_generator.get_state()
+    expected_training = torch.rand(5, generator=torch.Generator().set_state(training_state)).tolist()
+    expected_evaluation = torch.rand(7, generator=torch.Generator().set_state(evaluation_state)).tolist()
+
+    results = run_spawn_workers(_datamodule_spawn_worker, extra_args=(datamodule,), timeout=60)
+
+    assert sorted(results) == [(rank, expected_training, expected_evaluation) for rank in range(2)]
+    assert torch.equal(datamodule._generator.get_state(), training_state)
+    assert torch.equal(datamodule._eval_generator.get_state(), evaluation_state)
