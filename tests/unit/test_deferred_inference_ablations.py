@@ -16,7 +16,7 @@ def completed_checkpoint(tmp_path):
     directory = tmp_path / "training" / "checkpoints"
     directory.mkdir(parents=True)
     checkpoint = directory / "last.ckpt"
-    torch.save({"global_step": 58144, "alphanovo_ablation_session": {"optimizer_boundary": True}}, checkpoint)
+    torch.save({"global_step": 58144, "alphanovo_training_session": {"optimizer_boundary": True}}, checkpoint)
     return directory
 
 
@@ -52,7 +52,7 @@ def test_freezes_final_checkpoint_without_linking_mutable_training_file(tmp_path
 
 def test_rejects_checkpoint_before_target_without_creating_frozen_file(tmp_path, completed_checkpoint):
     torch.save(
-        {"global_step": 58143, "alphanovo_ablation_session": {"optimizer_boundary": True}},
+        {"global_step": 58143, "alphanovo_training_session": {"optimizer_boundary": True}},
         completed_checkpoint / "last.ckpt",
     )
     destination = tmp_path / "inference/final.ckpt"

@@ -59,7 +59,7 @@ def test_production_configs_preserve_variant_and_full_budget(variant, tmp_path):
     assert cfg.training.max_epochs == (10 if variant == "bootstrap_none" else 9)
     assert cfg.logs.stonks.id == cfg.logs.wandb.id == manifest["wandb_id"]
     assert cfg.logs.stonks.save_dir == f"{tmp_path}/stonks"
-    assert cfg.ablation.runtime.session_seconds == 22 * 3600
+    assert cfg.training.session.session_seconds == 22 * 3600
 
 
 def test_resolved_config_can_execute_without_recomposing_presets(prepared_task):
@@ -67,11 +67,11 @@ def test_resolved_config_can_execute_without_recomposing_presets(prepared_task):
     with initialize_config_dir(version_base="1.3", config_dir=str(destination)):
         cfg = compose(
             config_name="resolved-config",
-            overrides=["training.resume_from_checkpoint=auto", "ablation.runtime.require_resume=true"],
+            overrides=["training.resume_from_checkpoint=auto", "training.session.require_resume=true"],
         )
     run.validate_configuration(cfg, manifest)
     assert cfg.training.resume_from_checkpoint == "auto"
-    assert cfg.ablation.runtime.require_resume is True
+    assert cfg.training.session.require_resume is True
     assert cfg.model.partial_rotary_factor == 0.0
 
 
@@ -85,14 +85,14 @@ def test_sessions_resume_archived_variant_after_source_changes(prepared_task, mo
     folder = destination / "checkpoints"
     folder.mkdir()
     if resumed:
-        torch.save({"global_step": 5, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
+        torch.save({"global_step": 5, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
     launches = []
     requeues = []
 
     def train(overrides, *, resumed):
         launches.append((overrides, resumed))
         torch.save(
-            {"global_step": 10, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
+            {"global_step": 10, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
         )
 
     monkeypatch.setattr(run, "train_session", train)
@@ -125,7 +125,7 @@ def test_no_progress_never_requeues(prepared_task, monkeypatch):
     matrix_path, destination, _ = prepared_task
     folder = destination / "checkpoints"
     folder.mkdir()
-    torch.save({"global_step": 10, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
+    torch.save({"global_step": 10, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
     monkeypatch.setenv("SLURM_ARRAY_JOB_ID", "111")
     monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "0")
     monkeypatch.setattr(run, "train_session", lambda *args, **kwargs: None)
@@ -139,7 +139,7 @@ def test_complete_or_out_of_range_checkpoint_never_starts_training(prepared_task
     matrix_path, destination, _ = prepared_task
     folder = destination / "checkpoints"
     folder.mkdir()
-    torch.save({"global_step": step, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
+    torch.save({"global_step": step, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
     monkeypatch.setattr(run, "train_session", lambda *args, **kwargs: pytest.fail("No further training may start"))
     if step == run.TARGET_STEPS:
         run.run_session(matrix_path, 0, requeue=False)

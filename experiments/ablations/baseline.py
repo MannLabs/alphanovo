@@ -53,7 +53,7 @@ def session_overrides(manifest: dict, *, resumed: bool) -> list[str]:
         f"logs.path={manifest['output_root']}",
         f"logs.wandb.id={manifest['wandb_id']}",
         f"training.resume_from_checkpoint={'auto' if resumed else 'none'}",
-        f"ablation.runtime.require_resume={str(resumed).lower()}",
+        f"training.session.require_resume={str(resumed).lower()}",
     ]
 
 
@@ -63,7 +63,7 @@ def checkpoint_progress(output_root: Path) -> int:
     if path is None:
         raise FileNotFoundError("Baseline did not produce a completed optimizer-boundary checkpoint.")
     checkpoint = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
-    if not checkpoint["alphanovo_ablation_session"]["optimizer_boundary"]:
+    if not checkpoint["alphanovo_training_session"]["optimizer_boundary"]:
         raise RuntimeError("Baseline continuation requires an optimizer-boundary checkpoint.")
     return checkpoint["global_step"]
 

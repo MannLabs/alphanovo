@@ -17,7 +17,7 @@ def figure_spec(tmp_path):
     checkpoint = tmp_path / "completed" / "final.ckpt"
     checkpoint.parent.mkdir()
     torch.save(
-        {"global_step": 58144, "alphanovo_ablation_session": {"optimizer_boundary": True}, "weights": torch.ones(2)},
+        {"global_step": 58144, "alphanovo_training_session": {"optimizer_boundary": True}, "weights": torch.ones(2)},
         checkpoint,
     )
     datasets = []
@@ -121,7 +121,7 @@ def test_sparse_pilot_rejects_duplicate_selectors(figure_spec, allocation):
 def test_checkpoint_must_be_final_and_at_an_optimizer_boundary(figure_spec, step, boundary):
     _, settings = figure_spec
     path = Path(settings["checkpoint"])
-    torch.save({"global_step": step, "alphanovo_ablation_session": {"optimizer_boundary": boundary}}, path)
+    torch.save({"global_step": step, "alphanovo_training_session": {"optimizer_boundary": boundary}}, path)
     with pytest.raises(ValueError):
         evaluate.validate_checkpoint(path)
 

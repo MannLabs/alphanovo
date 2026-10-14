@@ -9,11 +9,6 @@ defaults:
 ablation:
   name: baseline
   reference_wandb_run: "410748"
-  runtime:
-    session_seconds: null
-    session_steps: null
-    require_resume: false
-    verify_restoration: true
 
 data:
   version: v0.8.3_ptmsplit
@@ -61,6 +56,12 @@ preprocessing:
   n_peaks: 800
 
 training:
+  session:
+    enabled: true
+    session_seconds: null
+    session_steps: null
+    require_resume: false
+    verify_restoration: true
   seed:
     random_seed: 3407
     workers: true

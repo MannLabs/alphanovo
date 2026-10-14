@@ -119,12 +119,12 @@ def test_ce_only_annotation_augmentation_collates_real_arrow(training_runtime, t
     assert batch["spectra"].shape[1] == batch["fragment_types"].shape[1]
 
 
-def test_runtime_registers_ablation_session_callback(runtime_config, monkeypatch):
+def test_runtime_registers_training_session_callback(runtime_config, monkeypatch):
     setup = SetupMixin()
     setup.config = runtime_config()
     setup.callbacks = []
     monkeypatch.setattr(
-        "alphanovo.runtime.mixins.AblationSession",
+        "alphanovo.runtime.mixins.TrainingSession",
         lambda config: sentinel.session if config is setup.config else None,
         raising=False,
     )
@@ -133,12 +133,26 @@ def test_runtime_registers_ablation_session_callback(runtime_config, monkeypatch
     assert sentinel.session in setup.callbacks
 
 
-def test_regular_runtime_skips_ablation_session_callback(runtime_config, monkeypatch):
+def test_regular_streaming_runtime_registers_training_session_callback(runtime_config, monkeypatch):
     setup = SetupMixin()
     setup.config = OmegaConf.create(OmegaConf.to_container(runtime_config(), resolve=True))
     del setup.config["ablation"]
+    setup.config.training.session.enabled = False
     setup.callbacks = []
-    monkeypatch.setattr("alphanovo.runtime.mixins.AblationSession", lambda config: sentinel.session, raising=False)
+    monkeypatch.setattr("alphanovo.runtime.mixins.TrainingSession", lambda config: sentinel.session, raising=False)
+    setup._setup_callbacks()
+
+    assert sentinel.session in setup.callbacks
+
+
+def test_regular_in_memory_runtime_skips_training_session_callback(runtime_config, monkeypatch):
+    setup = SetupMixin()
+    setup.config = runtime_config()
+    setup.config.data.dataset_type = "in_memory"
+    setup.config.training.session.enabled = False
+    setup.callbacks = []
+    monkeypatch.setattr("alphanovo.runtime.mixins.TrainingSession", lambda config: sentinel.session)
+
     setup._setup_callbacks()
 
     assert sentinel.session not in setup.callbacks

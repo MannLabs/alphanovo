@@ -36,7 +36,7 @@ def validate_checkpoint(path: Path) -> dict:
     checkpoint = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     if checkpoint["global_step"] != TARGET_STEPS:
         raise ValueError(f"Expected final step {TARGET_STEPS}, found {checkpoint['global_step']}: {path}")
-    if checkpoint["alphanovo_ablation_session"]["optimizer_boundary"] is not True:
+    if checkpoint["alphanovo_training_session"]["optimizer_boundary"] is not True:
         raise ValueError(f"Checkpoint is not at an optimizer boundary: {path}")
     del checkpoint
     verify_checkpoint_identity(path, identity)

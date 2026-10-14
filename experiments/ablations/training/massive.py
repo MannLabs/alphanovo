@@ -41,7 +41,7 @@ def preparation_overrides(manifest: dict) -> list[str]:
         "logs.wandb.notes=MASSIVE deleaked baseline with the original optimizer update budget.",
         "logs.wandb.tags=[alphanovo,baseline,massive,metaptcm_deleaked]",
         "training.resume_from_checkpoint=none",
-        "ablation.runtime.require_resume=false",
+        "training.session.require_resume=false",
     ]
 
 
@@ -49,8 +49,8 @@ def validate_configuration(config: DictConfig, manifest: dict) -> None:
     """Reject changed corpus, training budget, allocation or logger identity."""
     expected = {
         "ablation.name": "massive_baseline",
-        "ablation.runtime.session_seconds": 22 * 3600,
-        "ablation.runtime.verify_restoration": True,
+        "training.session.session_seconds": 22 * 3600,
+        "training.session.verify_restoration": True,
         "data.training_data_path": f"{manifest['data_root']}/train",
         "data.validation_data_path": f"{manifest['evaluation_root']}/Monodelphis_domestica",
         "data.context_path": None,

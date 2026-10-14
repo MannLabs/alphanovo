@@ -42,7 +42,7 @@ def preparation_overrides(manifest: dict) -> list[str]:
         "logs.wandb.notes=Matched ablation with full optimizer schedule and safe allocation continuation.",
         "logs.wandb.tags=[alphanovo,ablations,hero-410748,v083_ptmsplit]",
         "training.resume_from_checkpoint=none",
-        "ablation.runtime.require_resume=false",
+        "training.session.require_resume=false",
     ]
 
 
@@ -50,8 +50,8 @@ def validate_configuration(config: DictConfig, manifest: dict) -> None:
     """Reject altered schedules, allocation sizes, or persistent run identities."""
     expected = {
         "ablation.name": manifest["variant"],
-        "ablation.runtime.session_seconds": SESSION_SECONDS,
-        "ablation.runtime.verify_restoration": True,
+        "training.session.session_seconds": SESSION_SECONDS,
+        "training.session.verify_restoration": True,
         "training.max_steps": TARGET_STEPS,
         "training.max_epochs": 10 if manifest["variant"] == "bootstrap_none" else 9,
         "training.warmup_iters": 1000,
@@ -122,7 +122,7 @@ def session_overrides(output_root: Path, *, resumed: bool) -> list[str]:
         f"--config-path={output_root}",
         "--config-name=resolved-config",
         f"training.resume_from_checkpoint={'auto' if resumed else 'none'}",
-        f"ablation.runtime.require_resume={str(resumed).lower()}",
+        f"training.session.require_resume={str(resumed).lower()}",
     ]
 
 

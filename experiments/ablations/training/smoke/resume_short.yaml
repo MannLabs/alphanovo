@@ -1,9 +1,4 @@
 # @package _global_
-ablation:
-  runtime:
-    session_seconds: 180
-    session_steps: null
-
 data:
   hf_streaming:
     shuffle_buffer_size: 4096
@@ -19,6 +14,10 @@ compute:
   n_workers: 2
 
 training:
+  session:
+    enabled: true
+    session_seconds: 180
+    session_steps: null
   accumulate_grad_batches: 1
   val_check_interval: 0.00005
   full_validation_inference: true

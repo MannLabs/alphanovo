@@ -136,7 +136,7 @@ def train_session(shared: list[str], *, resumed: bool) -> None:
         training_command(
             [
                 *shared,
-                f"ablation.runtime.require_resume={str(resumed).lower()}",
+                f"training.session.require_resume={str(resumed).lower()}",
                 f"training.resume_from_checkpoint={'auto' if resumed else 'none'}",
             ]
         ),

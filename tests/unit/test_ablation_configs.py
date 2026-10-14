@@ -81,10 +81,10 @@ def test_studies_have_stable_resumption_paths(study_config):
     name, cfg = study_config
     assert cfg.training.resume_from_checkpoint == "auto"
     assert cfg.training.checkpoint.every_n_train_steps == 100
-    assert cfg.ablation.runtime.session_seconds is None
-    assert cfg.ablation.runtime.session_steps is None
-    assert cfg.ablation.runtime.require_resume is False
-    assert cfg.ablation.runtime.verify_restoration is True
+    assert cfg.training.session.session_seconds is None
+    assert cfg.training.session.session_steps is None
+    assert cfg.training.session.require_resume is False
+    assert cfg.training.session.verify_restoration is True
     assert cfg.logs.prefix == "./logs/ablations/training"
     assert cfg.logs.path == f"./logs/ablations/training/{name}/seed_3407"
     assert cfg.training.checkpoint.model_save_folder_path == f"./logs/ablations/training/{name}/seed_3407/checkpoints/"
@@ -247,7 +247,7 @@ def test_quick_smoke_keeps_each_study_model_and_dataset(name):
     assert smoke.debug.limit_val_batches == 2
     assert smoke.training.checkpoint.every_n_train_steps == 1
     assert smoke.training.checkpoint.save_top_k == 1
-    assert smoke.ablation.runtime.session_steps == 2
+    assert smoke.training.session.session_steps == 2
     assert smoke.logs.path == f"./logs/ablations/training/smoke/quick/{name}/seed_3407"
     assert smoke.logs.wandb.enable is False
     assert smoke.logs.comet.enable is False
@@ -264,8 +264,8 @@ def test_restart_smoke_keeps_full_update_schedule_and_paths():
     assert cfg.debug.limit_train_batches is None
     assert cfg.debug.limit_val_batches == 2
     assert cfg.training.checkpoint.every_n_train_steps == 50
-    assert cfg.ablation.runtime.session_seconds == 180
-    assert cfg.ablation.runtime.session_steps is None
+    assert cfg.training.session.session_seconds == 180
+    assert cfg.training.session.session_steps is None
     assert cfg.loaders.train_batch_size == cfg.loaders.val_batch_size == 16
     assert cfg.compute.devices == 4
     assert cfg.compute.num_nodes == 1

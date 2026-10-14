@@ -32,7 +32,7 @@ def freeze_checkpoint(checkpoint_root: Path, destination: Path, target_steps: in
     checkpoint = torch.load(source, map_location="cpu", weights_only=False, mmap=True)
     if checkpoint["global_step"] != target_steps:
         raise ValueError(f"Expected final step {target_steps}, found {checkpoint['global_step']}: {source}")
-    if not checkpoint["alphanovo_ablation_session"]["optimizer_boundary"]:
+    if not checkpoint["alphanovo_training_session"]["optimizer_boundary"]:
         raise ValueError(f"Checkpoint is not at an optimizer boundary: {source}")
     del checkpoint
     destination.parent.mkdir(parents=True, exist_ok=True)

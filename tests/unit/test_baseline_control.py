@@ -28,9 +28,9 @@ def test_baseline_overrides_do_not_compress_scientific_schedule(control, baselin
     assert "+ablations/training=baseline" in fresh
     assert "+ablations/training/production=reference" in fresh
     assert "training.resume_from_checkpoint=none" in fresh
-    assert "ablation.runtime.require_resume=false" in fresh
+    assert "training.session.require_resume=false" in fresh
     assert "training.resume_from_checkpoint=auto" in resumed
-    assert "ablation.runtime.require_resume=true" in resumed
+    assert "training.session.require_resume=true" in resumed
     assert all("smoke" not in value and not value.startswith("training.max_steps=") for value in fresh)
     assert all(f"logs.wandb.id={baseline_manifest['wandb_id']}" in values for values in (fresh, resumed))
 
@@ -40,7 +40,7 @@ def test_continuation_requires_a_completed_safe_checkpoint(control, tmp_path):
         control.checkpoint_progress(tmp_path)
     folder = tmp_path / "checkpoints"
     folder.mkdir()
-    torch.save({"global_step": 40, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
+    torch.save({"global_step": 40, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
     assert control.checkpoint_progress(tmp_path) == 40
 
 
@@ -64,7 +64,7 @@ def test_source_changes_do_not_block_baseline_continuation(control, tmp_path, mo
     folder.mkdir()
     if resumed:
         torch.save(
-            {"global_step": 40, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
+            {"global_step": 40, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
         )
     calls = []
     requeues = []
@@ -72,7 +72,7 @@ def test_source_changes_do_not_block_baseline_continuation(control, tmp_path, mo
     def train(overrides, *, resumed):
         calls.append((overrides, resumed))
         torch.save(
-            {"global_step": 42, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
+            {"global_step": 42, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt"
         )
 
     monkeypatch.setattr(control, "source_digest", lambda: "modified")

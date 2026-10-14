@@ -62,7 +62,7 @@ def prepared_run(tmp_path, monkeypatch):
 def save_checkpoint(destination, step):
     folder = destination / "checkpoints"
     folder.mkdir(exist_ok=True)
-    torch.save({"global_step": step, "alphanovo_ablation_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
+    torch.save({"global_step": step, "alphanovo_training_session": {"optimizer_boundary": True}}, folder / "last.ckpt")
 
 
 def finish_session(destination, step, *, reason="session_seconds"):
@@ -198,7 +198,7 @@ def test_continuation_executes_archived_configuration_after_source_changes(prepa
     assert "--config-name=resolved-config" in overrides
     assert not any(override.startswith("+ablations/") for override in overrides)
     assert f"training.resume_from_checkpoint={'auto' if resumed else 'none'}" in overrides
-    assert f"ablation.runtime.require_resume={str(resumed).lower()}" in overrides
+    assert f"training.session.require_resume={str(resumed).lower()}" in overrides
     assert requeues == [(10, massive.TARGET_STEPS, "111")]
     assert json.loads((destination / "manifest.json").read_text())["source_digest"] == manifest["source_digest"]
 

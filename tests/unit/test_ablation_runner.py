@@ -111,8 +111,8 @@ def test_runner_uses_two_processes_and_only_then_reports_success(runner, tmp_pat
     assert len(calls) == 2
     assert all("+ablations/training=baseline" in command for command, _ in calls)
     assert all("+ablations/training/smoke=quick" in command for command, _ in calls)
-    assert "ablation.runtime.require_resume=false" in calls[0][0]
-    assert "ablation.runtime.require_resume=true" in calls[1][0]
+    assert "training.session.require_resume=false" in calls[0][0]
+    assert "training.session.require_resume=true" in calls[1][0]
     assert "training.resume_from_checkpoint=none" in calls[0][0]
     assert "training.resume_from_checkpoint=auto" in calls[1][0]
     assert all("training.seed.random_seed=42" in command for command, _ in calls)
@@ -185,7 +185,7 @@ def test_cross_allocation_sessions_preserve_identity_and_verify_resume(runner, t
     assert report["source_digest"] == "frozen"
     assert report["restored_step"] == 3
     assert report["final_step"] == 6
-    assert "ablation.runtime.require_resume=true" in calls[1]
+    assert "training.session.require_resume=true" in calls[1]
 
 
 @pytest.mark.parametrize("field", ["variant", "profile", "overrides"])
