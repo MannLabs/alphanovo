@@ -1,0 +1,9 @@
+[
+  {
+    "url": "https://proteobench.cubimed.rub.de/raws/DeNovo-HCD/nine_species_balanced_De_Novo.mgf.gz",
+    "path": "outputs/proteobench/inputs/dda/nine_species_balanced_De_Novo.mgf.gz",
+    "bytes": 2643835084,
+    "etag": "\"697b216a-9d95b8cc\"",
+    "last_modified": "Thu, 29 Jan 2026 08:59:22 GMT"
+  }
+]

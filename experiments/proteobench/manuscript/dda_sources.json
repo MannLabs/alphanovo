@@ -1,0 +1,808 @@
+{
+  "audit_scope": "Saved DDA assessment artifacts; measurements and content digests retained unchanged",
+  "output_root": "/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/proteobench-assessment/outputs/proteobench",
+  "checkpoint": {
+    "path": "/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt",
+    "bytes": 1079461468,
+    "mtime_ns": 1786629214406638753,
+    "sha256": "72c0a11c7212a254e87ac7431b9232346b1ec730dfa34014a1b68b71fba616e0"
+  },
+  "native_scorer_commit": "cdbbe5506b1a23206a043ea36d88de08963233fd",
+  "metrics": {
+    "original": {
+      "spectra": 779879,
+      "prediction_sha256": "2a9ee3e5c3546f74078d4a56bf7681e7bc54462c9098cbe6342a43553994b761",
+      "environment": {
+        "python": "3.13.2 (main, Mar 17 2025, 21:02:54) [Clang 20.1.0 ]",
+        "packages": {
+          "proteobench": "0.18.5",
+          "numpy": "2.4.3",
+          "pandas": "2.3.3",
+          "scipy": "1.17.1",
+          "pyteomics": "4.7.5",
+          "psm-utils": "1.5.5"
+        }
+      },
+      "peptide": {
+        "mass": {
+          "precision": 0.7611937236417444,
+          "recall": 0.7611937236417444,
+          "coverage": 1.0,
+          "auc": 0.9351121736729113
+        },
+        "exact": {
+          "precision": 0.5110100413012788,
+          "recall": 0.5110100413012788,
+          "coverage": 1.0,
+          "auc": 0.756230174745591
+        },
+        "exact_il": {
+          "precision": 0.7298837383747991,
+          "recall": 0.7298837383747991,
+          "coverage": 1.0,
+          "auc": 0.909500007106708
+        },
+        "exact_deam": {
+          "precision": 0.5309644188393328,
+          "recall": 0.5309644188393328,
+          "coverage": 1.0,
+          "auc": 0.775411307562694
+        },
+        "exact_both": {
+          "precision": 0.7611937236417444,
+          "recall": 0.7611937236417444,
+          "coverage": 1.0,
+          "auc": 0.9351121736729113
+        }
+      },
+      "aa": {
+        "mass": {
+          "precision": 0.9108651924420502,
+          "recall": 0.9066265750526301,
+          "coverage": 0.9953466029610197,
+          "auc": 0.9514768389671376
+        },
+        "exact": {
+          "precision": 0.8918560200622804,
+          "recall": 0.8877058598993257,
+          "coverage": 0.9953466029610197,
+          "auc": 0.944935209574976
+        },
+        "exact_il": {
+          "precision": 0.9199462164779336,
+          "recall": 0.915665341478154,
+          "coverage": 0.9953466029610197,
+          "auc": 0.9556245047124772
+        },
+        "exact_deam": {
+          "precision": 0.8947083490888277,
+          "recall": 0.8905449159064267,
+          "coverage": 0.9953466029610197,
+          "auc": 0.9464482494998406
+        },
+        "exact_both": {
+          "precision": 0.9227985455044809,
+          "recall": 0.918504397485255,
+          "coverage": 0.9953466029610197,
+          "auc": 0.957137544637342
+        }
+      },
+      "species": {
+        "Apis-mellifera": {
+          "spectra": 102285,
+          "peptide_mass": {
+            "precision": 0.7219142591777875,
+            "recall": 0.7219142591777875,
+            "coverage": 1.0,
+            "auc": 0.9204262817544284
+          }
+        },
+        "Bacillus-subtilis": {
+          "spectra": 113234,
+          "peptide_mass": {
+            "precision": 0.7463659324937739,
+            "recall": 0.7463659324937739,
+            "coverage": 1.0,
+            "auc": 0.927450583005385
+          }
+        },
+        "Candidatus-endoloripes": {
+          "spectra": 82514,
+          "peptide_mass": {
+            "precision": 0.6224277092372204,
+            "recall": 0.6224277092372204,
+            "coverage": 1.0,
+            "auc": 0.8697772981761155
+          }
+        },
+        "H.-sapiens": {
+          "spectra": 44555,
+          "peptide_mass": {
+            "precision": 0.7478173044551678,
+            "recall": 0.7478173044551678,
+            "coverage": 1.0,
+            "auc": 0.9401513537869992
+          }
+        },
+        "Methanosarcina-mazei": {
+          "spectra": 100485,
+          "peptide_mass": {
+            "precision": 0.774503657262278,
+            "recall": 0.774503657262278,
+            "coverage": 1.0,
+            "auc": 0.9437423484833931
+          }
+        },
+        "Mus-musculus": {
+          "spectra": 25522,
+          "peptide_mass": {
+            "precision": 0.6236580205313064,
+            "recall": 0.6236580205313064,
+            "coverage": 1.0,
+            "auc": 0.8801677529593352
+          }
+        },
+        "Saccharomyces-cerevisiae": {
+          "spectra": 108973,
+          "peptide_mass": {
+            "precision": 0.8046855643140961,
+            "recall": 0.8046855643140961,
+            "coverage": 1.0,
+            "auc": 0.9458460490303455
+          }
+        },
+        "Solanum-lycopersicum": {
+          "spectra": 100056,
+          "peptide_mass": {
+            "precision": 0.8155532901575118,
+            "recall": 0.8155532901575118,
+            "coverage": 1.0,
+            "auc": 0.9562674578443647
+          }
+        },
+        "Vigna-mungo": {
+          "spectra": 102255,
+          "peptide_mass": {
+            "precision": 0.8564177790817075,
+            "recall": 0.8564177790817075,
+            "coverage": 1.0,
+            "auc": 0.9535564503582148
+          }
+        }
+      }
+    },
+    "normalized": {
+      "spectra": 779879,
+      "prediction_sha256": "ee0f684d4412a482644edf1e24f00d346866ae87b4fb0bd81077866a728597aa",
+      "environment": {
+        "python": "3.13.2 (main, Mar 17 2025, 21:02:54) [Clang 20.1.0 ]",
+        "packages": {
+          "proteobench": "0.18.5",
+          "numpy": "2.4.3",
+          "pandas": "2.3.3",
+          "scipy": "1.17.1",
+          "pyteomics": "4.7.5",
+          "psm-utils": "1.5.5"
+        }
+      },
+      "peptide": {
+        "mass": {
+          "precision": 0.7711196224029625,
+          "recall": 0.7711196224029625,
+          "coverage": 1.0,
+          "auc": 0.9403543114845425
+        },
+        "exact": {
+          "precision": 0.5175674687996471,
+          "recall": 0.5175674687996471,
+          "coverage": 1.0,
+          "auc": 0.7603526629514568
+        },
+        "exact_il": {
+          "precision": 0.7395390823448252,
+          "recall": 0.7395390823448252,
+          "coverage": 1.0,
+          "auc": 0.9146353548128072
+        },
+        "exact_deam": {
+          "precision": 0.53768853886308,
+          "recall": 0.53768853886308,
+          "coverage": 1.0,
+          "auc": 0.7796101954640368
+        },
+        "exact_both": {
+          "precision": 0.7711196224029625,
+          "recall": 0.7711196224029625,
+          "coverage": 1.0,
+          "auc": 0.9403543114845425
+        }
+      },
+      "aa": {
+        "mass": {
+          "precision": 0.9117068240875601,
+          "recall": 0.908341689175486,
+          "coverage": 0.9963089725521777,
+          "auc": 0.95262539252061
+        },
+        "exact": {
+          "precision": 0.8927232685600727,
+          "recall": 0.8894282024725079,
+          "coverage": 0.9963089725521777,
+          "auc": 0.9460802652467057
+        },
+        "exact_il": {
+          "precision": 0.9207867439040819,
+          "recall": 0.9173880947587411,
+          "coverage": 0.9963089725521777,
+          "auc": 0.9567822463109272
+        },
+        "exact_deam": {
+          "precision": 0.8955729248683052,
+          "recall": 0.8922673406210898,
+          "coverage": 0.9963089725521777,
+          "auc": 0.947595219543605
+        },
+        "exact_both": {
+          "precision": 0.9236364002123144,
+          "recall": 0.920227232907323,
+          "coverage": 0.9963089725521777,
+          "auc": 0.9582972006078269
+        }
+      },
+      "species": {
+        "Apis-mellifera": {
+          "spectra": 102285,
+          "peptide_mass": {
+            "precision": 0.725111208877157,
+            "recall": 0.725111208877157,
+            "coverage": 1.0,
+            "auc": 0.9222235544458907
+          }
+        },
+        "Bacillus-subtilis": {
+          "spectra": 113234,
+          "peptide_mass": {
+            "precision": 0.7549322641609411,
+            "recall": 0.7549322641609411,
+            "coverage": 1.0,
+            "auc": 0.9315666219828274
+          }
+        },
+        "Candidatus-endoloripes": {
+          "spectra": 82514,
+          "peptide_mass": {
+            "precision": 0.6328865404658603,
+            "recall": 0.6328865404658603,
+            "coverage": 1.0,
+            "auc": 0.8765435316215022
+          }
+        },
+        "H.-sapiens": {
+          "spectra": 44555,
+          "peptide_mass": {
+            "precision": 0.7694534844574122,
+            "recall": 0.7694534844574122,
+            "coverage": 1.0,
+            "auc": 0.9505902709713511
+          }
+        },
+        "Methanosarcina-mazei": {
+          "spectra": 100485,
+          "peptide_mass": {
+            "precision": 0.7839976115838185,
+            "recall": 0.7839976115838185,
+            "coverage": 1.0,
+            "auc": 0.9487233437860397
+          }
+        },
+        "Mus-musculus": {
+          "spectra": 25522,
+          "peptide_mass": {
+            "precision": 0.6518689757855968,
+            "recall": 0.6518689757855968,
+            "coverage": 1.0,
+            "auc": 0.8982760501801801
+          }
+        },
+        "Saccharomyces-cerevisiae": {
+          "spectra": 108973,
+          "peptide_mass": {
+            "precision": 0.8106044616556395,
+            "recall": 0.8106044616556395,
+            "coverage": 1.0,
+            "auc": 0.9474978192339497
+          }
+        },
+        "Solanum-lycopersicum": {
+          "spectra": 100056,
+          "peptide_mass": {
+            "precision": 0.8255976653074278,
+            "recall": 0.8255976653074278,
+            "coverage": 1.0,
+            "auc": 0.9614537239782405
+          }
+        },
+        "Vigna-mungo": {
+          "spectra": 102255,
+          "peptide_mass": {
+            "precision": 0.8690626375238375,
+            "recall": 0.8690626375238375,
+            "coverage": 1.0,
+            "auc": 0.9587613707509164
+          }
+        }
+      }
+    }
+  },
+  "normalization": {
+    "input": "/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/proteobench-assessment/outputs/proteobench/predictions/dda_custom.csv",
+    "output": "/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/proteobench-assessment/outputs/proteobench/predictions/dda_custom_pyro_normalized.csv",
+    "input_sha256": "2a9ee3e5c3546f74078d4a56bf7681e7bc54462c9098cbe6342a43553994b761",
+    "output_sha256": "ee0f684d4412a482644edf1e24f00d346866ae87b4fb0bd81077866a728597aa",
+    "spectra": 779879,
+    "normalized_spectra": 11716,
+    "unchanged_spectra": 768163,
+    "rewrite": "initial Q[UNIMOD:28] to [UNIMOD:385]-Q",
+    "residue_sequence_and_mass": "unchanged",
+    "scalar_confidence": "original CSV strings preserved",
+    "aa_confidence": "prefix and Q share the original Q confidence; one extra native annotation token",
+    "other_annotations": "internal pyro-Q, all pyro-E and already-prefixed forms unchanged"
+  },
+  "public_snapshot": {
+    "downloaded_utc": "2026-10-03T14:41:20.442114+00:00",
+    "source_repo": "https://github.com/Proteobot/Results_denovo_lfq_DDA_HCD",
+    "source_commit": "6d6e1dab90293ebe37d57880968e16d929c16687",
+    "previous_snapshot_commit": "f16c90e71392813c31e1dd1f94d9013cf0d916c1"
+  },
+  "public_submissions": [
+    {
+      "submission_hash": "3b1723e4a28dd2099dbdf9a528ed5b3dddaeea9d",
+      "tool": "Casanovo",
+      "version": "4.0",
+      "checkpoint": "casanovo_massivekb.ckpt",
+      "id": "Casanovo_20260807_133854",
+      "peptide_mass": {
+        "precision": 0.6498302941866623,
+        "recall": 0.6498302941866623,
+        "coverage": 1.0,
+        "auc": 0.9011806302496524
+      },
+      "n_beams": "5",
+      "proteobench_version": "0.18.2",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.8255986629655803,
+        "recall": 0.820221540502691,
+        "coverage": 0.9934870019731206,
+        "auc": 0.9514138373239479
+      }
+    },
+    {
+      "submission_hash": "4637a10a77ffc64f4411f5fb23c66334058c357c",
+      "tool": "ContraNovo",
+      "version": "1.0",
+      "checkpoint": "ControNovo.ckpt",
+      "id": "ContraNovo_20260807_142421",
+      "peptide_mass": {
+        "precision": 0.6700185182278997,
+        "recall": 0.6569365247685859,
+        "coverage": 0.9804751762773456,
+        "auc": 0.8830759947533509
+      },
+      "n_beams": "5",
+      "proteobench_version": "0.18.2",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.8538199010237566,
+        "recall": 0.8136933463018303,
+        "coverage": 0.9530034909308002,
+        "auc": 0.8376184869886917
+      }
+    },
+    {
+      "submission_hash": "546da508eec60c58de1addebb218f974a3330c12",
+      "tool": "AdaNovo",
+      "version": "1.0",
+      "checkpoint": "",
+      "id": "AdaNovo_20260807_120730",
+      "peptide_mass": {
+        "precision": 0.5894314865934481,
+        "recall": 0.5757893211639241,
+        "coverage": 0.9768553839762322,
+        "auc": 0.8370448950085665
+      },
+      "n_beams": "5",
+      "proteobench_version": "0.18.1",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.7902768651185448,
+        "recall": 0.7446578671783752,
+        "coverage": 0.9422746635341192,
+        "auc": 0.8817093428818505
+      }
+    },
+    {
+      "submission_hash": "31e3fcb30a686320f6fb0498dde9f52c1ea9ba6a",
+      "tool": "Pi-PrimeNovo",
+      "version": "1.0",
+      "checkpoint": "model_massive.ckpt",
+      "id": "Pi-PrimeNovo_20260807_145726",
+      "peptide_mass": {
+        "precision": 0.6823740565927519,
+        "recall": 0.5991403794691228,
+        "coverage": 0.8780233856790605,
+        "auc": 0.7730035832694351
+      },
+      "n_beams": "5",
+      "proteobench_version": "0.18.2",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.8463261082572708,
+        "recall": 0.7415611333454409,
+        "coverage": 0.8762120488902809,
+        "auc": 0.8386100438206396
+      }
+    },
+    {
+      "submission_hash": "3325c368224436d051f140d2b152c956e6aaaa1f",
+      "tool": "PepNet",
+      "version": "v0.0.1",
+      "checkpoint": "model.h5",
+      "id": "PepNet_20260810_071401",
+      "peptide_mass": {
+        "precision": 0.3994773548204273,
+        "recall": 0.3994773548204273,
+        "coverage": 1.0,
+        "auc": 0.6822848349035658
+      },
+      "n_beams": "",
+      "proteobench_version": "0.18.2",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.6176602082131063,
+        "recall": 0.6056543566979026,
+        "coverage": 0.9805623685068905,
+        "auc": 0.7742512931738723
+      }
+    },
+    {
+      "submission_hash": "b40c9fb684e96e0d62206529354ae46695e32eca",
+      "tool": "Pi-HelixNovo",
+      "version": "1.0",
+      "checkpoint": "",
+      "id": "Pi-HelixNovo_20260807_143834",
+      "peptide_mass": {
+        "precision": 0.5948545468300608,
+        "recall": 0.594849970315908,
+        "coverage": 0.9999923064988286,
+        "auc": 0.625802964928649
+      },
+      "n_beams": "5",
+      "proteobench_version": "0.18.2",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.7808813575334047,
+        "recall": 0.7821717172588369,
+        "coverage": 1.0016524401728684,
+        "auc": 0.7402960451986869
+      }
+    },
+    {
+      "submission_hash": "d67f4f2178d6b672874cef04bef3f4fc2718bfe2",
+      "tool": "DeepNovo",
+      "version": "",
+      "checkpoint": "translate.ckpt-134100",
+      "id": "DeepNovo_20260807_140537",
+      "peptide_mass": {
+        "precision": 0.3464200104070722,
+        "recall": 0.30816575391823603,
+        "coverage": 0.8895726131874303,
+        "auc": 0.5860533340515124
+      },
+      "n_beams": "",
+      "proteobench_version": "0.18.2",
+      "changed_mass_fields_since_prior_snapshot": [],
+      "aa_mass": {
+        "precision": 0.6170904190668351,
+        "recall": 0.4710904289814202,
+        "coverage": 0.7634058387971793,
+        "auc": 0.6125680301955204
+      }
+    }
+  ],
+  "ranks": {
+    "each_alphanovo_representation_against_seven_public": {
+      "peptide_mass_auc": 1,
+      "peptide_mass_recall": 1,
+      "peptide_mass_precision": 1,
+      "population": 8
+    },
+    "representations_are_one_inference_run": true,
+    "original_aa_mass": {
+      "precision": 1,
+      "recall": 1,
+      "auc": 1
+    },
+    "normalized_aa_mass": {
+      "precision": 1,
+      "recall": 1,
+      "auc": 1
+    }
+  },
+  "figure_producer_sha256": {
+    "/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/proteobench-assessment/outputs/proteobench/source/producers-2819c95d567d/experiments/proteobench/plots.py": "99037f26ffd34d5a39625e627605832fe083a5af61d602c2793102bca8391784",
+    "/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/proteobench-assessment/outputs/proteobench/source/producers-2819c95d567d/experiments/proteobench/panel_style.py": "74a5f61e50353d2c2eb293b39436d04c65a0e0569d954e0013004971a0a37b03"
+  },
+  "figure_render_audits": {
+    "denovo_legend.audit": {
+      "width_mm": 89.0,
+      "height_mm": 14.555611111111112,
+      "dpi": 300,
+      "ink_bbox_fill": [
+        0.9952426260704091,
+        0.9649122807017544
+      ],
+      "font_min_pt": 6.0,
+      "font_max_pt": 6.0,
+      "editable_pdf_text": true,
+      "editable_svg_text": true,
+      "content_inside_canvas": true
+    },
+    "denovo_precision_coverage.audit": {
+      "width_mm": 89.0,
+      "height_mm": 73.2,
+      "dpi": 300,
+      "ink_bbox_fill": [
+        0.9790675547098002,
+        0.9745370370370371
+      ],
+      "font_min_pt": 6.0,
+      "font_max_pt": 7.0,
+      "editable_pdf_text": true,
+      "editable_svg_text": true,
+      "content_inside_canvas": true
+    },
+    "denovo_recall.audit": {
+      "width_mm": 89.0,
+      "height_mm": 73.2,
+      "dpi": 300,
+      "ink_bbox_fill": [
+        0.9857278782112274,
+        0.9745370370370371
+      ],
+      "font_min_pt": 6.0,
+      "font_max_pt": 7.0,
+      "editable_pdf_text": true,
+      "editable_svg_text": true,
+      "content_inside_canvas": true
+    }
+  },
+  "raw_input_digest_source": "prepared/dda/manifest.json; compressed MGF/GT identities not recomputed for this audit",
+  "training_overlap": "Unverified for this exact checkpoint; no leak-free or held-out-species inference supported",
+  "publication_figure_scope": "Saved DDA recall, precision-coverage and legend panels under results/comparison",
+  "source_references": [
+    {
+      "title": "A multi-species benchmark for training and validating mass spectrometry proteomics machine learning models",
+      "authors": [
+        "Bo Wen",
+        "William Stafford Noble"
+      ],
+      "journal": "Scientific Data",
+      "volume": 11,
+      "article": 1207,
+      "year": 2024,
+      "doi": "10.1038/s41597-024-04068-4",
+      "url": "https://www.nature.com/articles/s41597-024-04068-4",
+      "role": "Dataset construction, balanced population, conventional held-out-species protocol"
+    },
+    {
+      "title": "A multi-species benchmark for training and validating large scale mass spectrometry proteomics machine learning models",
+      "resource": "Zenodo dataset",
+      "version": "v2",
+      "published": "2024-09-04",
+      "doi": "10.5281/zenodo.13685813",
+      "url": "https://zenodo.org/records/13685813",
+      "role": "Underlying released data, corrected interspecies-peptide filtering"
+    },
+    {
+      "title": "De novo peptide sequencing by deep learning",
+      "authors": [
+        "Ngoc Hieu Tran",
+        "Xianglilan Zhang",
+        "Lei Xin",
+        "Baozhen Shan",
+        "Ming Li"
+      ],
+      "journal": "PNAS",
+      "volume": 114,
+      "issue": 31,
+      "pages": "8247\u20138252",
+      "year": 2017,
+      "doi": "10.1073/pnas.1705691114",
+      "url": "https://pubmed.ncbi.nlm.nih.gov/28720701/",
+      "role": "Original nine-species benchmark/mass matching context; historical Dalton thresholds do not substitute for current scorer thresholds"
+    },
+    {
+      "title": "ProteoBench De novo sequencing (DDA-HCD) documentation",
+      "url": "https://proteobench.readthedocs.io/en/latest/modules/dda/denovo-dda-hcd/",
+      "role": "Official module adaptation, acquisition and stage caveats"
+    },
+    {
+      "title": "Pinned ProteoBench native matching source",
+      "url": "https://github.com/Proteobench/ProteoBench/blob/cdbbe5506b1a23206a043ea36d88de08963233fd/proteobench/score/denovoscores.py",
+      "role": "Actual20ppm/50ppm alignment and terminal annotation tokenization"
+    },
+    {
+      "title": "Pinned ProteoBench native metric source",
+      "url": "https://github.com/Proteobench/ProteoBench/blob/cdbbe5506b1a23206a043ea36d88de08963233fd/proteobench/datapoint/denovo_datapoint.py",
+      "role": "Denominators, tied-score groups, trapezoid integration and display downsampling"
+    },
+    {
+      "title": "Pinned public DDA submissions",
+      "url": "https://github.com/Proteobot/Results_denovo_lfq_DDA_HCD/tree/6d6e1dab90293ebe37d57880968e16d929c16687",
+      "role": "Public as-submitted comparator objects"
+    }
+  ],
+  "artifacts": [
+    {
+      "relative_to_output_root": "results/dda/metrics.json",
+      "bytes": 609393,
+      "sha256": "c330dae528de60a96a25ca6fea2390dfa95ac5f3101a3270ba5b6081eea50834"
+    },
+    {
+      "relative_to_output_root": "results/dda_pyro_normalized/metrics.json",
+      "bytes": 609396,
+      "sha256": "6e102f1c9bd44fa45a7e0144b885d1addea8b6bcdb733630d042f065ec0f5c06"
+    },
+    {
+      "relative_to_output_root": "results/dda_pyro_normalized/leaderboard_comparison.csv",
+      "bytes": 1265,
+      "sha256": "8100469394b9b0a512e6bb0d6f96107d935792341b4755372305946611e394ac"
+    },
+    {
+      "relative_to_output_root": "references/comparison_dda/comparison-summary.json",
+      "bytes": 21396,
+      "sha256": "de78b9a7fd0734c16e05c5e7e11dad7e5192fb5fa7fe6b60a296f5a7ad801d8e"
+    },
+    {
+      "relative_to_output_root": "references/comparison_dda/download-manifest.json",
+      "bytes": 20211,
+      "sha256": "cc2215f3278be8308a6333e10ee280ae06710a4c3d6b9c4960b59962f1ca5e2b"
+    },
+    {
+      "relative_to_output_root": "prepared/dda/manifest.json",
+      "bytes": 15723,
+      "sha256": "5f3c2c4418d6e2861317870ea845469dbbd082e1b3e36eb79a3a590d4b28ad19"
+    },
+    {
+      "relative_to_output_root": "references/dda_download_manifest.json",
+      "bytes": 3352,
+      "sha256": "c542c5900d79aa21d200a9c1a561598c21b16065b3bd05b19e3b3ed14896c8d7"
+    },
+    {
+      "relative_to_output_root": "receipts/checkpoint_identity.json",
+      "bytes": 240,
+      "sha256": "5b577f9e38dc98ebf4955eeb226202ebd1a4437354de45191b51e229397b3ac8"
+    },
+    {
+      "relative_to_output_root": "receipts/checkpoint_training_provenance.json",
+      "bytes": 3758,
+      "sha256": "696f8ac17b9853744f44a21da4b583c8907e8f2b8568d383c9a0c153bb22925a"
+    },
+    {
+      "relative_to_output_root": "receipts/dda-final-compatibility-audit.json",
+      "bytes": 54166,
+      "sha256": "4b8b5014acdb20b770fc261510ac312012bb5e374788b5dfa88f1fd11f137db9"
+    },
+    {
+      "relative_to_output_root": "receipts/dda-pyro-normalization.json",
+      "bytes": 949,
+      "sha256": "db4f4c130823294b41a1c0659751319acef2b5f135787545f83f6142dde5c4fe"
+    },
+    {
+      "relative_to_output_root": "receipts/dda-pyro-normalization-review.json",
+      "bytes": 11172,
+      "sha256": "57b369cecd326a57a5addeb4188bdf79d0f9670ae4d4dbdf0ae1f83daab03621"
+    },
+    {
+      "relative_to_output_root": "receipts/dda-inference-jobs.json",
+      "bytes": 29628,
+      "sha256": "297dcc84c0950547074aed760cac915caef8e75b7c246b9a8e08fc8ce482502a"
+    },
+    {
+      "relative_to_output_root": "receipts/complete-dda-control-format-job.json",
+      "bytes": 1109,
+      "sha256": "2b70d8decb8849f3763d25e722f84b53f5864a7d2256f226b1d46f0add5b5307"
+    },
+    {
+      "relative_to_output_root": "receipts/normalize-dda-job.json",
+      "bytes": 1041,
+      "sha256": "8e10a9b8de36ad0ef18be76aea28c1aa195c561ab563d52d0c237cbba1274c85"
+    },
+    {
+      "relative_to_output_root": "predictions/dda/group-0/config.yaml",
+      "bytes": 6769,
+      "sha256": "4010225a6c03f6f9b8bd4c1752e8cefe0debfccab81f34e9f7b108277207ff44"
+    },
+    {
+      "relative_to_output_root": "results/comparison/summary.json",
+      "bytes": 26124,
+      "sha256": "36bfc2b64549f2d2312d68451a67e17ca5ab738cde84cbc12ecdab059ea83048"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo.csv",
+      "bytes": 2450,
+      "sha256": "e46607203bb619129cba7415e77faf035af787bbe6a8dce8cb25cc53e7c63471"
+    },
+    {
+      "relative_to_output_root": "results/comparison/pdf-svg-text-audit.json",
+      "bytes": 1988,
+      "sha256": "391fa6225efc281e91cfd0198cfd792215285cb646cf258759615406f080f6fd"
+    },
+    {
+      "relative_to_output_root": "receipts/comparison-plots-final-job.json",
+      "bytes": 1566,
+      "sha256": "616bac7fb91184ba01a2e8b325bae63a8be13dbaf9cf89d24119997dadaa3e33"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_recall.pdf",
+      "bytes": 11112,
+      "sha256": "ba858d8265636c1400d3621062ae7a82fc9987df9972d6d711bd7f9d08e4911f"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_recall.png",
+      "bytes": 83012,
+      "sha256": "b8517bb4875de055292ab934043433e7b098451898496ae35f190ed74496d3dc"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_recall.svg",
+      "bytes": 11060,
+      "sha256": "b50e054acc8c549c6c9690cbc40359de0ce7cfe83921c9651cc8b5e20fdbe4f4"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_recall.audit.json",
+      "bytes": 266,
+      "sha256": "60b11335cc4360d75f3d58e882620d640ed1da5102495b242cf079c1e7640a83"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_precision_coverage.pdf",
+      "bytes": 13909,
+      "sha256": "23d7b9e56bcce662c49b498234eb778b001824e4bdb108655338720794de2244"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_precision_coverage.png",
+      "bytes": 124413,
+      "sha256": "a949a502a031bf99617189cba11506886b6c2f4e68a89c234894fa99ebe45bc8"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_precision_coverage.svg",
+      "bytes": 19893,
+      "sha256": "da8ddf150fb7201a2d8765514bbf068764569888b79cb5ac5ea2f2ca21b02bba"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_precision_coverage.audit.json",
+      "bytes": 266,
+      "sha256": "f5d0743ad45b5671a58ff22811609f650ddc1f9f52ab72f960af38692aa1fe28"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_legend.pdf",
+      "bytes": 9954,
+      "sha256": "bdef55ff507302998ef9e23e1e215286380be8f5d802b1e24c4780556fc92290"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_legend.png",
+      "bytes": 54027,
+      "sha256": "a5c8e15213f182f0c6e164a7fe54d24ed01f4c8a8fc28ab9ea35bb9b1dcfb259"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_legend.svg",
+      "bytes": 4813,
+      "sha256": "f624c64d27aead9bfd85729f10bb4026a64c1fba08cab8be1dc3d12c7a133882"
+    },
+    {
+      "relative_to_output_root": "results/comparison/denovo_legend.audit.json",
+      "bytes": 280,
+      "sha256": "b32d949d45b2780b1534adea2ff842cc8d26311af1e1f94c7eb582f43fff74da"
+    }
+  ]
+}

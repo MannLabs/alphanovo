@@ -1,0 +1,13 @@
+paths:
+  output_root: outputs/proteobench
+  checkpoint: /fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt
+inference:
+  n_beams: 10
+  prediction_method: constrained
+  batch_size: 32
+  precursor_match_mode: ppm
+  precursor_mass_tol: 50
+  isotope_error_range: [0, 1]
+  varlen: false
+  precision: bf16-mixed
+  n_workers: 2

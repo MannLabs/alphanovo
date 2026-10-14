@@ -1,0 +1,79 @@
+[
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Apis-mellifera.txt.gz",
+    "bytes": 11703989,
+    "etag": "\"6a74563b-b296b5\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:07 GMT",
+    "path": "outputs/proteobench/inputs/dda/Apis-mellifera.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Bacillus-subtilis.txt.gz",
+    "bytes": 2336278,
+    "etag": "\"6a74563c-23a616\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:08 GMT",
+    "path": "outputs/proteobench/inputs/dda/Bacillus-subtilis.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Candidatus-endoloripes.txt.gz",
+    "bytes": 2418082,
+    "etag": "\"6a74563c-24e5a2\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:08 GMT",
+    "path": "outputs/proteobench/inputs/dda/Candidatus-endoloripes.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/H.-sapiens.txt.gz",
+    "bytes": 23053826,
+    "etag": "\"6a74562f-15fc602\"",
+    "last_modified": "Thu, 06 Aug 2026 09:38:55 GMT",
+    "path": "outputs/proteobench/inputs/dda/H.-sapiens.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Methanosarcina-mazei.txt.gz",
+    "bytes": 1831238,
+    "etag": "\"6a74562d-1bf146\"",
+    "last_modified": "Thu, 06 Aug 2026 09:38:53 GMT",
+    "path": "outputs/proteobench/inputs/dda/Methanosarcina-mazei.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Mus-musculus.txt.gz",
+    "bytes": 22375007,
+    "etag": "\"6a745632-1556a5f\"",
+    "last_modified": "Thu, 06 Aug 2026 09:38:58 GMT",
+    "path": "outputs/proteobench/inputs/dda/Mus-musculus.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Saccharomyces-cerevisiae.txt.gz",
+    "bytes": 5241762,
+    "etag": "\"6a74563b-4ffba2\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:07 GMT",
+    "path": "outputs/proteobench/inputs/dda/Saccharomyces-cerevisiae.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Solanum-lycopersicum.txt.gz",
+    "bytes": 20944013,
+    "etag": "\"6a745634-13f948d\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:00 GMT",
+    "path": "outputs/proteobench/inputs/dda/Solanum-lycopersicum.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Vigna-mungo.txt.gz",
+    "bytes": 20600929,
+    "etag": "\"6a745639-13a5861\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:05 GMT",
+    "path": "outputs/proteobench/inputs/dda/Vigna-mungo.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/de_novo_peptide_sets/Vigna-radiata.txt.gz",
+    "bytes": 20600931,
+    "etag": "\"6a745637-13a5863\"",
+    "last_modified": "Thu, 06 Aug 2026 09:39:03 GMT",
+    "path": "outputs/proteobench/inputs/dda/Vigna-radiata.txt.gz"
+  },
+  {
+    "url": "https://proteobench.cubimed.rub.de/datasets/module_data/De_Novo_module_ground_truth.csv.gz",
+    "bytes": 75824002,
+    "etag": "\"6a3d1498-484fb82\"",
+    "last_modified": "Thu, 25 Jun 2026 11:44:24 GMT",
+    "path": "outputs/proteobench/inputs/dda/De_Novo_module_ground_truth.csv.gz"
+  }
+]

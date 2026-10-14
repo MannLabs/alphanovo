@@ -13,6 +13,7 @@ multirun/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
+outputs/proteobench/
 
 ### Hydra ###
 .hydra/
