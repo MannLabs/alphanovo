@@ -60,8 +60,9 @@ Each launch gets a timestamped sweep directory, with a separate directory for
 each variant, seed and task. Hydra saves `.hydra/config.yaml`, `hydra.yaml`
 and `overrides.yaml` alongside training logs and checkpoints. Submitit records
 SLURM IDs and generated batch scripts in the sweep's `.submitit/` directory.
-`ABLATION_CACHE_ROOT` can select an owned cache directory. The active `uv`
-environment must be available from compute nodes.
+Cache locations are inherited from the submission environment; configure
+machine-specific paths in your shell dotfiles. The active `uv` environment must
+be available from compute nodes.
 Submit from a fixed checkout and leave its code and configs unchanged until
 the sweep finishes.
 

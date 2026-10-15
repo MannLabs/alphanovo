@@ -20,11 +20,6 @@ srun_args:
   - --gres-flags=allow-task-sharing
   - --kill-on-bad-exit=1
 setup:
-  - export PYTHONDONTWRITEBYTECODE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID
-  - export XDG_CACHE_HOME="${oc.env:ABLATION_CACHE_ROOT,/dais/fs/scratch/${oc.env:USER}/ablations-cache}"
-  - export TORCH_HOME="$XDG_CACHE_HOME/torch" TORCHINDUCTOR_CACHE_DIR="$XDG_CACHE_HOME/torchinductor"
-  - export TRITON_CACHE_DIR="$XDG_CACHE_HOME/triton" MPLCONFIGDIR="$XDG_CACHE_HOME/matplotlib"
-  - export NUMBA_CACHE_DIR="$XDG_CACHE_HOME/numba" WANDB_CACHE_DIR="$XDG_CACHE_HOME/wandb"
-  - export HF_HOME="$XDG_CACHE_HOME/huggingface" HF_DATASETS_CACHE="$XDG_CACHE_HOME/huggingface/datasets"
+  - export CUDA_DEVICE_ORDER=PCI_BUS_ID
   - export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" MKL_NUM_THREADS="$SLURM_CPUS_PER_TASK"
   - export OPENBLAS_NUM_THREADS=1 NUMBA_DISABLE_JIT=1 CUBLAS_WORKSPACE_CONFIG=:4096:8 DDP_TIMEOUT_SECONDS=600
