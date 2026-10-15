@@ -15,10 +15,6 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 
-# alphabase.constants.atom JIT-compiles numba kernels at import with no `cache=True`, so every
-# worker recompiles them for more than they save back. Cost: its isotope helpers stay plain Python.
-os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
-
 import lightning
 import numpy as np
 import pandas as pd
