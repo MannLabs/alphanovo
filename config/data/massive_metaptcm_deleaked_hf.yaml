@@ -1,3 +1,4 @@
+# MASSIVE is deleaked against the same sequence exclusion set as MetaPTCM.
 version: massive_metaptcm_deleaked
 training_data_path: ???
 validation_data_path: ???

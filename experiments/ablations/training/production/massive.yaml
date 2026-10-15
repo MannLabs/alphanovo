@@ -8,6 +8,7 @@ ablation:
   name: massive_baseline
 
 data:
+  # MASSIVE is deleaked against the same sequence exclusion set as MetaPTCM.
   version: massive_metaptcm_deleaked
   context_path: null
 
