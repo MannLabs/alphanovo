@@ -7,8 +7,8 @@ Keep the selected file in a directory without other `last*.ckpt` files, which
 the current runtime may select instead.
 
 For the recorded isolation-window versus 50-ppm comparison, see the
-[handoff](ISOLATION_WINDOW_HANDOFF.md): exact study checkpoint, source-data
-locations, agreed offset/precision–recall analyses, and smoke-first commands.
+[isolation-window analysis](../isolation_window/README.md) for paired-input
+requirements, precision–recall analysis, and application comparisons.
 
 | Study | Settings |
 | --- | --- |
@@ -84,14 +84,14 @@ and no requeue. After sizing from that pilot, replace `task.index=0` with
 `'task.index=range(1,12)'` to submit the remaining direction tasks as an array.
 Set `hydra.launcher.array_parallelism=2` to allow two evaluations at once.
 For another site, override `hydra.launcher.partition` and
-`hydra.launcher.additional_parameters.gres` on the same single-GPU profile, as in
-the [isolation-window handoff](ISOLATION_WINDOW_HANDOFF.md). Adjust memory, CPUs
-and wall time with `hydra.launcher.*` overrides. Submitit submits with `sbatch` from the current
-uv environment. Completed result directories are never overwritten.
+`hydra.launcher.additional_parameters.gres` on the same single-GPU profile.
+Adjust memory, CPUs and wall time with `hydra.launcher.*` overrides. Submitit
+submits with `sbatch` from the current uv environment. Completed result
+directories are never overwritten.
 
 For an inspection-only local sweep, add `hydra/launcher=local task.execute=false`.
 The task still prints the exact command from the saved plan. Remove those two
 overrides to submit the planned evaluations.
 
-To queue evaluations behind running training jobs and smoke each inference
-profile first, use the [deferred pilot](DEFERRED.md).
+The [relaunch workflow](../README.md#relaunch) runs inference smokes before each
+full study. Its `all` stage also runs the training smokes, training and figures.

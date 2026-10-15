@@ -1,8 +1,7 @@
 # Recorded-window versus 50 ppm inference
 
 Use the audited cohort and exact selected checkpoint for both metadata profiles.
-`../inference/ISOLATION_WINDOW_HANDOFF.md` records the agreed experiment; any
-explicitly approved checkpoint substitution belongs in the run provenance.
+Record the checkpoint selection and acquisition provenance with each run.
 Source data are read-only. Acquisition authentication is separate from pairing.
 
 After all paired inference jobs complete, run from the checkout used for inference:
