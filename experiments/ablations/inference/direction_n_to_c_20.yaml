@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - direction_n_to_c
+  - _self_
+
+inference_ablation:
+  name: direction_n_to_c_20
+
+model:
+  n_beams: 20

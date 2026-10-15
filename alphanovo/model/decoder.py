@@ -114,8 +114,10 @@ class PeptideDecoder(nn.Module):
     rope_lambda_min : float, optional
         Minimum wavelength for RoPE frequency schedule. Default: 1e-5.
     partial_rotary_factor : float, optional
-        Fraction of head dimensions that receive RoPE (0, 1]. The remaining
-        dimensions are position-free content channels. Default: 1.0 (full RoPE).
+        Fraction of head dimensions that receive RoPE in [0, 1]. Zero removes
+        mass rotation in self-attention, cross-attention, and fragment retrieval
+        while keeping token, position, and precursor embeddings.
+        Default: 1.0 (full RoPE).
     decode_direction : DecodeDirection, optional
         Biological token order fixed for this checkpoint.
     """
@@ -147,6 +149,9 @@ class PeptideDecoder(nn.Module):
         decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
+        if not 0.0 <= partial_rotary_factor <= 1.0:
+            raise ValueError(f"partial_rotary_factor must be in [0, 1], got {partial_rotary_factor}")
+
         self.alphabet = alphabet
         self.token_dropout = token_dropout
         self.use_context = use_context

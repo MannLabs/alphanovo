@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - override /hydra/launcher: slurm_dais_b200_gpu_1node
+  - _self_
+
+logs:
+  wandb:
+    name: ${ablation.name}-seed${training.seed.random_seed}
+    notes: Recorded hero configuration reproduction in one uninterrupted allocation.
+    tags: [alphanovo, baseline-reference, hero-410748, v083_ptmsplit]

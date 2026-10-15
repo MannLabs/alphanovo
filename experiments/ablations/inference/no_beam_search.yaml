@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+  - base
+  - _self_
+
+inference_ablation:
+  name: no_beam_search
+  study: beam_search
+
+# One beam selects greedy generation while retaining constraints and scoring.
+model:
+  n_beams: 1

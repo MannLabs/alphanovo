@@ -1,0 +1,35 @@
+checkpoints:
+  baseline: /path/to/final/baseline.ckpt
+  rope_off: /path/to/final/rope_off.ckpt
+  pseudo_none: /path/to/final/pseudo_none.ckpt
+  rope_off_pseudo_none: /path/to/final/rope_off_pseudo_none.ckpt
+  loss_ce_only: /path/to/final/loss_ce_only.ckpt
+  direction_c_to_n_train: /path/to/final/direction_c_to_n_train.ckpt
+  bootstrap_none: /path/to/final/bootstrap_none.ckpt
+
+datasets:
+  - name: tryptic_holdout
+    regime: tryptic
+    path: /path/to/paper/tryptic/arrow_split
+    dataset_type: streaming
+    is_preprocessed: false
+  - name: nontryptic_holdout
+    regime: nontryptic
+    path: /path/to/paper/nontryptic/arrow_split
+    dataset_type: streaming
+    is_preprocessed: false
+  - name: phospho_holdout
+    regime: phospho
+    path: /path/to/paper/phospho/annotated.hdf
+    dataset_type: in_memory
+    is_preprocessed: false
+  - name: hla_holdout
+    regime: hla
+    path: /path/to/paper/hla/annotated.hdf
+    dataset_type: in_memory
+    is_preprocessed: false
+  - name: ptm_holdout
+    regime: ptm
+    path: /path/to/paper/ptm/annotated.hdf
+    dataset_type: in_memory
+    is_preprocessed: false

@@ -1,0 +1,110 @@
+# @package _global_
+defaults:
+  - override /data: dais_metaptcm_v083_hf
+  - override /model: alphanovo
+  - override /optimizer: muon
+  - override /augmentation: default
+  - _self_
+
+ablation:
+  name: baseline
+  reference_wandb_run: "410748"
+
+data:
+  version: v0.8.3_ptmsplit
+  training_data_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_ptmsplit/train_peptdeep_bootstrap_5
+  validation_data_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/validation_deleaked_by_species/Monodelphis_domestica
+  context_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/tto/context.json
+  dataset_type: streaming
+
+model:
+  dim_model: 512
+  n_head: 8
+  dim_feedforward: 2048
+  n_layers: 9
+  encoder_n_layers: 9
+  decoder_n_layers: 9
+  activation: swiglu
+  dropout: 0.1
+  token_dropout: 0.2
+  decoder_directions: [n_to_c, c_to_n]
+  decode_direction: c_to_n
+  partial_rotary_factor: 0.5
+  cross_attn_geometry_mode: multislope
+  precursor_encoding:
+    mode: sum
+    include_rt: false
+    encoder_pseudo_peak: true
+    encoder_pseudo_peak_charge2: true
+  context_conditioning:
+    enabled: false
+
+preprocessing:
+  n_peaks: 800
+
+training:
+  seed:
+    random_seed: 3407
+    workers: true
+  max_steps: 58144
+  max_epochs: 9
+  warmup_iters: 1000
+  schedule_type: cosine
+  precision: bf16-mixed
+  accumulate_grad_batches: 2
+  train_label_smoothing: 0.01
+  val_check_interval: 0.25
+  resume_from_checkpoint: none
+  checkpoint:
+    every_n_train_steps: ${training.max_steps}
+    model_save_folder_path: ${logs.path}/checkpoints/
+  multi_objective:
+    enabled: true
+    contrastive:
+      enabled: false
+    fragment_annotation:
+      enabled: true
+      weight: 0.2
+      ion_weight: 1.0
+      charge_weight: 1.0
+      open_set_weight: 1.0
+      retrieval_enabled: true
+      retrieval_weight: 1.0
+      retrieval_temperature: 1.0
+      retrieval_prior_scale: 1.0
+      open_set_margin: 0.0
+    composition:
+      enabled: true
+      weight: 0.2
+      pooling: mean
+      smooth_l1_beta: 1.0
+
+optimizer:
+  lr: 0.001
+  adamw_lr: 0.0003
+
+loaders:
+  train_batch_size: 512
+  val_batch_size: 512
+
+compute:
+  devices: 8
+  num_nodes: 1
+
+logs:
+  prefix: ./logs/ablations/training
+  path: ${hydra:runtime.output_dir}
+  wandb:
+    name: ${ablation.name}-seed${training.seed.random_seed}
+    id: ablation-${ablation.name}-${wandb_id:}
+    resume: never
+    tags: [alphanovo, ablations, v083_ptmsplit]
+  comet:
+    enable: false
+
+hydra:
+  run:
+    dir: ${logs.prefix}/${ablation.name}/seed_${training.seed.random_seed}/${now:%Y%m%dT%H%M%S%f}
+  sweep:
+    dir: ${logs.prefix}/sweep/${now:%Y%m%dT%H%M%S%f}
+    subdir: ${ablation.name}/seed_${training.seed.random_seed}/${hydra.job.num}

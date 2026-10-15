@@ -77,6 +77,7 @@ class MultiObjectiveMixin:
 
     def _init_contrastive_objective(self, config: dict) -> None:
         """Initialize the contrastive objective modules."""
+        embedding_decoder = self.decoders[self.decoder_directions[0]]
         self.peptide_encoder = PeptideEncoder(
             dim_model=self.dim_model,
             n_head=self.n_head,
@@ -86,8 +87,8 @@ class MultiObjectiveMixin:
             dropout=self.dropout,
             max_charge=self.max_charge,
             max_length=self.max_length,
-            vocab_embedding=self.decoders["n_to_c"].aa_encoder,
-            token_masses=self.decoders["n_to_c"].token_masses,
+            vocab_embedding=embedding_decoder.aa_encoder,
+            token_masses=embedding_decoder.token_masses,
             rope_lambda_max=self.hparams.rope_lambda_max,
             rope_lambda_min=self.hparams.rope_lambda_min,
         )
@@ -184,11 +185,13 @@ class MultiObjectiveMixin:
         peak_memory, peak_mask, _peak_mz = self._real_peak_memory(memories, mem_masks, encoder_mz)
 
         if config["contrastive"]["enabled"]:
+            token_direction = self.decoder_directions[0]
+            canonical_tokens = self._tokens_for_direction(tokens_by_direction[token_direction], token_direction)
             contrastive_loss, contrastive_metrics = self._compute_contrastive_loss(
                 spectrum_embed,
                 peak_memory,
                 peak_mask,
-                tokens_by_direction["n_to_c"],
+                canonical_tokens,
                 precursors,
             )
             losses["contrastive"] = contrastive_loss
@@ -320,7 +323,7 @@ class MultiObjectiveMixin:
                 types=corrupt_cfg["types"],
                 special_token_ids=self._contrastive_corruption_special_token_ids,
                 candidate_token_ids=self._contrastive_corruption_candidate_token_ids,
-                token_masses=self.decoders["n_to_c"].token_masses,
+                token_masses=self.decoders[self.decoder_directions[0]].token_masses,
                 mass_tolerance_da=corrupt_cfg["mass_tolerance_da"],
                 ensure_changed=corrupt_cfg["ensure_changed"],
             ),
@@ -443,7 +446,7 @@ class MultiObjectiveMixin:
 
         pooled_memory = self._pool_composition_memory(memories, mem_masks, config["pooling"])
         total_targets = build_composition_targets(
-            tokens_by_direction["n_to_c"],
+            tokens_by_direction[self.decoder_directions[0]],
             self.alphabet.vocab_size,
             self._composition_special_token_ids,
         )

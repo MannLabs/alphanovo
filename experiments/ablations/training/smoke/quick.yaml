@@ -1,0 +1,60 @@
+# @package _global_
+defaults:
+  - override /hydra/launcher: slurm_dais_b200_gpudev
+  - _self_
+
+data:
+  hf_streaming:
+    shuffle_buffer_size: 1024
+
+loaders:
+  train_batch_size: 8
+  val_batch_size: 8
+
+compute:
+  accelerator: gpu
+  devices: 2
+  num_nodes: 1
+  n_workers: 2
+
+training:
+  max_steps: 4
+  max_epochs: 10
+  warmup_iters: 1
+  accumulate_grad_batches: 1
+  val_check_interval: 0.5
+  num_sanity_val_steps: 0
+  checkpoint:
+    every_n_train_steps: 1
+    save_top_k: 1
+
+debug:
+  enable: true
+  limit_train_batches: 4
+  limit_val_batches: 2
+
+logs:
+  prefix: ./logs/ablations/training/smoke/quick
+  level: INFO
+  log_every_n_steps: 1
+  wandb:
+    enable: false
+  comet:
+    enable: false
+  csv:
+    enable: true
+  tb:
+    enable: false
+  model_summary:
+    enable: false
+  memory_usage:
+    enable: false
+  grad_check:
+    enable: false
+  system_resource_logger: false
+  rich_progress_bar: false
+
+hydra:
+  job:
+    env_set:
+      DDP_TIMEOUT_SECONDS: "240"

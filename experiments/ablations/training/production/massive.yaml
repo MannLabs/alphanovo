@@ -1,0 +1,20 @@
+# @package _global_
+defaults:
+  - reference
+  - override /data: massive_metaptcm_deleaked_hf
+  - _self_
+
+ablation:
+  name: massive_baseline
+
+data:
+  version: massive_metaptcm_deleaked
+  context_path: null
+
+training:
+  max_epochs: ${hf_epochs_for_steps:${data.training_data_path},${training.max_steps},${loaders.train_batch_size},${compute},${training.accumulate_grad_batches}}
+
+logs:
+  wandb:
+    notes: MASSIVE deleaked baseline with the original optimizer update budget.
+    tags: [alphanovo, baseline, massive, metaptcm_deleaked]

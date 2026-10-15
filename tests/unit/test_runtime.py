@@ -66,6 +66,7 @@ class TestInferenceConfig:
         assert cfg.training.multi_objective.enabled is False
         assert cfg.logs.wandb.enable is False
         assert cfg.logs.comet.enable is False
+        assert cfg.inference.decoder_directions is None
 
     def test_inference_config_has_no_unused_context_override(self):
         config_dir = str(here() / "config")
@@ -661,6 +662,49 @@ class TestPredictWorkflow:
 
 class TestLoadModel:
     """Test model loading from checkpoint."""
+
+    @pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
+    def test_load_model_applies_inference_selection_after_loading_all_decoder_weights(
+        self, controller, tmp_path, direction
+    ):
+        controller.initialize_model(load_weights=False)
+        state_dict = {key: value.clone() for key, value in controller.model.state_dict().items()}
+        checkpoint_path = tmp_path / "selected.ckpt"
+        torch.save(
+            {"state_dict": state_dict, "alphanovo_decoder_directions": ("n_to_c", "c_to_n")},
+            checkpoint_path,
+        )
+        with torch.no_grad():
+            for decoder in controller.model.decoders.values():
+                for parameter in decoder.parameters():
+                    parameter.zero_()
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+        controller.config.inference.decoder_directions = [direction]
+
+        controller._load_model()
+
+        assert controller.model.inference_decoder_directions == (direction,)
+        assert controller.model.decoder_directions == ("n_to_c", "c_to_n")
+        assert tuple(controller.model.decoders) == ("n_to_c", "c_to_n")
+        for key, value in state_dict.items():
+            torch.testing.assert_close(controller.model.state_dict()[key], value)
+
+    @pytest.mark.parametrize("directions", [[], ["n_to_c", "n_to_c"], ["unknown"], "n_to_c", 1])
+    def test_load_model_rejects_invalid_inference_decoder_selection(self, controller, tmp_path, directions):
+        controller.initialize_model(load_weights=False)
+        checkpoint_path = tmp_path / "joint.ckpt"
+        torch.save(
+            {
+                "state_dict": controller.model.state_dict(),
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+            },
+            checkpoint_path,
+        )
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+        controller.config.inference.decoder_directions = directions
+
+        with pytest.raises(ValueError, match="Inference decoder directions"):
+            controller._load_model()
 
     def test_load_model_basic(self, controller, tmp_path):
         """Test loading model from checkpoint."""

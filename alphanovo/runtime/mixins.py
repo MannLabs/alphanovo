@@ -250,6 +250,7 @@ class TrainingMixin:
         model_params = {
             "dim_model": self.config.model.dim_model,
             "decode_direction": self.config.model.decode_direction,
+            "decoder_directions": tuple(self.config.model.decoder_directions),
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,
@@ -517,6 +518,7 @@ class TrainingMixin:
                 "Skipped {} training-only auxiliary checkpoint tensors during inference.",
                 len(result.unexpected_keys),
             )
+        self.model.set_inference_decoder_directions(self.config.inference.decoder_directions)
 
 
 class InferenceMixin:
