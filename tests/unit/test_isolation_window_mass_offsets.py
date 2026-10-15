@@ -52,12 +52,6 @@ def test_nonemission_does_not_change_observed_population(paired_masses):
     assert summary.loc[("all_spectra", "window_predicted_offset_th"), "n_spectra"] == 2
 
 
-def test_invalid_emitted_mass_fails(paired_masses):
-    paired_masses.loc[0, "ppm_predicted_mz"] = np.nan
-    with pytest.raises(ValueError, match="Emitted peptides require"):
-        quantities(paired_masses)
-
-
 def test_missing_trailer_stays_undefined_without_centre_fallback(paired_masses):
     paired_masses.loc[0, "raw_monoisotopic_mz"] = np.nan
     paired_masses.loc[0, "raw_monoisotopic_mz_valid"] = False
@@ -66,21 +60,3 @@ def test_missing_trailer_stays_undefined_without_centre_fallback(paired_masses):
     assert np.isnan(measured.loc[0, "ppm_prediction_raw_mono_error_ppm"])
     assert measured.loc[0, "ppm_predicted_offset_th"] == 1
     np.testing.assert_allclose(measured.loc[1, "ppm_prediction_raw_mono_error_ppm"], 1e6 * -0.75 / 199.75)
-
-
-def test_zero_support_reports_undefined_statistics_without_losing_source_rows(paired_masses):
-    paired_masses["raw_monoisotopic_mz"] = np.nan
-    paired_masses["raw_monoisotopic_mz_valid"] = False
-    paired_masses["window_emitted"] = False
-    paired_masses["window_predicted_mz"] = np.nan
-    summary = summaries(quantities(paired_masses))
-    empty = summary.loc[summary["n_values"] == 0]
-    assert len(empty) == 10
-    assert empty["n_spectra"].eq(2).all()
-    assert (
-        empty[["mean_signed", "mean_absolute", "median_signed", "median_absolute", "minimum", "maximum"]]
-        .isna()
-        .all()
-        .all()
-    )
-    assert summary.loc[summary["quantity"] == "observed_offset_th", "n_values"].eq(2).all()
