@@ -1,23 +1,19 @@
-"""Compute absolute peptide-recall intervals and render species ablation figures."""
+"""Compute absolute peptide-recall intervals for species ablation panels."""
 
 import csv
 import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
 
 import numpy as np
-import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.combined import render_combined
 from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel
 from experiments.ablations.figures.regimes import (
     NONTRYPTIC,
     SPECIES_COHORTS,
-    SPECIES_GROUPS,
     TEST_REGIMES,
     validate_regimes,
 )
@@ -32,7 +28,6 @@ from experiments.ablations.figures.run import (
 from experiments.ablations.figures.statistics import absolute_bootstrap
 from experiments.ablations.run import validate_output_root
 
-app = typer.Typer()
 MEASURE = "spectrum_weighted_absolute_peptide_recall"
 
 
@@ -154,50 +149,3 @@ def analyze_absolute(study_path: Path, output_root: Path, *, study_sha256: str, 
     }
     _write_statistics(report, draws, output_root / "statistics")
     return report
-
-
-def render_views(report: dict, output_root: Path) -> None:
-    """Render absolute species figures from the interval table.
-
-    Parameters
-    ----------
-    report : dict
-        Absolute statistics for validation, each test species, and both pools.
-    output_root : pathlib.Path
-        Artifact root with a fresh by_species directory.
-    """
-    render_combined(
-        report, output_root / "by_species", cohorts=SPECIES_COHORTS, column_groups=SPECIES_GROUPS, absolute=True
-    )
-
-
-@app.command()
-def refresh(
-    study: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    output_root: Annotated[Path, typer.Option()],
-    study_sha256: Annotated[str, typer.Option()],
-    *,
-    allow_partial: Annotated[bool, typer.Option()] = False,
-) -> None:
-    """Compute genuine absolute intervals and render species ablation figures.
-
-    Parameters
-    ----------
-    study : pathlib.Path
-        Frozen checkpoint, dataset, and bootstrap specification.
-    output_root : pathlib.Path
-        Fresh destination for statistics and species figures.
-    study_sha256 : str
-        Required digest of the exact study specification.
-    allow_partial : bool, default=False
-        Whether unavailable ablations may remain explicitly pending.
-    """
-    study, output_root = Path(study), Path(output_root)
-    report = analyze_absolute(study, output_root, study_sha256=study_sha256, allow_partial=allow_partial)
-    render_views(report, output_root)
-    _check_study(study, study_sha256)
-    logger.info("Rendered absolute species figures to {}", output_root)
-
-
-if __name__ == "__main__":
-    app()

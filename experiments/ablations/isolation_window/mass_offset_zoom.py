@@ -88,7 +88,7 @@ def render_zoom(frame: pd.DataFrame, output: Path, legend_root: Path) -> dict:
     frame : pandas.DataFrame
         Complete audited per-spectrum quantities and explicit emission/validity flags.
     output : pathlib.Path
-        Fresh directory for editable PDF/SVG and PNG panels.
+        Fresh directory for editable PDF and PNG panels.
     legend_root : pathlib.Path
         Existing full-range figure directory containing the shared mode legend.
 
@@ -99,7 +99,9 @@ def render_zoom(frame: pd.DataFrame, output: Path, legend_root: Path) -> dict:
     """
     supplied = {spec.name: spec for spec in _panels(frame)}
     _require_fresh_artifacts(output, [f"{quantity}_zoom" for quantity in QUANTITIES], "zoom_layout.json")
-    legends = {extension: _identity(legend_root / f"mode_legend.{extension}") for extension in ("pdf", "svg", "png")}
+    legends = {
+        extension: _identity(legend_root / f"mode_legend.{extension}") for extension in panel_style.EXPORT_FORMATS
+    }
     report = {
         "n_spectra": len(frame),
         "view_limits_th": VIEW_TH,

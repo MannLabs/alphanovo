@@ -1,30 +1,24 @@
-"""Combine supplied ablation estimates without changing their statistics."""
+"""Draw the canonical species forest panels from supplied ablation intervals."""
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from itertools import pairwise
 from pathlib import Path
-from typing import Annotated
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
-import typer
-from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.text import Text
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.plot import IntervalRow, _output_root, _rows, _text_size, _ticks, _wrap
+from experiments.ablations.figures.intervals import IntervalRow, _rows, _text_size, _ticks, _wrap
 from experiments.ablations.figures.shared import panel_style
+from experiments.ablations.run import validate_output_root
 
-app = typer.Typer()
-COHORTS = (
-    ("Validation: Monodelphis domestica", "Validation\nMonodelphis domestica"),
-    ("Test: all four species", "Test\nAll four species"),
-)
+MASSIVE_VARIANT = "massive_deleaked"
 BLOCKS = (
     (
         "training",
@@ -86,7 +80,7 @@ class DisplayRow:
     family: str
     variant: str
     label: str
-    intervals: tuple[IntervalRow | None, ...]
+    intervals: tuple[IntervalRow, ...]
 
 
 @dataclass(frozen=True)
@@ -111,7 +105,7 @@ class FigureSpec:
 
 
 @dataclass(frozen=True)
-class CombinedLayout:
+class ForestLayout:
     """Measured physical geometry in points for the selected result columns."""
 
     width: float
@@ -131,11 +125,11 @@ class CombinedLayout:
     absolute: bool
 
 
-def _validate_family(parsed: dict, pending: set, family: str, variants: tuple[str, ...], cohorts: tuple) -> None:
+def _validate_family(parsed: dict, family: str, variants: tuple[str, ...], cohorts: tuple) -> None:
     reference_variant = "pooled" if family == "inference/directions" else "baseline"
     expected = set(variants) | {reference_variant}
     for panel, _ in cohorts:
-        supplied = {key[2] for key in parsed.keys() | pending if key[:2] == (family, panel)}
+        supplied = {key[2] for key in parsed if key[:2] == (family, panel)}
         if supplied != expected:
             raise ValueError(f"Unexpected or undeclared ablations for {family}, {panel}: {supplied ^ expected}.")
         if not parsed[(family, panel, reference_variant)].is_reference:
@@ -149,21 +143,19 @@ def _validate_family(parsed: dict, pending: set, family: str, variants: tuple[st
 
 
 def _display_label(intervals: tuple, variant: str) -> str:
-    labels = {row.label for row in intervals if row is not None}
+    labels = {row.label for row in intervals}
     if len(labels) > 1:
         raise ValueError("A component must have the same label in every cohort.")
     return COMPACT_LABELS[variant]
 
 
-def select_rows(
-    report: dict, *, cohorts: tuple[tuple[str, str], ...] = COHORTS, absolute: bool = False
-) -> list[DisplayRow]:
-    """Align declared cohort effects, preserving pending rows.
+def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...], absolute: bool = False) -> list[DisplayRow]:
+    """Align the completed effects for the declared cohort columns.
 
     Parameters
     ----------
     report : dict
-        Existing analysis report with interval rows and explicit pending models.
+        Completed analysis report with interval rows.
     cohorts : tuple of tuple of str
         Explicit source panel names and their ordered display titles.
     absolute : bool
@@ -172,40 +164,32 @@ def select_rows(
     Returns
     -------
     list of DisplayRow
-        All declared ablations, with no estimates fabricated for pending models.
+        All declared ablations in their canonical display order.
     """
+    if not report["complete"] or report["pending"]:
+        raise ValueError("Canonical figures require every declared comparison to be complete.")
     if not 2 <= len(cohorts) <= 5 or len({panel for panel, _ in cohorts}) != len(cohorts):
         raise ValueError("Declare between two and five unique cohort columns.")
     parsed = {}
     blocks = ABSOLUTE_BLOCKS if absolute else BLOCKS
     declared_training = {row["variant"] for row in report["rows"] if row["family"] == "training"}
-    declared_training.update(
-        variant for item in report["pending"] if item["family"] == "training" for variant in item["variants"]
-    )
     if "massive_deleaked" in declared_training:
         family, heading, reference, variants = blocks[0]
         blocks = ((family, heading, reference, (*variants, "massive_deleaked")), *blocks[1:])
     for family, _, _, _ in blocks:
         records = [row for row in report["rows"] if row["family"] == family]
         parsed.update({(family, row.panel, row.variant): row for row in _rows(records, absolute=absolute)})
-    pending = {(item["family"], item["panel"], variant) for item in report["pending"] for variant in item["variants"]}
-    if pending.intersection(parsed):
-        raise ValueError("A comparison cannot be both completed and pending.")
     selected = []
     for family, _, _, variants in blocks:
-        _validate_family(parsed, pending, family, variants, cohorts)
+        _validate_family(parsed, family, variants, cohorts)
         for variant in variants:
-            intervals = tuple(parsed.get((family, panel, variant)) for panel, _ in cohorts)
+            intervals = tuple(parsed[(family, panel, variant)] for panel, _ in cohorts)
             label = _display_label(intervals, variant)
             if variant == "pooled" and report.get("direction_total_beams", 10) == 20:
                 label = "Baseline"
             selected.append(DisplayRow(family, variant, label, intervals))
     for index, (panel, _) in enumerate(cohorts):
-        counts = {
-            (row.intervals[index].n_spectra, row.intervals[index].n_groups)
-            for row in selected
-            if row.intervals[index] is not None
-        }
+        counts = {(row.intervals[index].n_spectra, row.intervals[index].n_groups) for row in selected}
         if len(counts) != 1:
             raise ValueError(f"All comparisons in {panel} must use the same spectrum and backbone population.")
     return selected
@@ -255,7 +239,7 @@ def _figure_spec(report: dict, cohorts: tuple, groups: tuple, *, absolute: bool)
 def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
     headings = []
     for index, (_, title) in enumerate(spec.cohorts):
-        interval = next(row.intervals[index] for row in rows if row.intervals[index] is not None)
+        interval = rows[0].intervals[index]
         headings.append(f"{title}\nn = {interval.n_spectra:,}")
     return tuple(headings)
 
@@ -282,7 +266,7 @@ def _bands(
         start = cursor
         for row in (row for row in rows if row.family == family):
             row_height = max(_text_size(fig, row.label, medium)[1], np.sqrt(plot_settings.marker_sizes["small"])) + gap
-            if any(interval is not None and not interval.ci_available for interval in row.intervals):
+            if any(not interval.ci_available for interval in row.intervals):
                 row_height += _text_size(fig, "CI unavailable", small)[1] + gap
             offsets.append(cursor + row_height / 2)
             cursor += row_height
@@ -345,8 +329,8 @@ def _layout(
     tick_labels: tuple[str, ...],
     *,
     spec: FigureSpec,
-) -> CombinedLayout:
-    assert rows[0].intervals[0] is not None
+) -> ForestLayout:
+    assert rows
     absolute = rows[0].intervals[0].absolute
     cohorts, column_groups = spec.cohorts, spec.column_groups
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
@@ -370,13 +354,12 @@ def _layout(
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
     column_groups = _wrap_group_headings(fig, column_groups, column_width, column_gap)
-    measure = "Peptide recall (% of all spectra)" if absolute else "Peptide recall difference (percentage points)"
-    xlabel = _wrap(
-        fig,
-        measure,
-        plot_settings.axes["label_size"],
-        width - 2 * pad,
+    measure = (
+        "Peptide recall (% of all spectra)"
+        if absolute
+        else "Peptide recall difference (percentage points; all spectra)"
     )
+    xlabel = _wrap(fig, measure, plot_settings.axes["label_size"], width - 2 * pad)
     tick_band = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"] + max(s[1] for s in tick_sizes)
     bottom = pad + _text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
     block_spec = ABSOLUTE_BLOCKS if absolute else BLOCKS
@@ -393,7 +376,7 @@ def _layout(
     height = bottom + cursor + gap + heading_height + pad + (group_height + gap if column_groups else 0)
     if height * 25.4 / 72 > plot_settings.max_figure_height_mm:
         raise ValueError("Combined ablations exceed the manuscript height limit.")
-    return CombinedLayout(
+    return ForestLayout(
         width,
         height,
         left,
@@ -414,17 +397,6 @@ def _layout(
 
 def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.ndarray) -> None:
     interval = row.intervals[index]
-    if interval is None:
-        ax.text(
-            (ticks[0] + ticks[-1]) / 2,
-            y,
-            "Pending",
-            ha="center",
-            va="center",
-            fontsize=plot_settings.font_sizes["small"],
-            color=panel_style.GT_COLOR,
-        )
-        return
     identity = f"{index}-{row.family.replace('/', '-')}-{row.variant}"
     color = panel_style.ablation_color(row.variant, reference=interval.is_reference)
     if interval.ci_available:
@@ -451,7 +423,7 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
     point.set_gid(f"point-{identity}")
 
 
-def _draw_baselines(ax: Axes, layout: CombinedLayout, index: int) -> None:
+def _draw_baselines(ax: Axes, layout: ForestLayout, index: int) -> None:
     joint = layout.blocks[0]["baseline_estimates"][index]
     line = ax.axvline(
         joint,
@@ -475,11 +447,16 @@ def _draw_baselines(ax: Axes, layout: CombinedLayout, index: int) -> None:
         line.set_gid(f"baseline-{index}-inference-directions")
 
 
+def _inset_tick_labels(labels: list[Text]) -> None:
+    labels[0].set_horizontalalignment("left")
+    labels[-1].set_horizontalalignment("right")
+
+
 def _draw_column(
     fig: Figure,
     rows: list[DisplayRow],
     axis_ticks: tuple[np.ndarray, tuple[str, ...]],
-    layout: CombinedLayout,
+    layout: ForestLayout,
     index: int,
 ) -> None:
     ticks, tick_labels = axis_ticks
@@ -496,6 +473,8 @@ def _draw_column(
     ax.set_xlim(ticks[0], ticks[-1])
     ax.set_ylim(0, layout.plot_height)
     ax.set_xticks(ticks, tick_labels, fontsize=plot_settings.axes["tick_size"])
+    if layout.absolute:
+        _inset_tick_labels(ax.get_xticklabels())
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)
     _draw_baselines(ax, layout, index)
@@ -511,7 +490,7 @@ def _draw_column(
     )
 
 
-def _draw_group_headings(fig: Figure, layout: CombinedLayout) -> None:
+def _draw_group_headings(fig: Figure, layout: ForestLayout) -> None:
     pad, gap = plot_settings.linewidths["large"], plot_settings.font_sizes["small"] / 2
     for group in layout.column_groups:
         left = layout.left + group.start * (layout.column_width + layout.column_gap)
@@ -537,7 +516,7 @@ def _draw_group_headings(fig: Figure, layout: CombinedLayout) -> None:
 
 
 def _draw(
-    fig: Figure, rows: list[DisplayRow], ticks: np.ndarray, tick_labels: tuple[str, ...], layout: CombinedLayout
+    fig: Figure, rows: list[DisplayRow], ticks: np.ndarray, tick_labels: tuple[str, ...], layout: ForestLayout
 ) -> None:
     fig.set_size_inches(layout.width / 72, layout.height / 72)
     pad, gap = plot_settings.linewidths["large"], plot_settings.font_sizes["small"] / 2
@@ -592,68 +571,6 @@ def _draw(
     )
 
 
-def render_combined(
-    report: dict,
-    output_root: Path,
-    *,
-    cohorts: tuple[tuple[str, str], ...] = COHORTS,
-    column_groups: tuple[ColumnGroup, ...] = (),
-    absolute: bool = False,
-) -> dict:
-    """Export one combined figure from existing analysis statistics.
-
-    Parameters
-    ----------
-    report : dict
-        Completed or explicitly partial analysis; intervals remain unchanged.
-    output_root : pathlib.Path
-        Fresh ignored artifact directory for PNG, editable PDF/SVG, and metadata.
-    cohorts : tuple of tuple of str
-        Explicit analysis panel names and ordered display titles.
-    column_groups : tuple of ColumnGroup
-        Optional higher-level headings spanning adjacent columns.
-    absolute : bool
-        Render supplied percent recall with empirical reference intervals.
-
-    Returns
-    -------
-    dict
-        Exact plotted intervals, references, physical geometry, and ink coverage.
-    """
-    rows = select_rows(report, cohorts=cohorts, absolute=absolute)
-    spec = _figure_spec(report, cohorts, column_groups, absolute=absolute)
-    output_root = _output_root(output_root)
-    if output_root.exists():
-        raise FileExistsError(f"Use a fresh output directory: {output_root}.")
-    intervals = [interval for row in rows for interval in row.intervals if interval is not None]
-    ticks, tick_labels = _ticks(intervals, absolute=absolute)
-    with mpl.rc_context():
-        panel_style.apply_panel_style()
-        fig = plt.figure()
-        try:
-            layout = _layout(fig, rows, tick_labels, spec=spec)
-            _draw(fig, rows, ticks, tick_labels, layout)
-            artifacts = panel_style.save_tile(fig, output_root, "all_ablations")
-        finally:
-            plt.close(fig)
-    metadata = {
-        "measure": "spectrum_weighted_absolute_peptide_recall" if absolute else "paired_peptide_recall_difference",
-        "study_sha256": report["study_sha256"],
-        "bootstrap": report["bootstrap"],
-        "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
-        "ablation_colors": panel_style.ABLATION_COLORS,
-        "reference_color": panel_style.REFERENCE_COLOR,
-        "training_seed_uncertainty": report["training_seed_uncertainty"],
-        "rows": [asdict(row) for row in rows],
-        "cohorts": cohorts,
-        "layout": asdict(layout),
-        **artifacts,
-    }
-    (output_root / "layout.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    (output_root / "caption.md").write_text(_caption(report, absolute=absolute))
-    return metadata
-
-
 def _caption(report: dict, *, absolute: bool) -> str:
     measurement = (
         "Absolute peptide recall (%) on the displayed validation and test cohorts. Baselines have their own "
@@ -699,22 +616,162 @@ def _caption(report: dict, *, absolute: bool) -> str:
         f"The analysis uses {report['bootstrap']['replicates']:,} samples and seed {report['bootstrap']['seed']}. "
         "Intervals are conditional on fixed checkpoints and do not estimate training-seed variability. "
         "CE denotes cross-entropy, pseudopeaks are precursor pseudopeaks, and data expansion is training-data expansion. "
-        "Pending comparisons have no plotted estimate or interval.\n"
+        "\n"
     )
 
 
-@app.command()
-def render(
-    analysis: Annotated[Path, typer.Option(help="Existing analysis.json; statistics are never recomputed.")],
-    output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/figures/combined"),
+def _strip_geometry(
+    fig: Figure, layout: ForestLayout, rows: list[DisplayRow]
+) -> tuple[ForestLayout, float, float, tuple[float, float]]:
+    gap = plot_settings.font_sizes["small"] / 2
+    row_height = _text_size(fig, COMPACT_LABELS[MASSIVE_VARIANT], plot_settings.axes["tick_size"])[1]
+    row_height += gap
+    tick_height = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"]
+    tick_height += _text_size(fig, "0", plot_settings.axes["tick_size"])[1]
+    extra = row_height + 2 * tick_height + 2 * gap
+    boundary = layout.plot_height - layout.blocks[0]["end"]
+    blocks = []
+    for block in layout.blocks:
+        adjusted = dict(block)
+        if block["family"] != "training":
+            for key in ("start", "end", "reference_y", "heading_y"):
+                if adjusted[key] is not None:
+                    adjusted[key] += extra
+        blocks.append(adjusted)
+    offsets = tuple(y + extra if row.family == "training" else y for row, y in zip(rows, layout.row_y, strict=True))
+    expanded = replace(
+        layout,
+        height=layout.height + extra,
+        plot_height=layout.plot_height + extra,
+        row_y=offsets,
+        blocks=tuple(blocks),
+    )
+    assert expanded.height > layout.height
+    assert expanded.height * 25.4 / 72 <= plot_settings.max_figure_height_mm
+    bottom = layout.bottom + boundary + tick_height + gap
+    return expanded, row_height, bottom, (boundary, boundary + extra)
+
+
+def _separate_training_axis(
+    fig: Figure, layout: ForestLayout, ticks: list, labels: tuple[str, ...], band: tuple[float, float]
 ) -> None:
-    """Render all training and inference ablations in one shared forest figure."""
-    analysis, output_root = Path(analysis), Path(output_root)
-    output_root = _output_root(output_root)
-    configure_logging(output_root.parent / f"{output_root.name}-render.log")
-    metadata = render_combined(json.loads(analysis.read_text()), output_root)
-    logger.info("Rendered {} ablations to {}", len(metadata["rows"]), output_root)
+    for ax in fig.axes:
+        ax.axhspan(*band, color="white", zorder=2)
+        training_axis = ax.secondary_xaxis(band[1] / layout.plot_height)
+        training_axis.set_alignment("bottom")
+        training_axis.set_zorder(4)
+        training_axis.set_xticks(ticks, labels, fontsize=plot_settings.axes["tick_size"])
+        training_axis.set_gid("training-component-scale")
 
 
-if __name__ == "__main__":
-    app()
+def _draw_strip(fig: Figure, row: DisplayRow, layout: ForestLayout, bottom: float, height: float) -> list[float]:
+    intervals = row.intervals
+    if any(interval.estimate > 0 or (interval.ci_available and interval.upper > 0) for interval in intervals):
+        raise ValueError("The negative-only massive-data axis cannot display positive effects.")
+    ticks, labels = _ticks(intervals)
+    labels = tuple(label for tick, label in zip(ticks, labels, strict=True) if tick <= 0)
+    ticks = ticks[ticks <= 0]
+    for index in range(len(row.intervals)):
+        left = layout.left + index * (layout.column_width + layout.column_gap)
+        ax = fig.add_axes(
+            [left / layout.width, bottom / layout.height, layout.column_width / layout.width, height / layout.height]
+        )
+        ax.set_gid(f"separate-scale-{index}-{MASSIVE_VARIANT}")
+        ax.set_xlim(ticks[0], ticks[-1])
+        ax.set_ylim(0, height)
+        ax.set_xticks(ticks, labels, fontsize=plot_settings.axes["tick_size"])
+        ax.set_yticks([])
+        ax.spines["left"].set_visible(False)
+        ax.axvline(0, color=panel_style.BASELINE_GUIDE_COLOR, linewidth=plot_settings.linewidths["large"])
+        _draw_interval(ax, row, index, height / 2, ticks)
+    fig.text(
+        plot_settings.linewidths["large"] / layout.width,
+        (bottom + height / 2) / layout.height,
+        row.label,
+        va="center",
+        fontsize=plot_settings.axes["tick_size"],
+    )
+    return ticks.tolist()
+
+
+def _draw_forest(
+    fig: Figure, rows: list[DisplayRow], spec: FigureSpec, *, absolute: bool
+) -> tuple[ForestLayout, dict[str, list[float]]]:
+    separate = [row for row in rows if row.variant == MASSIVE_VARIANT and not absolute]
+    main = [row for row in rows if absolute or row.variant != MASSIVE_VARIANT]
+    ticks, labels = _ticks([interval for row in main for interval in row.intervals], absolute=absolute)
+    layout = _layout(fig, main, labels, spec=spec)
+    axis_ticks = {"main": ticks.tolist()}
+    if separate:
+        assert len(separate) == 1
+        layout, row_height, strip_bottom, band = _strip_geometry(fig, layout, main)
+        _draw(fig, main, ticks, labels, layout)
+        _separate_training_axis(fig, layout, ticks.tolist(), labels, band)
+        axis_ticks[MASSIVE_VARIANT] = _draw_strip(fig, separate[0], layout, strip_bottom, row_height)
+    else:
+        _draw(fig, main, ticks, labels, layout)
+    return layout, axis_ticks
+
+
+def render_forest(
+    report: dict,
+    output_root: Path,
+    *,
+    cohorts: tuple[tuple[str, str], ...],
+    column_groups: tuple[ColumnGroup, ...],
+    absolute: bool = False,
+) -> dict:
+    """Export the canonical forest panel from a completed interval table.
+
+    Parameters
+    ----------
+    report : dict
+        Completed relative or absolute ablation analysis.
+    output_root : pathlib.Path
+        Fresh destination for PDF, PNG, caption and layout metadata.
+    cohorts : tuple of tuple of str
+        Source panels and ordered display titles.
+    column_groups : tuple of ColumnGroup
+        Headings spanning adjacent cohort columns.
+    absolute : bool, default=False
+        Render absolute percent recall instead of paired differences. Relative
+        MassiveKB comparisons use their own explicitly labelled scale.
+
+    Returns
+    -------
+    dict
+        Plotted intervals, axis scales, measured geometry and artifact paths.
+    """
+    rows = select_rows(report, cohorts=cohorts, absolute=absolute)
+    spec = _figure_spec(report, cohorts, column_groups, absolute=absolute)
+    output_root = validate_output_root(output_root)
+    if output_root.exists():
+        raise FileExistsError(f"Use a fresh output directory: {output_root}.")
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure()
+        try:
+            layout, axis_ticks = _draw_forest(fig, rows, spec, absolute=absolute)
+            artifacts = panel_style.save_tile(fig, output_root, "all_ablations")
+        finally:
+            plt.close(fig)
+    metadata = {
+        "measure": "spectrum_weighted_absolute_peptide_recall" if absolute else "paired_peptide_recall_difference",
+        "study_sha256": report["study_sha256"],
+        "bootstrap": report["bootstrap"],
+        "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
+        "ablation_colors": panel_style.ABLATION_COLORS,
+        "reference_color": panel_style.REFERENCE_COLOR,
+        "training_seed_uncertainty": report["training_seed_uncertainty"],
+        "rows": [asdict(row) for row in rows],
+        "cohorts": cohorts,
+        "axis_ticks": axis_ticks,
+        "layout": asdict(layout),
+        **artifacts,
+    }
+    (output_root / "layout.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    caption = _caption(report, absolute=absolute)
+    if MASSIVE_VARIANT in axis_ticks:
+        caption += "The MassiveKB comparison uses the separate x-axis between the training and inference sections.\n"
+    (output_root / "caption.md").write_text(caption)
+    return metadata

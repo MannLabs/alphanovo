@@ -1,5 +1,4 @@
-_target_: experiments.ablations.figures.absolute.refresh
+_target_: experiments.ablations.figures.plot.refresh_absolute
 study: ???
 output_root: ???
 study_sha256: ???
-allow_partial: false

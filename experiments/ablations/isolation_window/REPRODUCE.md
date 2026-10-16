@@ -48,7 +48,7 @@ changed files fail before any figure is written.
 
 Outputs include native PR panels, full-range mass panels, ±1 Th companions,
 connected overview/zoom panels, supplied paired-effect intervals and correctness
-transitions, and direct raw-mass availability. PDF/SVG text remains editable;
+transitions, and direct raw-mass availability. PDF text remains editable;
 legends stay separate, and zooms reuse the new full-range mode legend. The final
 `reproduction.json` records verified local inputs and figure directories.
 

@@ -200,27 +200,19 @@ inference() {
 }
 
 figures() {
-    local study_digest species_panel
+    local study_digest
     study_digest="$(sha256sum "$ABLATION_FIGURE_STUDY")"
-    uv run --no-sync python -m experiments.ablations.launch --multirun \
-        task=figure_refresh hydra/launcher=ablation_dais_cpu_small \
-        "task.study=$ABLATION_FIGURE_STUDY" "task.study_sha256=${study_digest%% *}" \
-        "task.output_root=$ABLATION_RUN_ROOT/figures" "hydra.sweep.dir=$ABLATION_RUN_ROOT/figures-launcher"
-    [[ -f "$ABLATION_RUN_ROOT/figures/panels/coverage.json" ]]
-    species_panel="$(uv run --no-sync python -c 'import json,sys; from experiments.ablations.figures.regimes import TEST_REGIMES; study=json.load(open(sys.argv[1])); print(study["validation_dataset"] == "Monodelphis_domestica" and set(study["test_datasets"]) == set(TEST_REGIMES))' "$ABLATION_FIGURE_STUDY")"
-    if [[ "$species_panel" = True ]]; then
-        uv run --no-sync python -m experiments.ablations.launch --multirun \
-            task=figure_regimes hydra/launcher=ablation_dais_cpu_small \
-            "task.study=$ABLATION_FIGURE_STUDY" "task.study_sha256=${study_digest%% *}" \
-            "task.analysis=$ABLATION_RUN_ROOT/figures/statistics/analysis.json" \
-            "task.output_root=$ABLATION_RUN_ROOT/figures-species" "hydra.sweep.dir=$ABLATION_RUN_ROOT/figures-species-launcher"
-        [[ -f "$ABLATION_RUN_ROOT/figures-species/by_species/layout.json" ]]
-    fi
+    uv run --no-sync python -m experiments.ablations.figures.plot refresh \
+        --study "$ABLATION_FIGURE_STUDY" --study-sha256 "${study_digest%% *}" \
+        --output-root "$ABLATION_RUN_ROOT/figures/relative"
+    [[ -f "$ABLATION_RUN_ROOT/figures/relative/figures/layout.json" ]]
+    uv run --no-sync python -m experiments.ablations.figures.plot absolute \
+        --study "$ABLATION_FIGURE_STUDY" --study-sha256 "${study_digest%% *}" \
+        --output-root "$ABLATION_RUN_ROOT/figures/absolute"
+    [[ -f "$ABLATION_RUN_ROOT/figures/absolute/figures/layout.json" ]]
     if [[ -n "${ABLATION_BEAM_SPEC:-}" ]]; then
-        uv run --no-sync python -m experiments.ablations.launch --multirun \
-            task=figure_beam_curve hydra/launcher=ablation_dais_cpu_small \
-            "task.spec=$ABLATION_BEAM_SPEC" "task.output_root=$ABLATION_RUN_ROOT/beam-curve" \
-            "hydra.sweep.dir=$ABLATION_RUN_ROOT/beam-curve-launcher"
+        uv run --no-sync python -m experiments.ablations.figures.plot beam \
+            --spec "$ABLATION_BEAM_SPEC" --output-root "$ABLATION_RUN_ROOT/beam-curve"
         [[ -f "$ABLATION_RUN_ROOT/beam-curve/figures/layout.json" ]]
     fi
 }

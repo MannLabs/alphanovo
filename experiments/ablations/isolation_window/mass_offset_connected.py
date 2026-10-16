@@ -16,7 +16,7 @@ from matplotlib.patches import ConnectionPatch, Rectangle
 from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.ablations.figures.plot import _text_size
+from experiments.ablations.figures.intervals import _text_size
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.isolation_window.mass_offset_plot import OffsetPanel, _panels
 from experiments.ablations.isolation_window.mass_offset_zoom import VIEW_TH, _draw_zoom, _identity
@@ -165,7 +165,7 @@ def render_connected(frame: pd.DataFrame, output: Path, legend_root: Path) -> di
         "population_filter": None,
         "renormalization": None,
         "mode_legend": {
-            extension: _identity(legend_root / f"mode_legend.{extension}") for extension in ("pdf", "svg", "png")
+            extension: _identity(legend_root / f"mode_legend.{extension}") for extension in panel_style.EXPORT_FORMATS
         },
     }
     with mpl.rc_context():

@@ -1,4 +1,4 @@
-"""Load aligned completed inference outputs without changing their metric."""
+"""Load and align completed inference outputs for ablation analysis."""
 
 import csv
 import hashlib

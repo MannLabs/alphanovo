@@ -17,7 +17,7 @@ from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.plot import _text_size
+from experiments.ablations.figures.intervals import _text_size
 from experiments.ablations.figures.shared import panel_style
 
 app = typer.Typer(no_args_is_help=True)
@@ -52,7 +52,7 @@ def _color(mode: str) -> str:
 
 
 def _require_fresh_artifacts(output_root: Path, stems: list[str], manifest: str) -> None:
-    paths = [output_root / f"{stem}.{extension}" for stem in stems for extension in ("pdf", "png", "svg")]
+    paths = [output_root / f"{stem}.{extension}" for stem in stems for extension in panel_style.EXPORT_FORMATS]
     paths.append(output_root / manifest)
     existing = [str(path) for path in paths if path.exists()]
     if existing:
@@ -171,7 +171,7 @@ def render_offsets(offsets: pd.DataFrame, output_root: Path) -> dict:
     offsets : pandas.DataFrame
         Audited rows with dataset, regime and both signed offset columns.
     output_root : pathlib.Path
-        Local artifact directory for editable PDF/SVG and PNG panels.
+        Local artifact directory for editable PDF and PNG panels.
 
     Returns
     -------

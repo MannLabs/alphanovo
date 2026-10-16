@@ -145,7 +145,7 @@ def _figure_outputs(output: Path, names: tuple[str, ...]) -> dict:
     families = {}
     for name in names:
         directory = output / name
-        formats = {extension: sorted(directory.glob(f"*.{extension}")) for extension in ("pdf", "svg", "png")}
+        formats = {extension: sorted(directory.glob(f"*.{extension}")) for extension in panel_style.EXPORT_FORMATS}
         stems = [{path.stem for path in paths} for paths in formats.values()]
         if not stems[0] or any(current != stems[0] for current in stems[1:]):
             raise ValueError(f"Incomplete regenerated figure formats: {name}")

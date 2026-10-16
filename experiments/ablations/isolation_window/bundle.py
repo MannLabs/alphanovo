@@ -13,6 +13,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
+from experiments.ablations.figures.shared import panel_style
 
 app = typer.Typer(no_args_is_help=True)
 GENERATED = {"MANIFEST.json", "SHA256SUMS", "gallery.html", "EXTERNAL_INPUTS.json", "PATH_MAP.json"}
@@ -139,7 +140,7 @@ def _gallery(root: Path) -> str:
         relative = path.relative_to(root).as_posix()
         title = html.escape(str(path.relative_to(root / "figures").with_suffix("")).replace("_", " "))
         links = []
-        for extension in ("pdf", "svg", "png"):
+        for extension in panel_style.EXPORT_FORMATS:
             sibling = path.with_suffix(f".{extension}")
             if sibling.exists():
                 links.append(f'<a href="{html.escape(sibling.relative_to(root).as_posix())}">{extension.upper()}</a>')
@@ -154,7 +155,7 @@ body{background:#2e3440;color:#d8dee9;font:16px Arial,sans-serif;margin:24px}h1,
 a{color:#88c0d0}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:20px}
 article{background:#3b4252;border:1px solid #4c566a;padding:16px}h2{font-size:17px;margin-top:0}
 img{display:block;width:100%;height:auto}p{line-height:1.5}</style>
-<h1>Isolation-window experiment figures</h1><p>Original standalone panels; editable PDF/SVG companions remain separate.
+<h1>Isolation-window experiment figures</h1><p>Standalone panels with editable PDF companions.
 See <a href="README.md">README</a> for scope, results and missing-data definitions.</p><main>"""
         + "".join(cards)
         + "</main></html>\n"

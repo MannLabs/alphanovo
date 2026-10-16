@@ -250,7 +250,7 @@ def render_offsets(frame: pd.DataFrame, output: Path) -> dict:
         Per-spectrum offsets, widths, raw prediction errors and boolean emission
         flags from the audited paired analysis. No confidence filter is applied.
     output : pathlib.Path
-        Fresh local directory for separate editable PDF/SVG and PNG artifacts.
+        Fresh local directory for separate editable PDF and PNG artifacts.
 
     Returns
     -------

@@ -5,11 +5,9 @@ import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Annotated
 
 import matplotlib.pyplot as plt
 import numpy as np
-import typer
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
@@ -23,8 +21,6 @@ from experiments.ablations.figures.run import read_study
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.figures.statistics import absolute_bootstrap
 from experiments.ablations.run import validate_output_root
-
-app = typer.Typer(no_args_is_help=True)
 
 
 def read_spec(path: Path) -> dict:
@@ -262,7 +258,7 @@ def _break_axis(upper: Axes, lower: Axes, budgets: list[int]) -> None:
         line.set_gid("axis-break")
 
 
-def render(report: dict, output_root: Path) -> dict:
+def render_beam_curve(report: dict, output_root: Path) -> dict:
     """Render a full-width species breakdown with regimes and unchanged intervals.
 
     Parameters
@@ -314,25 +310,3 @@ def render(report: dict, output_root: Path) -> dict:
             plt.close(fig)
     (output_root / "layout.json").write_text(json.dumps(artifacts, indent=2) + "\n")
     return artifacts
-
-
-@app.command()
-def refresh(
-    spec: Annotated[Path, typer.Option(exists=True, dir_okay=False)], output_root: Annotated[Path, typer.Option()]
-) -> None:
-    """Compute the specified beam curve and export manuscript panels.
-
-    Parameters
-    ----------
-    spec : pathlib.Path
-        Explicit checkpoint and source selection.
-    output_root : pathlib.Path
-        Fresh output directory.
-    """
-    spec, output_root = Path(spec), Path(output_root)
-    report = analyze(spec, output_root)
-    render(report, output_root / "figures")
-
-
-if __name__ == "__main__":
-    app()

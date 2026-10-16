@@ -1,9 +1,4 @@
-"""Portable ablation subset of the benchmark suite's shared panel style.
-
-The AlphaNovo identity and layout follow
-``experiments/immunopeptidomics/shared/panel_style.py`` on ``feat/benchmark-suite``.
-Typography and sizes come from the installed manuscript figure utilities.
-"""
+"""Shared typography, colours and exports for ablation figures."""
 
 from pathlib import Path
 
@@ -28,6 +23,7 @@ from alphanovo.utils.figures.defaults import (
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
 
 MODEL_ORDER = ("alphanovo",)
+EXPORT_FORMATS = ("pdf", "png")
 MODEL_DISPLAY = {"alphanovo": "AlphaNovo"}
 MODEL_MARKERS = {"alphanovo": "o"}
 GT_COLOR = "#333333"
@@ -233,7 +229,7 @@ def save_tile(fig: Figure, output_root: Path, name: str) -> dict:
     output_root : pathlib.Path
         Configurable local artifact directory.
     name : str
-        Filename stem for the PNG, editable PDF, and editable SVG.
+        Filename stem for the PNG and editable PDF.
 
     Returns
     -------
@@ -246,7 +242,7 @@ def save_tile(fig: Figure, output_root: Path, name: str) -> dict:
     if width > max(plot_settings.preset_sizes.values()) or height > plot_settings.max_figure_height_mm:
         raise ValueError("Panel exceeds the manuscript physical-size limits.")
     output_root.mkdir(parents=True, exist_ok=True)
-    paths = {extension: output_root / f"{name}.{extension}" for extension in ("png", "pdf", "svg")}
+    paths = {extension: output_root / f"{name}.{extension}" for extension in EXPORT_FORMATS}
     for extension, path in paths.items():
         fig.savefig(path, format=extension, dpi=plot_settings.resolution["dpi"], facecolor="white", bbox_inches=None)
     coverage = ink_coverage(paths["png"])

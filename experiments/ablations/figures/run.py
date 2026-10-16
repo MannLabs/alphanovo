@@ -1,23 +1,19 @@
-"""Build separate training and inference ablation figures from completed evaluations."""
+"""Analyze training and inference ablations from completed evaluations."""
 
 import csv
 import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
 
 import numpy as np
-import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.data import InferenceSelection, PanelData, load_aligned_panel
-from experiments.ablations.figures.plot import render_panels
 from experiments.ablations.figures.statistics import paired_bootstrap
 from experiments.ablations.run import validate_output_root, variant_names
 
-app = typer.Typer(no_args_is_help=True)
 LABELS = {
     "baseline": "Baseline",
     "rope_off": "No RoPE",
@@ -214,87 +210,3 @@ def analyze_study(study_path: Path, output_root: Path, *, allow_partial: bool) -
     np.savez_compressed(output_root / "paired_replicates.npz", **draws)
     logger.info("Wrote {} paired rows; complete={}: {}", len(rows), not pending, path)
     return path
-
-
-def render_analysis(path: Path, output_root: Path) -> None:
-    """Render separate figure families from an existing, auditable interval table."""
-    report = json.loads(path.read_text())
-    output_root = validate_output_root(output_root)
-    output_root.mkdir(parents=True, exist_ok=False)
-    for family in sorted({row["family"] for row in report["rows"]}):
-        rows = [row for row in report["rows"] if row["family"] == family]
-        render_panels(
-            rows,
-            output_root / family,
-            metric_label="Peptide recall difference vs baseline (percentage points)",
-            denominator_label="all evaluated spectra",
-        )
-    direction_caption = (
-        "Direction panels use the same pooled ten-plus-ten baseline and twenty beams for either single direction. "
-        if report.get("direction_total_beams", 10) == 20
-        else "Direction panels use ten beams total: ten for either single direction or five per direction "
-        "for the pooled reference. "
-    )
-    caption = (
-        "Points show final-checkpoint peptide-recall differences from the stated baseline. "
-        f"Intervals use {report['bootstrap']['replicates']:,} paired peptide-backbone bootstrap "
-        f"draws (RNG seed {report['bootstrap']['seed']}) and the 95% percentile interval, conditional "
-        "on the trained checkpoints; training-seed variation is not estimated. Unmodified "
-        "I/L-normalized backbones are resampled together with replacement at the full observed "
-        "cluster count, retaining spectrum-weighted point estimates.\n\n"
-        "Training panels use ten beams per available decoder: twenty total for the joint "
-        "models and ten for C-to-N-only training. "
-        + direction_caption
-        + "Search panels compare the joint ten-beam-per-decoder baseline with one constrained "
-        "greedy candidate per decoder; input filtering, constraints and scoring are retained.\n\n"
-        "The primary panel is the Monodelphis validation cohort used during training. "
-        "Separate test panels cover the four declared species. Spectra and backbone counts "
-        "are reported together. A partial analysis lists unfinished comparisons in analysis.json.\n\n"
-        "Layout reference: Jumper et al. (2021), Figure 4a, "
-        "https://www.nature.com/articles/s41586-021-03819-2/figures/4. "
-        "Resampling follows the paired backbone method in the AlphaNovo benchmark suite.\n"
-    )
-    (output_root / "caption.md").write_text(caption)
-    (output_root / "coverage.json").write_text(
-        json.dumps({"complete": report["complete"], "pending": report["pending"]}, indent=2) + "\n"
-    )
-
-
-@app.command()
-def analyze(
-    study: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    output_root: Annotated[Path, typer.Option()],
-    *,
-    allow_partial: Annotated[bool, typer.Option()] = False,
-) -> None:
-    """Compute paired intervals without requiring a plotting font or a GPU."""
-    analyze_study(study, output_root, allow_partial=allow_partial)
-
-
-@app.command()
-def render(
-    analysis: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    output_root: Annotated[Path, typer.Option()],
-) -> None:
-    """Render manuscript panels from a completed interval artifact."""
-    render_analysis(analysis, output_root)
-
-
-@app.command()
-def refresh(
-    study: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    output_root: Annotated[Path, typer.Option()],
-    study_sha256: Annotated[str, typer.Option()],
-    *,
-    allow_partial: Annotated[bool, typer.Option()] = False,
-) -> None:
-    """Rebuild the complete figure set after its declared evaluation dependencies succeed."""
-    study, output_root = Path(study), Path(output_root)
-    if hashlib.sha256(study.read_bytes()).hexdigest() != study_sha256:
-        raise ValueError("The queued scientific study specification changed.")
-    path = analyze_study(study, output_root / "statistics", allow_partial=allow_partial)
-    render_analysis(path, output_root / "panels")
-
-
-if __name__ == "__main__":
-    app()
