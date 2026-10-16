@@ -14,9 +14,9 @@ from pyarrow import ipc
 
 from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.bootstrap import percentile_interval
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
-from experiments.ablations.figures.bootstrap import _interval
 from experiments.ablations.figures.data import _completed_job
 from experiments.ablations.inference.run import verify_input_identity
 
@@ -396,7 +396,7 @@ def paired_differences(pair: PairedDataset, *, replicates: int = 2000, seed: int
         for metric_index, metric in enumerate(METRICS):
             samples = (draws[:, point_index, 1, metric_index] - draws[:, point_index, 0, metric_index]) * 100
             undefined = int(np.count_nonzero(~np.isfinite(samples)))
-            low, high, status = _interval(samples, n_groups, reference=False)
+            low, high, status = percentile_interval(samples, n_groups, reference=False)
             if undefined:
                 status = "undefined_precision_replicates"
             delta = (points[2 * point_index + 1][metric] - points[2 * point_index][metric]) * 100

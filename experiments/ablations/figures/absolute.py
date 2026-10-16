@@ -12,7 +12,6 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.bootstrap import absolute_bootstrap
 from experiments.ablations.figures.combined import render_combined
 from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel
 from experiments.ablations.figures.regimes import (
@@ -30,6 +29,7 @@ from experiments.ablations.figures.run import (
     validate_direction_budget,
     validate_inference_checkpoints,
 )
+from experiments.ablations.figures.statistics import absolute_bootstrap
 from experiments.ablations.run import validate_output_root
 
 app = typer.Typer()

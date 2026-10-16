@@ -17,11 +17,11 @@ from matplotlib.path import Path as MarkerPath
 from matplotlib.ticker import MaxNLocator, NullLocator, ScalarFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.ablations.figures.bootstrap import absolute_bootstrap
 from experiments.ablations.figures.data import InferenceSelection, _completed_job, _selection_jobs, load_aligned_panel
 from experiments.ablations.figures.regimes import SPECIES_COHORTS, TEST_REGIMES, validate_regimes
 from experiments.ablations.figures.run import read_study
 from experiments.ablations.figures.shared import panel_style
+from experiments.ablations.figures.statistics import absolute_bootstrap
 from experiments.ablations.run import validate_output_root
 
 app = typer.Typer(no_args_is_help=True)

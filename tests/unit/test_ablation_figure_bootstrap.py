@@ -5,8 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from experiments.ablations.figures.bootstrap import absolute_bootstrap, paired_bootstrap
 from experiments.ablations.figures.data import PanelData
+from experiments.ablations.figures.statistics import absolute_bootstrap, paired_bootstrap
 
 
 @pytest.fixture

@@ -12,9 +12,9 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.bootstrap import paired_bootstrap
 from experiments.ablations.figures.data import InferenceSelection, PanelData, load_aligned_panel
 from experiments.ablations.figures.plot import render_panels
+from experiments.ablations.figures.statistics import paired_bootstrap
 from experiments.ablations.run import validate_output_root, variant_names
 
 app = typer.Typer(no_args_is_help=True)
