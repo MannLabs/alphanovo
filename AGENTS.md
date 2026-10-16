@@ -101,6 +101,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Prefer clear, explicit code over clever abstractions.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
+- Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
@@ -159,6 +160,7 @@ Testing guidelines:
 - Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults. Prefer real lightweight helpers and temporary files over mocking internal call chains.
 - For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
 - Every test should assert meaningful production behavior.
+- Do not add tests for figure rendering, styling, layout, exports or plotting workflows. Verify figures by rendering and inspecting them; retain tests for scientific calculations and source-data integrity.
 - Remove dead test code when you encounter it:
   - unused fixtures
   - duplicate fixtures shadowing equivalent broader fixtures in `conftest.py`
