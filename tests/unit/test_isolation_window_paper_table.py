@@ -17,16 +17,16 @@ def _write_csv(path, rows):
 @pytest.fixture
 def table_inputs(tmp_path):
     counts = [
-        ("first", "all_emitted", "ppm", "-inf", 4, 4, 4, 2),
-        ("first", "all_emitted", "window", "-inf", 4, 4, 4, 3),
-        ("first", "score_ge_zero", "ppm", "0.0", 4, 4, 2, 1),
-        ("first", "score_ge_zero", "window", "0.0", 4, 4, 2, 2),
-        ("second", "all_emitted", "ppm", "-inf", 6, 5, 5, 4),
-        ("second", "all_emitted", "window", "-inf", 6, 5, 5, 5),
-        ("second", "score_ge_zero", "ppm", "0.0", 6, 5, 5, 4),
-        ("second", "score_ge_zero", "window", "0.0", 6, 5, 4, 4),
+        ("first", "all_emitted", "ppm", 4, 2),
+        ("first", "all_emitted", "window", 4, 3),
+        ("first", "score_ge_zero", "ppm", 4, 1),
+        ("first", "score_ge_zero", "window", 4, 2),
+        ("second", "all_emitted", "ppm", 6, 4),
+        ("second", "all_emitted", "window", 6, 5),
+        ("second", "score_ge_zero", "ppm", 6, 4),
+        ("second", "score_ge_zero", "window", 6, 4),
     ]
-    fields = ("dataset", "operating_point", "mode", "threshold", "n_spectra", "n_emitted", "n_retained", "n_correct")
+    fields = ("dataset", "operating_point", "mode", "n_spectra", "n_correct")
     rows = [dict(zip(fields, row, strict=True)) for row in counts]
     source, datasets = tmp_path / "operating_points.csv", tmp_path / "datasets.csv"
     _write_csv(source, rows)
@@ -38,14 +38,12 @@ def table_inputs(tmp_path):
                 "species": "A. & B_species",
                 "search_workflow": "Workflow A",
                 "acquisition_project": "project_a",
-                "extra_metadata": "",
             },
             {
                 "dataset": "second",
                 "species": "B. species",
                 "search_workflow": "Workflow B",
                 "acquisition_project": "project_b",
-                "extra_metadata": "",
             },
         ],
     )
@@ -70,19 +68,12 @@ def test_table_preserves_distinct_score_endpoints_and_pools_counts_instead_of_me
     ("index", "field", "value", "message"),
     [
         (2, "n_spectra", 5, "same spectrum denominator"),
-        (0, "n_correct", 0, "must be a subset"),
-        (2, "n_emitted", 3, "retain every emission"),
-        (0, "n_retained", 3, "retain every emission"),
-        (0, "threshold", "0", "expected native threshold"),
-        (2, "threshold", "-inf", "expected native threshold"),
-        (0, "threshold", "NaN", "expected native threshold"),
-        (2, "n_correct", 3, "correct <= retained"),
-        (0, "n_correct", "2.5", "counts must be integers"),
+        (0, "n_correct", -1, "0 <= correct <= positive spectra"),
+        (0, "n_correct", 5, "0 <= correct <= positive spectra"),
+        (0, "n_correct", "2.5", "invalid literal"),
     ],
 )
-def test_inconsistent_denominators_counts_or_confidence_definitions_are_rejected(
-    table_inputs, index, field, value, message
-):
+def test_inconsistent_denominators_or_invalid_counts_are_rejected(table_inputs, index, field, value, message):
     source, datasets, rows = table_inputs
     rows[index][field] = value
     _write_csv(source, rows)

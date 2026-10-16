@@ -2,7 +2,6 @@
 
 import json
 import re
-from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -21,6 +20,7 @@ from matplotlib.ticker import MaxNLocator
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.shared import panel_style
+from experiments.ablations.isolation_window.application_plot import _legend
 from experiments.ablations.isolation_window.plot import _fit_panel
 
 QUANTITIES = (
@@ -54,28 +54,6 @@ class HistogramYScale(StrEnum):
     log = "log"
 
 
-@dataclass(frozen=True)
-class HistogramSettings:
-    """Explicit ppm half-tolerance, coordinate unit and common bin width.
-
-    Parameters
-    ----------
-    precursor_mass_tol : float
-        Configured nonnegative precursor half-tolerance in ppm.
-    unit : HistogramUnit
-        Th or ppm normalized by the corresponding model-input m/z.
-    bin_width : float
-        Positive histogram width in the selected unit.
-    y_scale : HistogramYScale
-        Display-only scale for source-spectrum proportions.
-    """
-
-    precursor_mass_tol: float
-    unit: HistogramUnit
-    bin_width: float
-    y_scale: HistogramYScale = HistogramYScale.linear
-
-
 def reference_offsets(offsets: pd.DataFrame, *, precursor_mass_tol: float, unit: HistogramUnit) -> pd.DataFrame:
     """Express reference mass and raw bounds relative to each model-input m/z.
 
@@ -95,22 +73,9 @@ def reference_offsets(offsets: pd.DataFrame, *, precursor_mass_tol: float, unit:
         Every source row with signed reference and lower/upper boundary offsets.
         No isotope folding, score gate, correctness filter or tail trimming occurs.
     """
-    unit = HistogramUnit(unit)
     if not np.isfinite(precursor_mass_tol) or precursor_mass_tol < 0:
         raise ValueError("The precursor ppm tolerance must be finite and nonnegative.")
-    missing = {"dataset", *SOURCE_COLUMNS} - set(offsets)
-    if missing:
-        raise ValueError(f"Missing reference-offset columns: {sorted(missing)}.")
-    if offsets.empty or not offsets["dataset"].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
-        raise ValueError("Every source row requires a nonempty dataset name.")
-    masses = offsets.loc[:, list(SOURCE_COLUMNS)].to_numpy(dtype=float)
-    if not np.isfinite(masses).all():
-        raise ValueError("Reference, input and complete recorded-window values must be finite.")
-    if (masses[:, :3] <= 0).any() or (masses[:, 3:] < 0).any():
-        raise ValueError("Precursor m/z values must be positive and window offsets nonnegative.")
-    theoretical, observed, target, lower, upper = masses.T
-    if (target - lower <= 0).any():
-        raise ValueError("Recorded isolation-window lower edges must be positive.")
+    theoretical, observed, target, lower, upper = offsets.loc[:, list(SOURCE_COLUMNS)].to_numpy(dtype=float).T
     factor = 1e6 / observed if unit == HistogramUnit.ppm else np.ones(len(offsets))
     tolerance = (
         np.full(len(offsets), precursor_mass_tol) if unit == HistogramUnit.ppm else observed * precursor_mass_tol * 1e-6
@@ -127,20 +92,7 @@ def reference_offsets(offsets: pd.DataFrame, *, precursor_mass_tol: float, unit:
     )
     if not np.isfinite(result.loc[:, list(QUANTITIES)].to_numpy()).all():
         raise ValueError("The selected coordinate conversion produced nonfinite offsets.")
-    assert len(result) == len(offsets)
     return result
-
-
-def _workflows(values: pd.DataFrame, datasets: pd.DataFrame) -> pd.DataFrame:
-    missing = {"dataset", "search_workflow"} - set(datasets)
-    if missing:
-        raise ValueError(f"Missing dataset-description columns: {sorted(missing)}.")
-    selected = datasets.loc[datasets["dataset"].isin(values["dataset"]), ["dataset", "search_workflow"]]
-    if selected["dataset"].duplicated().any() or set(selected["dataset"]) != set(values["dataset"]):
-        raise ValueError("Every source dataset requires exactly one explicit search workflow.")
-    if not selected["search_workflow"].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
-        raise ValueError("Search workflows must be nonempty strings.")
-    return selected.reset_index(drop=True)
 
 
 def _shared_edges(values: pd.DataFrame, bin_width: float) -> np.ndarray:
@@ -196,7 +148,9 @@ def histogram_counts(
         quantity, followed by the common bin edges. Empty bins are retained.
     """
     values = reference_offsets(offsets, precursor_mass_tol=precursor_mass_tol, unit=unit)
-    workflows = _workflows(values, datasets)
+    workflows = datasets.loc[datasets["dataset"].isin(values["dataset"]), ["dataset", "search_workflow"]]
+    if workflows["dataset"].duplicated().any() or set(workflows["dataset"]) != set(values["dataset"]):
+        raise ValueError("Every source dataset requires exactly one explicit search workflow.")
     edges = _shared_edges(values, bin_width)
     frames = []
     for dataset, workflow in workflows.itertuples(index=False, name=None):
@@ -222,27 +176,15 @@ def histogram_counts(
 
 
 def _boundary_styles(precursor_mass_tol: float) -> dict[str, dict]:
+    styles = {
+        "window_lower_edge": ("Window lower edge", panel_style.BASELINE_GUIDE_COLOR, "--"),
+        "window_upper_edge": ("Window upper edge", panel_style.BASELINE_GUIDE_COLOR, "-"),
+        "ppm_lower_edge": (f"{precursor_mass_tol:g} ppm lower edge", panel_style.GT_COLOR, ":"),
+        "ppm_upper_edge": (f"{precursor_mass_tol:g} ppm upper edge", panel_style.GT_COLOR, "-."),
+    }
     return {
-        "window_lower_edge": {
-            "label": "Window lower edge",
-            "color": panel_style.BASELINE_GUIDE_COLOR,
-            "linestyle": "--",
-        },
-        "window_upper_edge": {
-            "label": "Window upper edge",
-            "color": panel_style.BASELINE_GUIDE_COLOR,
-            "linestyle": "-",
-        },
-        "ppm_lower_edge": {
-            "label": f"{precursor_mass_tol:g} ppm lower edge",
-            "color": panel_style.GT_COLOR,
-            "linestyle": ":",
-        },
-        "ppm_upper_edge": {
-            "label": f"{precursor_mass_tol:g} ppm upper edge",
-            "color": panel_style.GT_COLOR,
-            "linestyle": "-.",
-        },
+        quantity: {"label": label, "color": color, "linestyle": line}
+        for quantity, (label, color, line) in styles.items()
     }
 
 
@@ -325,7 +267,7 @@ def _panel(counts: pd.DataFrame, edges: np.ndarray, output_root: Path, *, settin
         plt.close(fig)
 
 
-def _legend(output_root: Path, precursor_mass_tol: float, y_scale: HistogramYScale) -> dict:
+def _legend_handles(precursor_mass_tol: float, y_scale: HistogramYScale) -> list[Line2D | Patch]:
     color = panel_style.model_color("alphanovo")
     label = "Reference \N{MINUS SIGN} model input"
     reference = (
@@ -338,93 +280,7 @@ def _legend(output_root: Path, precursor_mass_tol: float, y_scale: HistogramYSca
         Line2D([], [], **style, linewidth=plot_settings.linewidths["medium"])
         for style in _boundary_styles(precursor_mass_tol).values()
     )
-    fig = plt.figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 1))
-    try:
-        legend = fig.legend(
-            handles=handles,
-            loc="upper left",
-            bbox_to_anchor=(0, 1),
-            borderaxespad=0,
-            borderpad=0,
-            fontsize=plot_settings.legend["font_size"],
-            handlelength=2,
-            handletextpad=0.5,
-        )
-        fig.canvas.draw()
-        bounds = legend.get_window_extent(fig.canvas.get_renderer())
-        pad_x = plot_settings.linewidths["large"] / 72
-        pad_y = plot_settings.linewidths["small"] / 72
-        fig.set_size_inches(bounds.width / fig.dpi + 2 * pad_x, bounds.height / fig.dpi + 2 * pad_y)
-        legend.set_bbox_to_anchor((pad_x / fig.get_figwidth(), 1 - pad_y / fig.get_figheight()))
-        return panel_style.save_tile(fig, output_root, "reference_histogram_legend")
-    finally:
-        plt.close(fig)
-
-
-def render_reference_histograms(
-    offsets: pd.DataFrame,
-    datasets: pd.DataFrame,
-    output_root: Path,
-    *,
-    settings: HistogramSettings,
-) -> dict:
-    """Export separate dataset panels, shared legend and exact plotted counts.
-
-    Parameters
-    ----------
-    offsets : pandas.DataFrame
-        Every source spectrum with reference, input and recorded-window values.
-    datasets : pandas.DataFrame
-        Explicit dataset and search-workflow descriptions.
-    output_root : pathlib.Path
-        Configurable destination for PDF, PNG, CSV and JSON artifacts.
-    settings : HistogramSettings
-        Explicit ppm half-tolerance, coordinate unit and bin width.
-
-    Returns
-    -------
-    dict
-        Definitions, shared grid and ordered panels with measured artwork geometry.
-        Bounds describe raw k=0 edges, not the full isotope-adjusted acceptance region.
-    """
-    unit = HistogramUnit(settings.unit)
-    counts, edges = histogram_counts(
-        offsets, datasets, precursor_mass_tol=settings.precursor_mass_tol, unit=unit, bin_width=settings.bin_width
-    )
-    rendering = {
-        "precursor_mass_tol": settings.precursor_mass_tol,
-        "unit": unit,
-        "y_scale": HistogramYScale(settings.y_scale),
-    }
-    report = {
-        **rendering,
-        "bin_width": settings.bin_width,
-        "bin_edges": edges.tolist(),
-        "population": "every source spectrum; no score gate, correctness filter or species pooling",
-        "denominator": "source spectra in the corresponding dataset, separately for each distribution",
-        "reference": "precursor_mz - precursor_mz_observed",
-        "window_lower_edge": "isolation_window_target_mz - isolation_window_lower_offset - precursor_mz_observed",
-        "window_upper_edge": "isolation_window_target_mz + isolation_window_upper_offset - precursor_mz_observed",
-        "ppm_edges": "±precursor_mz_observed * precursor_mass_tol * 1e-6",
-        "ppm_normalization": "all offsets multiplied by 1e6 / precursor_mz_observed when unit=ppm",
-        "boundary_scope": "raw unshifted k=0 edges; actual decoding separately retains configured isotope shifts",
-        "tails": "complete range on common bins; no clipping, trimming or isotope folding",
-        "zero_bins": "retained in counts CSV; omitted only from log-axis drawing without pseudocounts",
-        "log_histogram_baseline": "positive bins close at the log viewport floor; zero bins remain gaps",
-        "panels": [],
-    }
-    output_root.mkdir(parents=True, exist_ok=True)
-    with mpl.rc_context():
-        panel_style.apply_panel_style()
-        rendering["maximum"] = float(counts.proportion.max())
-        rendering["minimum_positive"] = float(counts.loc[counts.proportion > 0, "proportion"].min())
-        report["display_minimum_positive_bin"] = rendering["minimum_positive"]
-        for order, (_, group) in enumerate(counts.groupby("dataset", sort=False), start=1):
-            report["panels"].append(_panel(group, edges, output_root, settings=rendering, order=order))
-        report["legend"] = _legend(output_root, settings.precursor_mass_tol, settings.y_scale)
-    counts.to_csv(output_root / "reference_histogram_bins.csv", index=False)
-    (output_root / "reference_histogram_layout.json").write_text(json.dumps(report, indent=2) + "\n")
-    return report
+    return handles
 
 
 def run(  # noqa: PLR0913
@@ -441,10 +297,45 @@ def run(  # noqa: PLR0913
     """Render full-range reference and per-spectrum boundary distributions."""
     output_root.mkdir(parents=True, exist_ok=True)
     configure_logging(output_root / "reference_histograms.log")
-    report = render_reference_histograms(
+    counts, edges = histogram_counts(
         pd.read_csv(offsets, float_precision="round_trip"),
         pd.read_csv(datasets),
-        output_root,
-        settings=HistogramSettings(precursor_mass_tol, unit, bin_width, y_scale),
+        precursor_mass_tol=precursor_mass_tol,
+        unit=unit,
+        bin_width=bin_width,
     )
+    rendering = {
+        "precursor_mass_tol": precursor_mass_tol,
+        "unit": unit,
+        "y_scale": y_scale,
+    }
+    report = {
+        **rendering,
+        "bin_width": bin_width,
+        "bin_edges": edges.tolist(),
+        "population": "every source spectrum; no score gate, correctness filter or species pooling",
+        "denominator": "source spectra in the corresponding dataset, separately for each distribution",
+        "reference": "precursor_mz - precursor_mz_observed",
+        "window_lower_edge": "isolation_window_target_mz - isolation_window_lower_offset - precursor_mz_observed",
+        "window_upper_edge": "isolation_window_target_mz + isolation_window_upper_offset - precursor_mz_observed",
+        "ppm_edges": "±precursor_mz_observed * precursor_mass_tol * 1e-6",
+        "ppm_normalization": "all offsets multiplied by 1e6 / precursor_mz_observed when unit=ppm",
+        "boundary_scope": "raw unshifted k=0 edges; actual decoding separately retains configured isotope shifts",
+        "tails": "complete range on common bins; no clipping, trimming or isotope folding",
+        "zero_bins": "retained in counts CSV; omitted only from log-axis drawing without pseudocounts",
+        "log_histogram_baseline": "positive bins close at the log viewport floor; zero bins remain gaps",
+        "panels": [],
+    }
+    with mpl.rc_context():
+        panel_style.apply_panel_style()
+        rendering["maximum"] = float(counts.proportion.max())
+        rendering["minimum_positive"] = float(counts.loc[counts.proportion > 0, "proportion"].min())
+        report["display_minimum_positive_bin"] = rendering["minimum_positive"]
+        for order, (_, group) in enumerate(counts.groupby("dataset", sort=False), start=1):
+            report["panels"].append(_panel(group, edges, output_root, settings=rendering, order=order))
+        report["legend"] = _legend(
+            _legend_handles(precursor_mass_tol, y_scale), output_root, "reference_histogram_legend"
+        )
+    counts.to_csv(output_root / "reference_histogram_bins.csv", index=False)
+    (output_root / "reference_histogram_layout.json").write_text(json.dumps(report, indent=2) + "\n")
     logger.info("Rendered {} reference-offset datasets to {}", len(report["panels"]), output_root)

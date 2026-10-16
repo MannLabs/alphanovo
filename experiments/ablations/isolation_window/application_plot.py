@@ -169,7 +169,7 @@ def _changes(changes: pd.DataFrame, point: str, output: Path) -> dict:
         plt.close(fig)
 
 
-def _legend(handles: list[Line2D] | list[Patch], output: Path, name: str) -> dict:
+def _legend(handles: list[Line2D | Patch], output: Path, name: str) -> dict:
     fig = plt.figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 1))
     try:
         legend = fig.legend(

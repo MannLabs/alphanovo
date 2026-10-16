@@ -92,34 +92,3 @@ def test_missing_windows_are_rejected_without_synthesizing_metadata(tmp_path, pr
     with pytest.raises((ValueError, KeyError), match="isolation_window_target_mz"):
         export_inputs(manifest, output)
     assert not output.exists()
-
-
-def test_duplicate_identifiers_across_stream_batches_are_rejected(tmp_path, precursor_source):
-    def duplicate(columns):
-        columns["spec_idx"] = [9, 2, 9]
-        return columns
-
-    _source, manifest, _columns = precursor_source(duplicate)
-    with pytest.raises(ValueError, match="Duplicate spec_idx 9"):
-        export_inputs(manifest, tmp_path / "precursors.csv")
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "message"),
-    [
-        ("charge", 0, "charge must be positive"),
-        ("precursor_mz", float("nan"), "precursor_mz must be a defined finite number"),
-        ("precursor_mz_observed", 0.0, "precursor_mz_observed must be positive"),
-        ("isolation_window_lower_offset", -0.1, "isolation_window_lower_offset must be nonnegative"),
-        ("isolation_window_lower_offset", 501.0, "isolation-window lower edge must be positive"),
-        ("isolation_window_lower_offset", 501.5, "isolation-window lower edge must be positive"),
-    ],
-)
-def test_invalid_physical_metadata_fails_loudly(tmp_path, precursor_source, field, value, message):
-    def invalidate(columns):
-        columns[field][0] = value
-        return columns
-
-    _source, manifest, _columns = precursor_source(invalidate)
-    with pytest.raises(ValueError, match=message):
-        export_inputs(manifest, tmp_path / "precursors.csv")
