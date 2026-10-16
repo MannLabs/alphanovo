@@ -61,12 +61,18 @@ class BidirectionalDecodingMixin:
         """Validate a decoder selection and order it canonically for stable fusion."""
         if directions is None:
             return self.decoder_directions
-        if isinstance(directions, str) or not isinstance(directions, Sequence) or not directions:
-            raise ValueError("Inference decoder directions must be a nonempty sequence or None.")
-        if any(direction not in DECODER_DIRECTIONS for direction in directions) or len(set(directions)) != len(
-            directions
-        ):
-            raise ValueError(f"Inference decoder directions must be a unique subset of {DECODER_DIRECTIONS!r}.")
+        invalid_type = isinstance(directions, str) or not isinstance(directions, Sequence)
+        if invalid_type:
+            raise TypeError("Inference decoder directions must be a sequence or None.")
+        invalid_selection = (
+            not directions
+            or any(direction not in DECODER_DIRECTIONS for direction in directions)
+            or len(set(directions)) != len(directions)
+        )
+        if invalid_selection:
+            raise ValueError(
+                f"Inference decoder directions must be a nonempty, unique subset of {DECODER_DIRECTIONS!r}."
+            )
         unavailable = tuple(direction for direction in directions if direction not in self.decoder_directions)
         if unavailable:
             raise ValueError(
@@ -85,6 +91,8 @@ class BidirectionalDecodingMixin:
 
         Raises
         ------
+        TypeError
+            If directions are neither a non-string sequence nor None.
         ValueError
             If directions are invalid, absent from the checkpoint, or cannot
             provide the requested number of returned beam candidates.
@@ -209,16 +217,16 @@ class BidirectionalDecodingMixin:
             conf = conf.squeeze(1)
             chosen_direction = chosen_direction.squeeze(1)
             token_scores = token_scores.squeeze(1) if token_scores is not None else None
-        first_output = ordered_outputs[0]
+        reference_decoder_output = ordered_outputs[0]
         return InferenceOutput(
             prediction=prediction,
             conf=conf,
             chosen_direction=chosen_direction,
-            spec_idx=first_output.spec_idx,
-            gt_tokens=first_output.gt_tokens,
-            precursors=first_output.precursors,
-            isolation_windows=first_output.isolation_windows,
-            gen_config=first_output.gen_config,
+            spec_idx=reference_decoder_output.spec_idx,
+            gt_tokens=reference_decoder_output.gt_tokens,
+            precursors=reference_decoder_output.precursors,
+            isolation_windows=reference_decoder_output.isolation_windows,
+            gen_config=reference_decoder_output.gen_config,
             token_scores=token_scores,
         )
 
