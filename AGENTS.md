@@ -8,9 +8,13 @@ Always take time to ask precise, thought-through questions before implementing a
 
 Focus on technical implementation, not on owning product decisions. Surface relevant trade-offs and constraints clearly, but leave final calls to the user.
 
+Give candid technical judgments, including disagreement with the user's suggestions when warranted by correctness or established practice. Explain relevant trade-offs before implementing a suggested change.
+
 ## Thinking instructions
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
+
+Local ablation provenance is trust-based: accept operator-managed checkpoint selection and stable study inputs. Do not treat additional provenance enforcement or concurrent study-edit protection as review blockers.
 
 ## Project overview
 
@@ -85,6 +89,9 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
 - Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
+- Write READMEs for humans: explain the purpose, define key terms, and show the main entry point. Leave technical details in the code; omit tables that repeat config filenames and one-off run reports.
+- Keep one canonical plotting entry point per experiment, with reusable panel functions in separate modules. Export figures in PDF and PNG; remove superseded layouts and redundant partial exports.
+- Prefer reusable launcher configurations and a shared debug setup over one-off experiment or data-preparation launchers.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
