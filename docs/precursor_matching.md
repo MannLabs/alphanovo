@@ -81,47 +81,11 @@ warning per file. If AlphaNovo inference uses an affected spectrum, select
 `inference.precursor_match_mode=ppm`; AlphaNovo window mode rejects that row. This
 restriction does not define how other HDF consumers may process the file.
 
-## Why `ppm` loses recall
+## Isolation-window comparison
 
-`ppm` mode constrains decoding to the instrument-reported precursor m/z. That value
-can contain a wrong-monoisotope selection of about 1 Da divided by the charge
-(approximately 0.5 Th at charge 2) or pre-calibration drift. When the reported m/z
-is inaccurate, the true peptide can fall outside the tight ppm bound and be
-rejected. A wider isolation window can still contain it, allowing `window` mode to
-reach peptides that `ppm` mode cannot.
-
-`isotope_error_range` recovers some +1 monoisotope-selection errors, but it does not
-recover sub-Dalton drift. The recall difference is therefore a property of the
-decoding constraint rather than of a particular reference dataset. It would be
-expected to shrink against a reference that itself trusted the reported precursor
-m/z.
-
-## Evaluation evidence
-
-The recall and precision trade-off was observed in two independent evaluations:
-
-- On the nine-species/MetaPTCM de novo benchmark, using peptide ground truth from
-  database search, `window` achieved mean `mass_pep_recall` of 0.435 compared with
-  0.422 for `ppm`. Mean `mass_pep_precision` was 0.453 compared with 0.474, while
-  peptide accuracy was essentially tied at approximately 0.307.
-- On the HumanP1 HLA immunopeptidomics evaluation, using orthogonal DIA-NN
-  confirmation, `window` retained more high-confidence novel peptides and produced
-  more DIA-confirmed peptides in absolute terms, with a slightly lower confirmation
-  rate per candidate.
-
-Database-search ground truth is an accepted peptide-sequence assignment, not an
-independent measurement of the true precursor m/z. Search parameters can therefore
-bias which spectra receive labels. A tight search around the reported precursor can
-exclude spectra with precursor errors, removing cases where `window` helps and
-favouring `ppm`. Recalibration, isotope correction, or recalculated precursor masses
-can retain more of those spectra and expose a larger `window` advantage.
-
-[MaxQuant detects MS1 isotope patterns and recalibrates masses before applying
-tighter tolerances in subsequent searches](https://pmc.ncbi.nlm.nih.gov/articles/PMC7261821/).
-MSFragger provides analogous controls through
-[`calibrate_mass`, `isotope_error`, and
-`precursor_mass_mode`](https://github.com/Nesvilab/MSFragger/wiki/Setting-the-Parameters),
-but these settings are not guaranteed to be equivalent. Mixed-engine ground truth
-does not invalidate a within-spectrum comparison because both modes use the same
-peptide label, but it can bias the aggregate effect size. The strongest check is to
-report the `window` versus `ppm` difference separately by search-engine provenance.
+The comparison rationale, source tables, figures and manuscript text live in
+the `alphanovo_paper` repository. Its `supplementary_data/isolation_window/`
+directory records the native operating points, paired differences and precursor
+metadata behind the supplementary comparison.
+The [isolation-window generators](../experiments/ablations/isolation_window/README.md)
+provide analysis, histogram and table regeneration commands.

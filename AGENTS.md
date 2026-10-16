@@ -192,6 +192,7 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 ## Data and artifacts
 
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
+- Keep manuscript prose, source tables and exported publication assets in the `alphanovo_paper` repository. Integrate prose and table definitions into its section sources, with main-text pointers to supplementary analyses. Keep reusable generators and regeneration instructions here.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
