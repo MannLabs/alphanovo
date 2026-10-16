@@ -172,7 +172,7 @@ def _forest(rows: pd.DataFrame, metric: str, output: Path) -> dict:
                 else:
                     undefined += 1
         ax.margins(x=0.08)
-        subtitle = "Supplied paired 95% backbone intervals"
+        subtitle = "Paired 95% bootstrap intervals"
         if undefined:
             subtitle += f"\n{undefined} intervals unavailable"
         _fit(fig, ax, f"Paired {metric} difference", subtitle)
@@ -207,7 +207,7 @@ def _gains(rows: pd.DataFrame, point: str, output: Path) -> dict:
                     fontsize=plot_settings.font_sizes["small"],
                 )
         ax.margins(x=0.45)
-        _fit(fig, ax, "Paired correctness gains and losses", f"{POINTS[point]}; every spectrum retained")
+        _fit(fig, ax, "Paired correctness gains and losses", f"{POINTS[point]}; all spectra")
         return {"operating_point": point, **panel_style.save_tile(fig, output, f"correctness_{point}")}
     finally:
         plt.close(fig)
