@@ -573,6 +573,8 @@ class MassBasis(nn.Module):
         base = lambda_max / (2 * math.pi)
         scale = lambda_min / lambda_max
         exponents = torch.arange(half_dim, dtype=torch.float32)
+        # Zero rotary dimensions produce an empty basis, leaving attention unrotated.
+        # Skip normalization so the disabled-RoPE case never divides by zero.
         if dim:
             exponents = exponents * (2.0 / dim)
         div_term = torch.as_tensor(base) * (scale**exponents)
