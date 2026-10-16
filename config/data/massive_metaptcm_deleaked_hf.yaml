@@ -1,9 +1,0 @@
-# MASSIVE is deleaked against the same sequence exclusion set as MetaPTCM.
-version: massive_metaptcm_deleaked
-training_data_path: ???
-validation_data_path: ???
-limit_loaded_files: null
-dataset_type: streaming
-context_path: null
-hf_streaming:
-  shuffle_buffer_size: 1000000

@@ -90,8 +90,6 @@ smoke() {
         [[ ! -e "$ABLATION_RUN_ROOT/massive-smoke" ]]
         uv run --no-sync python -m scripts.train --multirun \
             +ablations/training=baseline +ablations/training/production=massive \
-            "data.training_data_path=$ALPHANOVO_MASSIVE_DATA_ROOT/train" \
-            "data.validation_data_path=$ALPHANOVO_METAPTCM_EVAL_ROOT/Monodelphis_domestica" \
             +ablations/training/smoke=quick \
             "hydra.sweep.dir=$ABLATION_RUN_ROOT/massive-smoke" 'hydra.sweep.subdir=${ablation.name}'
         uv run --no-sync python -m experiments.ablations.run verify-smoke \
@@ -127,8 +125,6 @@ training() {
         [[ ! -e "$ABLATION_RUN_ROOT/massive-training" ]]
         uv run --no-sync python -m scripts.train --multirun \
             +ablations/training=baseline +ablations/training/production=massive \
-            "data.training_data_path=$ALPHANOVO_MASSIVE_DATA_ROOT/train" \
-            "data.validation_data_path=$ALPHANOVO_METAPTCM_EVAL_ROOT/Monodelphis_domestica" \
             "hydra.sweep.dir=$ABLATION_RUN_ROOT/massive-training" 'hydra.sweep.subdir=${ablation.name}'
         verify_training "$ABLATION_RUN_ROOT/massive-training/massive_baseline"
     fi

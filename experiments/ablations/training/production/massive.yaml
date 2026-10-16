@@ -1,7 +1,6 @@
 # @package _global_
 defaults:
   - reference
-  - override /data: massive_metaptcm_deleaked_hf
   - _self_
 
 ablation:
@@ -10,6 +9,8 @@ ablation:
 data:
   # MASSIVE is deleaked against the same sequence exclusion set as MetaPTCM.
   version: massive_metaptcm_deleaked
+  training_data_path: ${oc.env:ALPHANOVO_MASSIVE_DATA_ROOT}/train
+  validation_data_path: ${oc.env:ALPHANOVO_METAPTCM_EVAL_ROOT}/Monodelphis_domestica
   context_path: null
 
 training:

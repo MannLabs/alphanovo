@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+import pytest
 from hydra import compose, initialize_config_dir
+from omegaconf.errors import InterpolationResolutionError
 from pyprojroot import here
 
 
@@ -37,3 +39,43 @@ def test_only_canonical_augmentation_presets_exist() -> None:
     names = {path.name for path in (Path(here()) / "config" / "augmentation").glob("*.yaml")}
 
     assert names == {"default.yaml", "none.yaml"}
+
+
+@pytest.fixture
+def massive_config(hydra_config):
+    return hydra_config(
+        overrides=[
+            "+ablations/training=baseline",
+            "+ablations/training/production=massive",
+        ],
+    )
+
+
+def test_massive_uses_operator_dataset_roots(massive_config, monkeypatch, tmp_path) -> None:
+    massive_root = tmp_path / "massive"
+    evaluation_root = tmp_path / "evaluation"
+    monkeypatch.setenv("ALPHANOVO_MASSIVE_DATA_ROOT", str(massive_root))
+    monkeypatch.setenv("ALPHANOVO_METAPTCM_EVAL_ROOT", str(evaluation_root))
+
+    assert massive_config.data.training_data_path == str(massive_root / "train")
+    assert massive_config.data.validation_data_path == str(evaluation_root / "Monodelphis_domestica")
+    assert massive_config.data.version == "massive_metaptcm_deleaked"
+    assert massive_config.data.context_path is None
+    assert massive_config.data.dataset_type == "streaming"
+    assert massive_config.data.limit_loaded_files is None
+    assert massive_config.data.hf_streaming.shuffle_buffer_size == 1000000
+    assert massive_config.training.max_steps == 58144
+
+
+@pytest.mark.parametrize(
+    ("environment_variable", "data_key"),
+    [
+        ("ALPHANOVO_MASSIVE_DATA_ROOT", "training_data_path"),
+        ("ALPHANOVO_METAPTCM_EVAL_ROOT", "validation_data_path"),
+    ],
+)
+def test_massive_requires_dataset_roots(massive_config, monkeypatch, environment_variable, data_key) -> None:
+    monkeypatch.delenv(environment_variable, raising=False)
+
+    with pytest.raises(InterpolationResolutionError, match=environment_variable):
+        _ = massive_config.data[data_key]
