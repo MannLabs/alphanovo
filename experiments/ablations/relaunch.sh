@@ -139,7 +139,7 @@ evaluate_plan() {
     local launcher_overrides=()
     if [[ "$phase" = smoke ]]; then
         launcher_overrides=(hydra.launcher.partition=gpudev hydra.launcher.timeout_min=15
-            hydra.launcher.additional_parameters.gres=gpu:b200:1)
+            hydra.launcher.additional_parameters.gres=gpu:1)
     fi
     count="$(uv run --no-sync python -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["jobs"]))' "$manifest")"
     uv run --no-sync python -m experiments.ablations.launch --multirun \

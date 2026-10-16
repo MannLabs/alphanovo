@@ -1,6 +1,6 @@
 defaults:
   - task: inference
-  - override hydra/launcher: ablation_dais_h200_gpu1
+  - override hydra/launcher: slurm_dais_gpu1
   - _self_
 
 hydra:

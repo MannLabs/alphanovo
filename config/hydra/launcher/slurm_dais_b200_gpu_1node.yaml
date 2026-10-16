@@ -7,7 +7,7 @@ tasks_per_node: 8
 cpus_per_task: 12
 mem_gb: 512
 timeout_min: 1440
-name: alphanovo-ablations
+name: anovo
 submitit_folder: ${hydra.sweep.dir}/.submitit/%j
 array_parallelism: 1
 max_num_timeout: 0
@@ -20,6 +20,5 @@ srun_args:
   - --gres-flags=allow-task-sharing
   - --kill-on-bad-exit=1
 setup:
-  - export CUDA_DEVICE_ORDER=PCI_BUS_ID
   - export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" MKL_NUM_THREADS="$SLURM_CPUS_PER_TASK"
   - export DDP_TIMEOUT_SECONDS=600
