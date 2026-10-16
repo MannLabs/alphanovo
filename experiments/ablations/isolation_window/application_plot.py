@@ -27,7 +27,6 @@ from experiments.ablations.isolation_window.plot import (
     _require_fresh_artifacts,
 )
 
-app = typer.Typer(no_args_is_help=True)
 APPLICATIONS = {
     "immunopeptidomics": "Immunopeptidomics",
     "metaproteomics": "Metaproteomics",
@@ -245,7 +244,6 @@ def render_effects(summary: pd.DataFrame, changes: pd.DataFrame, output: Path) -
     return report
 
 
-@app.command()
 def render(
     analysis_root: Annotated[Path, typer.Option(help="Directory containing application aggregate CSV tables.")],
     output_root: Annotated[Path, typer.Option()],
@@ -258,7 +256,3 @@ def render(
         output_root,
     )
     logger.info("Rendered {} application effect panels to {}", len(report["panels"]), output_root)
-
-
-if __name__ == "__main__":
-    app()

@@ -29,7 +29,6 @@ from experiments.ablations.isolation_window.plot import (
     _require_fresh_artifacts,
 )
 
-app = typer.Typer(no_args_is_help=True)
 PANEL_NAMES = (
     "observed_offset_th",
     "raw_monoisotopic_offset_th",
@@ -286,7 +285,6 @@ def render_offsets(frame: pd.DataFrame, output: Path) -> dict:
     return report
 
 
-@app.command()
 def render(
     source: Annotated[
         Path, typer.Option(help="Audited per_spectrum_offsets.csv from the paired inference comparison.")
@@ -306,7 +304,3 @@ def render(
     logger.info(
         "Rendered {} pooled panels from {} spectra to {}", len(report["panels"]), report["n_spectra"], output_root
     )
-
-
-if __name__ == "__main__":
-    app()

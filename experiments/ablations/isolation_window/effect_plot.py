@@ -23,7 +23,6 @@ from experiments.ablations.isolation_window.analysis import sha256
 from experiments.ablations.isolation_window.application_plot import _legend
 from experiments.ablations.isolation_window.plot import COHORTS, _color, _fit_panel, _new_axis
 
-app = typer.Typer(no_args_is_help=True)
 POINTS = {"score_ge_zero": "Score ≥ 0", "all_emitted": "All emitted predictions"}
 POINT_COLORS = {"score_ge_zero": "window", "all_emitted": "ppm"}
 
@@ -256,7 +255,6 @@ def render_effects(differences: pd.DataFrame, spectra: pd.DataFrame, output: Pat
     return report
 
 
-@app.command()
 def render(
     analysis_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     output_root: Annotated[Path, typer.Option()],
@@ -284,7 +282,3 @@ def render(
             indent=2,
         )
     logger.info("Rendered {} paired effect panels: {}", len(report["panels"]), output_root)
-
-
-if __name__ == "__main__":
-    app()

@@ -20,7 +20,6 @@ from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.intervals import _text_size
 from experiments.ablations.figures.shared import panel_style
 
-app = typer.Typer(no_args_is_help=True)
 COHORTS = {
     "Monodelphis_domestica": ("Monodelphis domestica", "Primary validation", "nontryptic"),
     "Chromera_Velia": ("Chromera velia", "Test", "nontryptic"),
@@ -343,7 +342,6 @@ def render_precision_recall(curves: pd.DataFrame, points: pd.DataFrame, output_r
     return report
 
 
-@app.command()
 def offsets(
     source: Annotated[Path, typer.Option(help="Audited per-spectrum offsets.csv.")],
     output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/isolation_window/figures"),
@@ -354,7 +352,6 @@ def offsets(
     logger.info("Rendered {} signed offset panels to {}", len(report["panels"]), output_root)
 
 
-@app.command()
 def precision_recall(
     analysis_root: Annotated[Path, typer.Option(help="Directory containing curves.csv and operating_points.csv.")],
     output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/isolation_window/figures"),
@@ -367,7 +364,3 @@ def precision_recall(
         output_root,
     )
     logger.info("Rendered {} precision-recall panels to {}", len(report["panels"]), output_root)
-
-
-if __name__ == "__main__":
-    app()

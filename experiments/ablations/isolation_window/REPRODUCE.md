@@ -8,7 +8,7 @@ It does not run inference or bootstrap new intervals.
 Use the reviewed environment with system-installed Arimo. From the bundled source:
 
 ```bash
-uv run --no-sync python -m experiments.ablations.isolation_window.reproduce \
+uv run --no-sync python -m experiments.ablations.isolation_window.figures reproduce \
   --bundle-root /absolute/path/to/bundle \
   --output-root /absolute/path/to/fresh-figures
 ```
@@ -22,11 +22,12 @@ import sys
 bundle = "/absolute/path/to/bundle"
 sys.path.insert(0, f"{bundle}/source")
 sys.argv = [
+    "figures",
     "reproduce",
     "--bundle-root", bundle,
     "--output-root", "/absolute/path/to/fresh-figures",
 ]
-runpy.run_module("experiments.ablations.isolation_window.reproduce", run_name="__main__")
+runpy.run_module("experiments.ablations.isolation_window.figures", run_name="__main__")
 ```
 
 Run that launcher with the environment's Python and `-I`. Submit cluster rendering

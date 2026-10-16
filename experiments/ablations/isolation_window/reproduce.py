@@ -24,7 +24,6 @@ from experiments.ablations.isolation_window import (
 from experiments.ablations.isolation_window.application_plot import _legend
 from experiments.ablations.isolation_window.mass_offset_zoom import _identity
 
-app = typer.Typer(no_args_is_help=True)
 LABELLED_TABLES = ("curves.csv", "operating_points.csv", "differences.csv", "paired_spectra.csv")
 APPLICATION_TABLES = ("application_emission_summary.csv", "application_prediction_changes.csv")
 FIGURE_FAMILIES = (
@@ -218,7 +217,6 @@ def render_bundle(bundle: Path, output: Path, *, mass_csv: Path | None = None, d
     return report
 
 
-@app.command()
 def render(
     bundle_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     output_root: Annotated[Path, typer.Option()],
@@ -231,7 +229,3 @@ def render(
 ) -> None:
     """Rerender completed PR, mass, zoom, connected, effect and availability panels."""
     render_bundle(bundle_root, output_root, mass_csv=mass_offsets_csv, direct_csv=direct_offsets_csv)
-
-
-if __name__ == "__main__":
-    app()

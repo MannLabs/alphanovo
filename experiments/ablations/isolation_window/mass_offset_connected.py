@@ -22,7 +22,6 @@ from experiments.ablations.isolation_window.mass_offset_plot import OffsetPanel,
 from experiments.ablations.isolation_window.mass_offset_zoom import VIEW_TH, _draw_zoom, _identity
 from experiments.ablations.isolation_window.plot import _configure_render_logging, _require_fresh_artifacts
 
-app = typer.Typer(no_args_is_help=True)
 QUANTITIES = ("predicted_offset_th", "raw_monoisotopic_offset_th")
 
 
@@ -177,7 +176,6 @@ def render_connected(frame: pd.DataFrame, output: Path, legend_root: Path) -> di
     return report
 
 
-@app.command()
 def render(
     source: Annotated[Path, typer.Option()],
     output_root: Annotated[Path, typer.Option()],
@@ -195,7 +193,3 @@ def render(
         json.dump(identity, stream, indent=2)
         stream.write("\n")
     logger.info("Rendered {} connected overview/zoom figures", len(report["panels"]))
-
-
-if __name__ == "__main__":
-    app()

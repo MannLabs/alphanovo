@@ -18,8 +18,6 @@ from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.isolation_window.application_plot import _legend
 from experiments.ablations.isolation_window.plot import COHORTS, _configure_render_logging, _fit_panel
 
-app = typer.Typer(no_args_is_help=True)
-
 
 def _identity(path: Path) -> dict:
     with path.open("rb") as stream:
@@ -148,7 +146,6 @@ def draw_counts(counts: pd.DataFrame) -> tuple:
     return fig, ax
 
 
-@app.command()
 def render(
     audit: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     output_root: Annotated[Path, typer.Option()],
@@ -189,7 +186,3 @@ def render(
     with (output_root / "availability_layout.json").open("x") as stream:
         json.dump(report, stream, indent=2)
     logger.info("Rendered availability for all {} source spectra: {}", report["rows"], output_root)
-
-
-if __name__ == "__main__":
-    app()

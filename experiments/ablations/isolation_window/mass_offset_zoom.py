@@ -24,7 +24,6 @@ from experiments.ablations.isolation_window.plot import (
     _require_fresh_artifacts,
 )
 
-app = typer.Typer(no_args_is_help=True)
 VIEW_TH = (-1.0, 1.0)
 QUANTITIES = ("predicted_offset_th", "observed_offset_th", "raw_monoisotopic_offset_th")
 
@@ -122,7 +121,6 @@ def render_zoom(frame: pd.DataFrame, output: Path, legend_root: Path) -> dict:
     return report
 
 
-@app.command()
 def render(
     source: Annotated[Path, typer.Option(help="Unchanged audited per_spectrum_offsets.csv.")],
     output_root: Annotated[Path, typer.Option(help="Fresh destination for zoom companions.")],
@@ -140,7 +138,3 @@ def render(
         json.dump(identity, stream, indent=2)
         stream.write("\n")
     logger.info("Rendered {} view-only companions from {} source rows", len(report["panels"]), report["n_spectra"])
-
-
-if __name__ == "__main__":
-    app()
