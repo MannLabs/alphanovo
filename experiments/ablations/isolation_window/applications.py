@@ -12,7 +12,6 @@ from loguru import logger
 from omegaconf import OmegaConf
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.inference import deferred
 from experiments.ablations.inference import run as inference_runner
 from experiments.ablations.isolation_window.application_provenance import acquisition_membership
 from experiments.ablations.isolation_window.pilot import checkpoint_identity, digest, producer_identity
@@ -76,7 +75,7 @@ def plan(spec: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> No
     if root.exists():
         raise FileExistsError(root)
     record = application_plan(inputs, root)
-    manifest = deferred.write_plan(record)
+    manifest = inference_runner.write_plan(record)
     receipt = {
         "checkpoint": identity,
         "selection": settings["checkpoint_selection"],
@@ -123,7 +122,7 @@ def smoke(
         config.debug.limit_predict_batches = 1
         job["config_yaml"] = OmegaConf.to_yaml(config, resolve=True)
         job["config_sha256"] = hashlib.sha256(job["config_yaml"].encode()).hexdigest()
-    smoke_manifest = deferred.write_plan(record)
+    smoke_manifest = inference_runner.write_plan(record)
     configure_logging(root / "smoke.log")
     completed = []
     for job in record["jobs"]:

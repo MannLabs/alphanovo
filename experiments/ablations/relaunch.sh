@@ -5,7 +5,11 @@ case "${1:-help}" in
     smoke|training|inference|figures|all) stage="$1" ;;
     help|-h|--help)
         echo "Usage: bash experiments/ablations/relaunch.sh smoke|training|inference|figures|all"
-        echo "Set ABLATION_RUN_ROOT; see experiments/ablations/README.md for stage inputs."
+        echo "Set ABLATION_RUN_ROOT to a fresh absolute directory under this checkout's logs/."
+        echo "Inference: ABLATION_INFERENCE_INPUTS (YAML), ABLATION_INFERENCE_STUDIES (space-separated)."
+        echo "Figures: ABLATION_FIGURE_STUDY (JSON); optionally ABLATION_BEAM_SPEC (JSON)."
+        echo "MASSIVE: ABLATION_INCLUDE_MASSIVE=1, ALPHANOVO_MASSIVE_DATA_ROOT, ALPHANOVO_METAPTCM_EVAL_ROOT."
+        echo "MASSIVE inference also requires ABLATION_MASSIVE_INPUTS (YAML)."
         exit 0 ;;
     *) echo "Unknown stage: $1" >&2; exit 2 ;;
 esac
@@ -146,7 +150,7 @@ evaluate_plan() {
 import json
 import sys
 from pathlib import Path
-from experiments.ablations.inference.deferred import validate_smoke_results
+from experiments.ablations.inference.run import validate_smoke_results
 
 for job in json.loads(Path(sys.argv[1]).read_text())["jobs"]:
     execution = json.loads((Path(job["destination"]) / "execution.json").read_text())
@@ -164,7 +168,7 @@ inference_studies() {
 import sys
 from pathlib import Path
 from experiments.ablations.figures.evaluate import validate_checkpoint
-from experiments.ablations.inference import deferred, run
+from experiments.ablations.inference import run
 
 inputs = run.load_inputs(Path(sys.argv[1]), sys.argv[3:])
 for checkpoint in inputs["checkpoints"].values():
@@ -176,8 +180,8 @@ for study in sys.argv[3:]:
     if not selected["checkpoints"]:
         continue
     root = Path(sys.argv[2]) / study
-    deferred.write_plan(deferred.smoke_plan(selected, root / "smoke", [study]))
-    deferred.write_plan(run.build_plan(selected, root / "full", [study]))
+    run.write_plan(run.smoke_plan(selected, root / "smoke", [study]))
+    run.write_plan(run.build_plan(selected, root / "full", [study]))
 PY
     for study in "$@"; do
         [[ -f "$destination/$study/full/manifest.json" ]] || continue

@@ -1,7 +1,9 @@
 """Plan paired checkpoint evaluations and run one planned allocation task."""
 
+import csv
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -239,6 +241,97 @@ def build_plan(inputs: dict, output_root: Path, studies: list[str]) -> dict:
     }
 
 
+def write_plan(record: dict) -> Path:
+    """Save each resolved configuration and the inference manifest.
+
+    Parameters
+    ----------
+    record : dict
+        Plan from ``build_plan`` or ``smoke_plan`` with a fresh output directory.
+
+    Returns
+    -------
+    pathlib.Path
+        Saved manifest path.
+    """
+    root = Path(record["output_root"])
+    root.mkdir(parents=True, exist_ok=False)
+    for job in record["jobs"]:
+        directory = Path(job["destination"])
+        directory.mkdir(parents=True)
+        (directory / "config.yaml").write_text(job["config_yaml"])
+    path = root / "manifest.json"
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    return path
+
+
+def smoke_plan(inputs: dict, output_root: Path, studies: list[str]) -> dict:
+    """Plan one small batch for each profile on the first supplied dataset.
+
+    Parameters
+    ----------
+    inputs : dict
+        Explicit checkpoint mapping and ordered dataset panel.
+    output_root : pathlib.Path
+        Fresh directory for the smoke artifacts.
+    studies : list of str
+        Named comparisons to smoke.
+
+    Returns
+    -------
+    dict
+        Inference plan with debug batch limits.
+    """
+    record = build_plan(
+        {"checkpoints": inputs["checkpoints"], "datasets": inputs["datasets"][:1]}, output_root, studies
+    )
+    for job in record["jobs"]:
+        config = OmegaConf.create(job["config_yaml"])
+        config.loaders.val_batch_size = 8
+        config.debug.enable = True
+        config.debug.limit_predict_batches = 1
+        config_yaml = OmegaConf.to_yaml(config, resolve=True)
+        job["config_yaml"] = config_yaml
+        job["config_sha256"] = hashlib.sha256(config_yaml.encode()).hexdigest()
+    return record
+
+
+def validate_smoke_results(job: dict) -> dict:
+    """Require nonempty predictions and finite metrics from a completed smoke.
+
+    Parameters
+    ----------
+    job : dict
+        Planned smoke task whose inference command completed.
+
+    Returns
+    -------
+    dict
+        Profile, prediction count and decoded metrics.
+    """
+    root = Path(job["destination"]) / "results"
+    predictions = list(root.glob("*_predictions.csv"))
+    metrics = list(root.glob("*_metrics.csv"))
+    if len(predictions) != 1 or len(metrics) != 1:
+        raise RuntimeError(f"Expected one predictions and metrics file: {root}")
+    with predictions[0].open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        raise RuntimeError(f"Smoke produced no predictions: {predictions[0]}")
+    values = {}
+    with metrics[0].open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            representation = row["value"]
+            wrapped = re.fullmatch(r"(?:tensor|np\.float\d+)\(([^,)]+)(?:,.*)?\)", representation)
+            value = float(wrapped.group(1) if wrapped else representation)
+            if not math.isfinite(value):
+                raise RuntimeError(f"Nonfinite smoke metric {row['']}: {representation}")
+            values[row[""]] = value
+    if not values:
+        raise RuntimeError(f"Smoke produced no metrics: {metrics[0]}")
+    return {"profile": job["profile"], "prediction_rows": len(rows), "metrics": values}
+
+
 def verify_input_identity(record: dict, job: dict) -> dict:
     """Require paired comparisons to load the same planned checkpoint and source files."""
     checkpoint = record["checkpoints"][job["variant"]]
@@ -259,18 +352,12 @@ def plan(
     output_root: Annotated[Path, typer.Option()] = Path("logs/ablations/inference/plan"),
     study: Annotated[list[str] | None, typer.Option(help="Repeat for multiple studies; defaults to all.")] = None,
 ) -> None:
-    """Write a reviewable plan; no checkpoint loading, GPU work, or job submission."""
+    """Save resolved configurations and an inference manifest."""
     studies = study or list(PROFILES)
     manifest = build_plan(load_inputs(inputs, studies), output_root, studies)
-    destination = Path(manifest["output_root"])
-    destination.mkdir(parents=True, exist_ok=False)
-    configure_logging(destination / "plan.log")
-    for job in manifest["jobs"]:
-        job_directory = Path(job["destination"])
-        job_directory.mkdir(parents=True)
-        (job_directory / "config.yaml").write_text(job["config_yaml"])
-    (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    logger.info("Planned {} evaluations: {}", len(manifest["jobs"]), destination / "manifest.json")
+    path = write_plan(manifest)
+    configure_logging(path.parent / "plan.log")
+    logger.info("Planned {} evaluations: {}", len(manifest["jobs"]), path)
 
 
 @app.command()

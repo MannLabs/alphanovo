@@ -10,7 +10,6 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.inference import deferred
 from experiments.ablations.inference import run as inference_runner
 from experiments.ablations.run import TARGET_STEPS
 
@@ -132,19 +131,19 @@ def pilot(spec: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> N
         inference_runner.build_plan(inputs, output_root / "full", settings["studies"]), settings.get("selectors")
     )
     profiles = {job["profile"] for job in full["jobs"]}
-    smoke = deferred.smoke_plan(inputs, output_root / "smoke", settings["studies"])
+    smoke = inference_runner.smoke_plan(inputs, output_root / "smoke", settings["studies"])
     smoke = select_jobs(
         smoke, [{"profile": profile, "dataset": inputs["datasets"][0]["name"]} for profile in sorted(profiles)]
     )
     verify_checkpoint_identity(checkpoint, provenance["source"])
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "pilot.log")
-    full_manifest = deferred.write_plan(full)
-    smoke_manifest = deferred.write_plan(smoke)
+    full_manifest = inference_runner.write_plan(full)
+    smoke_manifest = inference_runner.write_plan(smoke)
     results = []
     for job in smoke["jobs"]:
         inference_runner.run(manifest=smoke_manifest, index=job["index"], execute=True)
-        results.append(deferred.validate_smoke_results(job))
+        results.append(inference_runner.validate_smoke_results(job))
     verify_checkpoint_identity(checkpoint, provenance["source"])
     (output_root / "pilot.json").write_text(
         json.dumps(
