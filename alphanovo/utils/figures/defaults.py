@@ -52,12 +52,6 @@ class PlotSettings:
 
     A module-level :data:`plot_settings` instance is created on import and used
     as the default configuration throughout the figure toolkit.
-
-    Example
-    -------
-    >>> from alphanovo.utils.figures.defaults import plot_settings
-    >>> plot_settings.font_sizes["large"]
-    7
     """
 
     def __init__(self):
