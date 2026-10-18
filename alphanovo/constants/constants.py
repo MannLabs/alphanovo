@@ -7,6 +7,10 @@ import yaml
 from alphabase.constants.aa import aa_formula
 from alphabase.constants.modification import MOD_MASS
 
+MODIFICATION_TERMINI = frozenset(
+    name.rsplit("@", 1)[1].rsplit("^", 1)[-1] for name in MOD_DF["mod_name"] if name.endswith(("_N-term", "_C-term"))
+)
+
 # Load vocabulary configuration
 VOCABULARY = {}
 vocabulary_path = os.path.join(os.path.dirname(__file__), "vocabulary.yaml")
