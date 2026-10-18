@@ -5,6 +5,7 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+import math
 from collections.abc import Sequence
 from itertools import takewhile
 from typing import ClassVar, cast
@@ -110,6 +111,15 @@ class Alphabet:
                 if modification.residue is None and modification.position == -1
             ],
             dtype=torch.long,
+        )
+        self._n_term_mod_indices = frozenset(self.possible_n_term_mod_tokens.tolist())
+        self._c_term_mod_indices = frozenset(self.possible_c_term_mod_tokens.tolist())
+        self._terminal_mod_indices = self._n_term_mod_indices | self._c_term_mod_indices
+        self._n_term_residue_indices = frozenset(
+            token for token, name in self.idx_to_tok.items() if "^" in name and "_N-term" in name
+        )
+        self._c_term_residue_indices = frozenset(
+            token for token, name in self.idx_to_tok.items() if "^" in name and "_C-term" in name
         )
 
     @staticmethod
@@ -754,6 +764,58 @@ class Alphabet:
             return (padded, mask) if return_mask else padded
 
         raise TypeError("tokens must be a Tensor or list of Tensors")
+
+    def get_residue_masses(self, tokens: Sequence[int]) -> list[float]:
+        """Convert peptide token IDs to full-precision residue masses.
+
+        Generic N- and C-terminal modification deltas fold into the first and
+        last residue. Residue-specific terminal tokens already include their
+        residue mass and must occupy their declared terminus.
+
+        Parameters
+        ----------
+        tokens : collections.abc.Sequence[int]
+            Peptide token IDs in N-to-C order.
+
+        Returns
+        -------
+        list[float]
+            Residue masses without water or charge contributions. Unknown and
+            misplaced terminal tokens retain NaN masses. A terminal-only
+            sequence returns a single NaN; empty or framing-only input returns
+            an empty list. Token identities and annotations are preserved.
+
+        Notes
+        -----
+        PAD, CLS, EOS, and MASK tokens are filtered wherever they occur. Callers
+        interpreting native emissions must first select the emitted prefix and
+        map unresolved tokens according to their input contract. Nonempty NaN
+        masses let metrics retain invalid emitted predictions in denominators.
+        """
+        row = [token for token in tokens if token == self.unk_idx or token not in self.special_indices]
+        if not row:
+            return []
+        start, end = 0, len(row)
+        while start < end and row[start] in self._n_term_mod_indices:
+            start += 1
+        while end > start and row[end - 1] in self._c_term_mod_indices:
+            end -= 1
+        if start == end:
+            return [float("nan")]
+        masses = [
+            float("nan")
+            if (
+                token == self.unk_idx
+                or token in self._terminal_mod_indices
+                or (token in self._n_term_residue_indices and index != start)
+                or (token in self._c_term_residue_indices and index != end - 1)
+            )
+            else float(self.idx_to_mass[token])
+            for index, token in enumerate(row[start:end], start=start)
+        ]
+        masses[0] += sum(self.idx_to_mass[token] for token in row[:start])
+        masses[-1] += sum(self.idx_to_mass[token] for token in row[end:])
+        return masses
 
     def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
         """Calculate precursor m/z for a batch of token sequences.
