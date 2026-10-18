@@ -43,19 +43,30 @@ def _get_mass_shift(mod_name: str) -> float:
     return mass_shift
 
 
+def _normalized_n_terminal_residue_site(sequence: str, mod_name: str, site: int) -> int:
+    """Accept site 0 or 1 for a modification of the first residue."""
+    residue = mod_name.split("@", 1)[-1].split("^", 1)[0]
+    if not sequence.startswith(residue) or site not in {0, 1}:
+        raise ValueError(f"Modification '{mod_name}' requires the first residue to be {residue}")
+    return 1
+
+
+def _normalized_c_terminal_residue_site(sequence: str, mod_name: str, site: int) -> int:
+    """Accept site -1 or the final residue's index for its modification."""
+    residue = mod_name.split("@", 1)[-1].split("^", 1)[0]
+    last_site = len(sequence)
+    if not sequence.endswith(residue) or site not in {-1, last_site}:
+        raise ValueError(f"Modification '{mod_name}' requires the last residue to be {residue}")
+    return last_site
+
+
 def _normalized_modification_site(sequence: str, mod_name: str, site: int) -> int:
-    """Validate placement before exporting every required annotation."""
+    """Normalize residue-terminal aliases and validate annotation placement."""
     location = mod_name.split("@", 1)[-1]
     if location.endswith("^Any_N-term"):
-        residue = location.split("^", 1)[0]
-        if not sequence.startswith(residue) or site not in {0, 1}:
-            raise ValueError(f"Modification '{mod_name}' requires the first residue to be {residue}")
-        return 1
+        return _normalized_n_terminal_residue_site(sequence, mod_name, site)
     if location.endswith("^Any_C-term"):
-        residue = location.split("^", 1)[0]
-        if not sequence.endswith(residue) or site not in {-1, len(sequence)}:
-            raise ValueError(f"Modification '{mod_name}' requires the last residue to be {residue}")
-        return len(sequence)
+        return _normalized_c_terminal_residue_site(sequence, mod_name, site)
     if location.endswith("N-term"):
         if site != 0:
             raise ValueError(f"Modification '{mod_name}' requires N-terminal site 0")

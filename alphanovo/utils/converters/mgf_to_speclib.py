@@ -194,6 +194,7 @@ class MGFParser(BaseSpectrumConverter):
             params = spectrum.get("params", {})
             sequence = params.get("seq")
             if sequence:
+                # Invalid reference labels must abort conversion rather than silently drop spectra.
                 aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
             else:
                 aa_sequence = ""
