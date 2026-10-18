@@ -40,6 +40,7 @@ require baseline annotations to fit AlphaNovo's training alphabet.
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
 
 Keep the PTM benchmark and the complete Figure 2 dependency chain active in this benchmark worktree.
+Generate benchmark tables and figure bundles directly; do not add a separate HTML report.
 Other HLA analyses belong in separate source archives outside the worktree, not active versioned workflows. Do not commit those archives.
 Preserve the reference preparation, inference, scoring, and motif/core support required by Figure 2.
 
