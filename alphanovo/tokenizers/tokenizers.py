@@ -766,7 +766,7 @@ class Alphabet:
         raise TypeError("tokens must be a Tensor or list of Tensors")
 
     def get_residue_masses(self, tokens: Sequence[int]) -> list[float]:
-        """Convert peptide token IDs to full-precision residue masses.
+        """Convert peptide token IDs to residue masses.
 
         Generic N- and C-terminal modification deltas fold into the first and
         last residue. Residue-specific terminal tokens already include their
