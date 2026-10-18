@@ -161,8 +161,6 @@ class MGFParser(BaseSpectrumConverter):
         cls,
         file_path: Path,
         output_folder: Path,
-        *,
-        accept_malformed_pyroglu: bool = False,
     ) -> int:
         """Process a single MGF file and save the result.
 
@@ -172,23 +170,15 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
-        accept_malformed_pyroglu : bool, optional
-            Parse legacy terminal ``-145.085``/``-147.053`` pyro-Glu encodings.
-
         Returns
         -------
         int
             Number of processed spectra
 
-        Notes
-        -----
-        Invalid spectrum data stops conversion before writing the output file in either
-        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
-
-        Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
-        search-engine assignments can differ. Conversion preserves ``CHARGE``
-        as ``charge`` and ``PEPMASS`` as ``precursor_mz``. An absent ``CHARGE``
-        remains missing as ``NaN`` in HDF.
+        Raises
+        ------
+        ValueError
+            Invalid peptide annotations abort conversion before writing HDF.
         """
         mode = ConversionMode(mode)
         precursor_list = []
@@ -202,12 +192,14 @@ class MGFParser(BaseSpectrumConverter):
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             params = spectrum.get("params", {})
-            scan_value = str(params.get("scans", params.get("title", spectrum_index)))
-            scan_id = cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
-            label = cls.label_columns(
-                sequence, mode=mode, source=str(file_path), spectrum=f"{scan_id} (index {spectrum_index})"
-            )
+            if sequence:
+                aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+            else:
+                aa_sequence = ""
+                mods = []
+                mod_sites = []
+                n_aa = 0
 
             try:
                 isolation_window = cls._extract_isolation_window_info(params)
@@ -215,19 +207,8 @@ class MGFParser(BaseSpectrumConverter):
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
-                sequence = params.get("seq")
                 scan_value = str(params.get("scans", params.get("title", "")))
                 scan_id = cls._parse_scan_number(scan_value, spectrum_index)
-                if sequence:
-                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(
-                        sequence,
-                        accept_malformed_pyroglu=accept_malformed_pyroglu,
-                    )
-                else:
-                    aa_sequence = ""
-                    mods = []
-                    mod_sites = []
-                    n_aa = 0
 
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
@@ -239,7 +220,9 @@ class MGFParser(BaseSpectrumConverter):
 
                 precursor_data = {
                     "charge": charge,
+                    "charge_observed": charge,
                     "precursor_mz": precursor_mz,
+                    "precursor_mz_observed": precursor_mz,
                     "rt": rt,
                     **label,
                     "flat_frag_start_idx": fragment_start_idx,

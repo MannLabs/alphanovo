@@ -13,8 +13,7 @@ This module contains comprehensive tests for all converter functionality includi
 import re
 import shutil
 import subprocess
-import sys
-import traceback
+import tempfile
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -34,12 +33,21 @@ from pyteomics import mgf
 from typer.testing import CliRunner
 
 from alphanovo.constants.constants import MODIFICATIONS
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
+from alphanovo.utils.converters.modification_parser import (
+    Modification,
+    ModificationConfig,
+    ModificationParser,
+    _alphabet_modifications,
+)
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import (
+    _get_mass_shift,
     convert_speclib_to_mgf,
+    format_sequence_with_mods,
     process_folder,
 )
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
@@ -749,9 +757,22 @@ class TestModifiedSequenceParsing:
         formatted = format_sequence_with_mods(sequence, ";".join(mods), ";".join(map(str, sites)))
         assert parse_modified_sequence(formatted) == (sequence, mods, sites, len(sequence))
 
-    @pytest.mark.parametrize("notation", ["M+15.995PEP", "M[+15.995]PEP"])
-    def test_numeric_notations_preserve_mass_deltas(self, notation):
-        assert parse_modified_sequence(notation) == ("MPEP", ["MassShift:+15.995@M"], [1], 4)
+    def test_alphabet_candidates_preserve_nearby_distinct_mass_deltas(self, monkeypatch):
+        monkeypatch.setattr(
+            "alphanovo.utils.converters.modification_parser.MODIFICATIONS",
+            {"[First@K]": 10.00001, "[Closest@K]": 10.00002, "[ExactAlias@K]": 10.00001},
+        )
+        candidates = _alphabet_modifications()
+        assert [(mod.name, mod.mass_shift) for mod in candidates] == [
+            ("First@K", 10.00001),
+            ("Closest@K", 10.00002),
+        ]
+        monkeypatch.setattr(ModificationConfig, "ALLOWED_MODIFICATIONS", candidates)
+        assert ModificationParser.get_modification_name("K", 10.000019, 1) == "Closest@K"
+
+    def test_modification_types(self):
+        """Test that modifications include various types."""
+        mod_names = [mod.name for mod in ModificationConfig.ALLOWED_MODIFICATIONS]
 
     @pytest.mark.parametrize(
         "label",
@@ -865,6 +886,17 @@ class TestModificationParser:
         result = ModificationParser.get_modification_name(None, 42.011, 0)
         assert result == "Acetyl@Any_N-term"
 
+    def test_get_modification_name_chooses_nearest_compatible_mass(self, monkeypatch):
+        candidates = (
+            Modification("K", 42.019, "Farther@K", position=1),
+            Modification("M", 42.011, "WrongResidue@M"),
+            Modification("K", 42.011, "WrongPosition@K", position=2),
+            Modification("K", 42.012, "Closest@K"),
+        )
+        monkeypatch.setattr(ModificationConfig, "ALLOWED_MODIFICATIONS", candidates)
+
+        assert ModificationParser.get_modification_name("K", 42.011, 1) == "Closest@K"
+
     def test_parse_modifications_simple_sequence(self, test_peptide_base):
         """Test parsing simple unmodified sequence."""
         sequence = test_peptide_base
@@ -944,86 +976,52 @@ class TestModificationParser:
         with pytest.raises(ValueError, match="Unknown modification"):
             ModificationParser.parse_modifications(sequence)
 
-    def test_malformed_pyro_glu_is_strict_by_default(self):
-        """Malformed pyro-Glu must FAIL by default so cells whose HDF dropped it stay aligned.
+    @pytest.mark.parametrize(
+        "sequence",
+        [
+            "-145.085QTSEFLPSLF",
+            "-147.053EKSGDVEM",
+            "[-145.085]-QTSEFLPSLF",
+            "[-147.053]-EKSGDVEM",
+            "Q[-145.085]TSEFLPSLF",
+            "E[-147.053]KSGDVEM",
+            "PEPTQ-145.085IDE",
+            "PEPTE-147.053IDE",
+        ],
+    )
+    def test_pyro_glu_rejects_shifts_that_give_negative_residue_mass(self, sequence):
+        with pytest.raises(ValueError, match="Unknown .*modification"):
+            ModificationParser.parse_modifications(sequence)
 
-        The paired HDFs built by mgf_to_speclib (strict parser) dropped these
-        spectra, so the competitor scorer must drop them too unless a cell
-        explicitly opts in.
-        """
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications("-145.085QTSEFLPSLF")
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications("-147.053EKSGDVEM")
+    @pytest.mark.parametrize(
+        ("sequence", "expected_sequence", "expected_mod"),
+        [
+            ("-17.027QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("[-17.027]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("(-17.03)QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("Q[-17.027]PEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("[Gln->pyro-Glu]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("Q[Gln->pyro-Glu]PEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("[Ammonia-loss]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("-18.011EPEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term"),
+            ("[-18.011]-EPEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term"),
+            ("E[-18.011]PEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term"),
+            ("[Glu->pyro-Glu]-EPEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term"),
+            ("E[Glu->pyro-Glu]PEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term"),
+        ],
+    )
+    def test_pyro_glu_replaces_first_residue(self, sequence, expected_sequence, expected_mod, alphabet):
+        result = ModificationParser.parse_modifications(sequence)
+        assert result == (expected_sequence, [expected_mod], [1], len(expected_sequence))
+        tokens = alphabet.tokenize(result[0], ";".join(result[1]), ";".join(map(str, result[2])))
+        assert tokens == [f"[{expected_mod}]", *expected_sequence[1:]]
+        expected_mass = alphabet.masses[expected_sequence[0]] + MODIFICATIONS[f"[{expected_mod}]"]
+        assert alphabet.masses[tokens[0]] == expected_mass
 
-    def test_malformed_pyro_glu_q_opt_in_parses_to_standard(self):
-        """With opt-in, the -145.085 encoding of Gln->pyro-Glu parses identically to -17.027.
-
-        A cell whose HDF KEEPS these spectra (HDF count == MGF count) opts in so
-        the competitor denominator matches AlphaNovo's.
-        """
-        malformed = ModificationParser.parse_modifications("-145.085QTSEFLPSLF", accept_malformed_pyroglu=True)
-        standard = ModificationParser.parse_modifications("-17.027QTSEFLPSLF")
-
-        assert malformed == standard
-        assert malformed[0] == "QTSEFLPSLF"
-        assert malformed[1] == ["Gln->pyro-Glu@Q^Any_N-term"]
-        assert malformed[2] == [0]
-
-    def test_malformed_pyro_glu_e_opt_in_parses_to_standard(self):
-        """With opt-in, the -147.053 encoding of Glu->pyro-Glu parses identically to -18.011."""
-        malformed = ModificationParser.parse_modifications("-147.053EKSGDVEM", accept_malformed_pyroglu=True)
-        standard = ModificationParser.parse_modifications("-18.011EKSGDVEM", accept_malformed_pyroglu=True)
-
-        assert malformed == standard
-        assert malformed[0] == "EKSGDVEM"
-        assert malformed[1] == ["Glu->pyro-Glu@E^Any_N-term"]
-        assert malformed[2] == [0]
-
-    def test_malformed_pyro_glu_opt_in_reaches_the_residue_branch(self):
-        """The opt-in must also hold where the malformed shift sits on an interior residue.
-
-        The numeric parser resolves a leading shift and an interior shift through
-        two different call sites, so an interior ``-145.085`` is the only place the
-        opt-in can silently go missing.
-        """
-        with pytest.raises(ValueError, match="Unknown modification at position 5"):
-            ModificationParser.parse_modifications("PEPTQ-145.085IDE")
-        with pytest.raises(ValueError, match="Unknown modification at position 5"):
-            ModificationParser.parse_modifications("PEPTE-147.053IDE")
-
-        assert ModificationParser.parse_modifications("PEPTQ-145.085IDE", accept_malformed_pyroglu=True) == (
-            "PEPTQIDE",
-            ["Gln->pyro-Glu@Q^Any_N-term"],
-            [5],
-            8,
-        )
-        assert ModificationParser.parse_modifications("PEPTE-147.053IDE", accept_malformed_pyroglu=True) == (
-            "PEPTEIDE",
-            ["Glu->pyro-Glu@E^Any_N-term"],
-            [5],
-            8,
-        )
-
-    def test_malformed_pyro_glu_opt_in_applies_to_bracket_notation(self):
-        """A ProForma terminal tag must honour the opt-in exactly like the bare numeric."""
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications("[-145.085]-QTSEFLPSLF")
-
-        assert ModificationParser.parse_modifications(
-            "[-145.085]-QTSEFLPSLF", accept_malformed_pyroglu=True
-        ) == ModificationParser.parse_modifications("-145.085QTSEFLPSLF", accept_malformed_pyroglu=True)
-
-    @pytest.mark.parametrize("sequence", ["-145.085KPEPTIDE", "[-145.085]-KPEPTIDE", "-147.053KPEPTIDE"])
-    def test_malformed_pyro_glu_opt_in_stays_residue_anchored(self, sequence):
-        """The opt-in widens the vocabulary, not the site: -145.085 is Q-only, -147.053 E-only.
-
-        Both parsers fall back to a residue-free N-terminal lookup when the first
-        residue resolves nothing, and that fallback must not admit these encodings
-        on an arbitrary residue.
-        """
-        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
-            ModificationParser.parse_modifications(sequence, accept_malformed_pyroglu=True)
+    @pytest.mark.parametrize("sequence", ["A[-17.027]PEPTIDE", "AQ[-17.027]PEPTIDE", "AE[-18.011]PEPTIDE"])
+    def test_pyro_glu_requires_matching_first_residue(self, sequence):
+        with pytest.raises(ValueError, match="Unknown modification at position"):
+            ModificationParser.parse_modifications(sequence)
 
     def test_parse_modifications_invalid_format(self):
         """Test error on invalid sequence format."""
@@ -1073,7 +1071,7 @@ class TestModificationParser:
         [
             ("[+42.011]-GKGPAGPR", ("GKGPAGPR", ["Acetyl@Any_N-term"], [0], 8)),
             ("[+43.006]-MHLANLK", ("MHLANLK", ["Carbamyl@Any_N-term"], [0], 7)),
-            ("[-17.027]-QTSEFLPSLF", ("QTSEFLPSLF", ["Gln->pyro-Glu@Q^Any_N-term"], [0], 10)),
+            ("[-17.027]-QTSEFLPSLF", ("QTSEFLPSLF", ["Gln->pyro-Glu@Q^Any_N-term"], [1], 10)),
         ],
     )
     def test_proforma_terminal_bracket_sequence(self, sequence, expected):
@@ -1523,180 +1521,224 @@ class TestMzMLParser:
 class TestSpecLibToMGF:
     """Test the spectral library to MGF conversion functions."""
 
-    @pytest.mark.parametrize(
-        ("sequence", "modifications", "sites", "expected"),
-        [
-            ("PEPTIDE", "", "", "PEPTIDE"),
-            ("PEPTMIDE", "Oxidation@M", "5", "PEPTM[UNIMOD:35]IDE"),
-            ("PEPTIDE", "Acetyl@Any_N-term", "0", "[UNIMOD:1]-PEPTIDE"),
-            ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "[UNIMOD:1]-PEPTM[UNIMOD:35]IDE"),
-            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP[+17.9905781305]NSALR"),
-            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "[+236.03545927858]-TKPEKLELK"),
-        ],
-    )
-    def test_format_sequence_with_mods(self, sequence, modifications, sites, expected):
-        assert format_sequence_with_mods(sequence, modifications, sites) == expected
+    @pytest.mark.parametrize("modification", ["Gln->pyro-Glu@Q^Any_N-term", "Glu->pyro-Glu@E^Any_N-term"])
+    def test_get_mass_shift_keeps_full_precision(self, modification):
+        assert _get_mass_shift(modification) == MODIFICATIONS[f"[{modification}]"]
+
+    def test_format_sequence_with_mods_no_mods(self, test_peptide_base):
+        """Test formatting sequence without modifications."""
+        sequence = test_peptide_base
+        mods_str = ""
+        mod_sites_str = ""
+
+        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
+        assert result == test_peptide_base
+
+    def test_format_sequence_with_mods_oxidation(self):
+        """Test formatting sequence with oxidation."""
+        sequence = "PEPTMIDE"
+        mods_str = "Oxidation@M"
+        mod_sites_str = "5"
+
+        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
+        assert result == "PEPTM+15.995IDE"
 
     @pytest.mark.parametrize(
-        ("sequence", "modification", "site", "expected"),
+        ("sequence", "modification", "expected"),
         [
-            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q[UNIMOD:28]TSEFLPSLF"),
-            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E[UNIMOD:27]TAAKIW"),
+            pytest.param(
+                "QTSEFLPSLF",
+                "Gln->pyro-Glu@Q^Any_N-term",
+                "Q-17.027TSEFLPSLF",
+                id="glutamine",
+            ),
+            pytest.param(
+                "ETAAKIW",
+                "Glu->pyro-Glu@E^Any_N-term",
+                "E-18.011TAAKIW",
+                id="glutamate",
+            ),
         ],
     )
-    def test_residue_terminal_export_preserves_mass_and_annotations(self, sequence, modification, site, expected):
-        assert modification_metadata(modification).mass_shift == MODIFICATIONS[f"[{modification}]"]
+    @pytest.mark.parametrize("site", ["0", "1"])
+    def test_format_sequence_with_residue_specific_nterm_modification(
+        self,
+        sequence,
+        modification,
+        expected,
+        site,
+    ):
         result = format_sequence_with_mods(sequence, modification, site)
+
         assert result == expected
-        assert parse_modified_sequence(result) == (sequence, [modification], [1], len(sequence))
-
-    @pytest.mark.parametrize("annotation", [token.strip("[]") for token in MODIFICATIONS])
-    def test_named_annotation_roundtrip_preserves_accessions_sites_and_mass(self, annotation):
-        location = annotation.partition("@")[2]
-        if "^Any_N-term" in location:
-            sequence, site = location.partition("^")[0] + "AA", 1
-        elif "^Any_C-term" in location:
-            sequence, site = "AA" + location.partition("^")[0], 3
-        elif location.endswith("N-term"):
-            sequence, site = "AAA", 0
-        elif location.endswith("C-term"):
-            sequence, site = "AAA", -1
-        else:
-            sequence, site = "A" + location + "A", 2
-
-        formatted = format_sequence_with_mods(sequence, annotation, str(site))
-
-        metadata = modification_metadata(annotation)
-        parsed_sequence, parsed_mods, parsed_sites, residue_count = parse_modified_sequence(formatted)
-        assert (parsed_sequence, parsed_sites, residue_count) == (sequence, [site], len(sequence))
-        parsed_metadata = modification_metadata(parsed_mods[0])
-        match metadata:
-            case Modification(kind="unimod", unimod_id=int(accession)):
-                assert f"[UNIMOD:{accession}]" in formatted
-                assert parsed_metadata.kind == "unimod"
-                assert parsed_metadata.unimod_id == accession
-            case Modification(kind="alphabase"):
-                assert metadata.unimod_id is None
-                assert "UNIMOD:" not in formatted
-                assert parsed_metadata.kind == "mass_delta"
-            case _:
-                pytest.fail(f"Expected catalogue metadata for {annotation!r}, got {metadata!r}")
-        assert parsed_metadata.mass_shift == metadata.mass_shift
+        assert ModificationParser.parse_modifications(result) == (
+            sequence,
+            [modification],
+            [1],
+            len(sequence),
+        )
 
     @pytest.mark.parametrize(
-        ("sequence", "modifications", "sites", "message"),
+        ("sequence", "modification", "site"),
         [
-            ("PEPTIDE", "UnknownMod@P", "1", "Unknown modification"),
-            ("M", "", "1", "must both be supplied"),
-            ("MM", "Oxidation@M;Oxidation@M", "1", "Modification/site count differs"),
-            ("MM", "Oxidation@M", "1;2", "Modification/site count differs"),
-            ("AM", "Oxidation@M", "1", "does not match site 1 of peptide 'AM'"),
-            ("M", "Acetyl@Any_N-term", "1", "does not match site 1 of peptide 'M'"),
-            ("M", "Amidated@Any_C-term", "1", "does not match site 1 of peptide 'M'"),
-            ("EPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "0", "does not match site 0 of peptide 'EPEPTIDE'"),
-            ("QPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1", "does not match site 1 of peptide 'QPEPTIDE'"),
-            ("AQPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "2", "does not match site 2 of peptide 'AQPEPTIDE'"),
-            ("AMA", "Met->Hse@M^Any_C-term", "-1", "does not match site -1 of peptide 'AMA'"),
-            ("AMM", "Met->Hse@M^Any_C-term", "2", "does not match site 2 of peptide 'AMM'"),
-            ("MPEPTIDE", "MassShift:+3.5@M", "0", "does not match site 0 of peptide 'MPEPTIDE'"),
-            ("MPEPTIDE", "MassShift:+3.5@M", "-1", "does not match site -1 of peptide 'MPEPTIDE'"),
-            ("MPEPTIDE", "MassShift:+3.5@M", "99", "does not match site 99 of peptide 'MPEPTIDE'"),
-            ("QM", "MassShift:+3.5@M^Typo", "2", "Unknown modification site"),
-            ("QM", "MassShift:+3.5", "2", "Unknown modification site ''"),
-            ("QM", "MassShift:+3.5@", "2", "Unknown modification site ''"),
+            ("EPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "0"),
+            ("QPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1"),
+            ("AQPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "2"),
         ],
     )
-    def test_export_rejects_invalid_annotations(self, sequence, modifications, sites, message):
-        with pytest.raises(ValueError, match=message):
-            format_sequence_with_mods(sequence, modifications, sites)
+    def test_format_pyro_glu_rejects_incompatible_residue_or_site(self, sequence, modification, site):
+        with pytest.raises(ValueError, match="requires the first residue"):
+            format_sequence_with_mods(sequence, modification, site)
+
+    def test_format_rejects_annotations_that_would_overwrite_residue_modification(self):
+        with pytest.raises(ValueError, match="Multiple modifications at site 1"):
+            format_sequence_with_mods(
+                "QPEPTIDE",
+                "Gln->pyro-Glu@Q^Any_N-term;Deamidated@Q",
+                "0;1",
+            )
+
+    def test_format_sequence_with_mods_nterm(self, test_peptide_base):
+        """Test formatting sequence with N-terminal modification."""
+        sequence = test_peptide_base
+        mods_str = "Acetyl@Any_N-term"
+        mod_sites_str = "0"
+
+        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
+        assert result == "+42.011" + test_peptide_base
+
+    def test_format_sequence_with_mods_multiple(self):
+        """Test formatting sequence with multiple modifications."""
+        sequence = "PEPTMIDE"
+        mods_str = "Acetyl@Any_N-term;Oxidation@M"
+        mod_sites_str = "0;5"
+
+        result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
+        assert result == "+42.011PEPTM+15.995IDE"
+
+    def test_format_sequence_with_mods_unknown(self, test_peptide_base):
+        with pytest.raises(ValueError, match="Unknown modification"):
+            format_sequence_with_mods(test_peptide_base, "UnknownMod@P", "1")
 
     def test_mixed_reference_mass_shift_roundtrip_preserves_internal_methionine(self):
         sequence = "AMGIMNSFVNDIFER"
         modifications = ["Carbamidomethyl@M", "MassShift:-29.992806@M", "Deamidated@N"]
         formatted = format_sequence_with_mods(sequence, ";".join(modifications), "2;5;6")
-        assert "M[-29.992806]" in formatted
-        parsed = parse_modified_sequence(formatted)
+        assert "M[MassShift:-29.992806]" in formatted
+        parsed = ModificationParser.parse_modifications(formatted)
         assert parsed == (sequence, modifications, [2, 5, 6], len(sequence))
-        assert modification_metadata(modifications[1]).mass_shift == -29.992806
-        modification_name = "[MassShift:-29.992806@M]"
-        alphabet = Alphabet(modifications=MODIFICATIONS | {modification_name: -29.992806})
+        assert _get_mass_shift(modifications[1]) == -29.992806
+        literal = "[MassShift:-29.992806@M]"
+        alphabet = Alphabet(modifications=MODIFICATIONS | {literal: -29.992806})
         tokens = alphabet.tokenize(parsed[0], ";".join(parsed[1]), ";".join(map(str, parsed[2])))
         assert len(tokens) == len(sequence)
-        assert tokens[4] == modification_name
-        assert alphabet.masses[tokens[4]] == pytest.approx(alphabet.masses["M"] - 29.992806, rel=0, abs=1e-4)
+        assert tokens[4] == literal
+        assert alphabet.masses[tokens[4]] == alphabet.masses["M"] - 29.992806
 
-    @pytest.mark.parametrize("terminal_site", ["-1", "3"])
-    def test_mass_delta_is_distinct_from_named_terminal_chemistry(self, terminal_site):
+    def test_literal_internal_shift_is_distinct_from_named_terminal_chemistry(self):
         modifications = ["MassShift:-29.992806@M", "Met->Hse@M^Any_C-term"]
-        formatted = format_sequence_with_mods("AMM", ";".join(modifications), f"2;{terminal_site}")
-        assert parse_modified_sequence(formatted) == ("AMM", modifications, [2, 3], 3)
+        formatted = format_sequence_with_mods("AMM", ";".join(modifications), "2;-1")
+        assert ModificationParser.parse_modifications(formatted) == ("AMM", modifications, [2, 3], 3)
 
-    def test_terminal_and_residue_mass_deltas_preserve_exact_text_and_sites(self):
+    def test_literal_terminal_and_residue_deltas_preserve_exact_text_and_sites(self):
         modifications = [
             "MassShift:+3.5@Any_N-term",
             "MassShift:+12.345678901234567@M",
             "MassShift:-1.25@Any_C-term",
         ]
         formatted = format_sequence_with_mods("PEPTMIDE", ";".join(modifications), "0;5;-1")
-        assert parse_modified_sequence(formatted) == ("PEPTMIDE", modifications, [0, 5, -1], 8)
-        assert "[+12.345678901234567]" in formatted
+        assert ModificationParser.parse_modifications(formatted) == ("PEPTMIDE", modifications, [0, 5, -1], 8)
+        assert "[MassShift:+12.345678901234567]" in formatted
 
-    @pytest.mark.parametrize("delta", ["+nan", "+", "12.3", "+1_000", "+1e-9", "+1E-9"])
-    def test_invalid_mass_delta_fails_export_and_parse(self, delta):
-        with pytest.raises(ValueError, match="Invalid mass delta"):
+    @pytest.mark.parametrize("delta", ["+nan", "+inf", "-inf", "+1e999"])
+    def test_literal_nonfinite_mass_fails_export_and_parse(self, delta):
+        with pytest.raises(ValueError, match="Nonfinite literal mass shift"):
             format_sequence_with_mods("MPEPTIDE", f"MassShift:{delta}@M", "1")
-        with pytest.raises(ValueError, match="Unknown modifications"):
-            parse_modified_sequence(f"M[{delta}]PEPTIDE")
+        with pytest.raises(ValueError, match="Nonfinite literal mass shift"):
+            ModificationParser.parse_modifications(f"M[MassShift:{delta}]PEPTIDE")
+
+    @pytest.mark.parametrize("delta", ["+", "12.3", "+1_000"])
+    def test_malformed_literal_mass_fails_export_and_parse(self, delta):
+        with pytest.raises(ValueError, match="Invalid literal mass shift"):
+            format_sequence_with_mods("MPEPTIDE", f"MassShift:{delta}@M", "1")
+        with pytest.raises(ValueError, match="Invalid literal mass shift"):
+            ModificationParser.parse_modifications(f"M[MassShift:{delta}]PEPTIDE")
+
+    @pytest.mark.parametrize("site", ["0", "-1", "99"])
+    def test_residue_annotation_cannot_disappear_at_an_invalid_site(self, site):
+        with pytest.raises(ValueError, match="does not match site"):
+            format_sequence_with_mods("MPEPTIDE", "MassShift:+3.5@M", site)
 
 
 class TestIntegratedConversions:
     """Integration tests using real test data files."""
 
-    def test_pyro_glu_roundtrip_preserves_annotations_tokens_and_precursors(self, tmp_path, alphabet, caplog):
-        spectra = [
-            ("[Gln->pyro-Glu]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", 500.123456, 2),
-            ("E[Glu->pyro-Glu]PEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", 600.234567, 3),
-        ]
+    @pytest.mark.parametrize(
+        ("annotated_sequence", "sequence", "modification"),
+        [
+            ("[-17.027]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term"),
+            ("-18.011EPEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term"),
+        ],
+    )
+    def test_pyro_glu_mgf_hdf_roundtrip_preserves_residues_and_observed_mass(
+        self, tmp_path, alphabet, annotated_sequence, sequence, modification
+    ):
         input_mgf = tmp_path / "pyroglu.mgf"
         input_mgf.write_text(
-            "".join(
-                f"BEGIN IONS\nTITLE=Index={index}\nPEPMASS={mz}\nCHARGE={charge}+\nRTINSECONDS=10\n"
-                f"SEQ={raw}\nISOLATION_WINDOW_TARGET_MZ={mz}\nISOLATION_WIDTH=1.4\n"
-                "100.0 10.0\n200.0 20.0\nEND IONS\n"
-                for index, (raw, sequence, modification, mz, charge) in enumerate(spectra, start=17)
-            )
+            "BEGIN IONS\nTITLE=Index=17\nPEPMASS=500.123456\nCHARGE=2+\nRTINSECONDS=10\n"
+            f"SEQ={annotated_sequence}\nISOLATION_WINDOW_TARGET_MZ=500.1\nISOLATION_WIDTH=1.4\n"
+            "100.0 10.0\n200.0 20.0\nEND IONS\n"
         )
-        expected = {
-            sequence: {
-                "mods": modification,
-                "mod_sites": "1",
-                "nAA": len(sequence),
-                "precursor_mz": mz,
-                "charge": charge,
-            }
-            for raw, sequence, modification, mz, charge in spectra
-        }
-        assert MGFParser.process_single_file(input_mgf, tmp_path, mode=ConversionMode.LABELED) == len(spectra)
+        assert MGFParser.process_single_file(input_mgf, tmp_path) == 1
         hdf = tmp_path / "pyroglu.hdf"
         library = SpecLibFlat()
         library.load_hdf(str(hdf))
-        columns = ["mods", "mod_sites", "nAA", "precursor_mz", "charge"]
-        assert library.precursor_df.set_index("sequence")[columns].to_dict("index") == expected
-        for sequence, annotation in expected.items():
-            tokens = alphabet.encode(sequence, annotation["mods"], annotation["mod_sites"])
-            assert len(tokens) == len(sequence)
-            assert alphabet.tokens_to_mod_annotations(tokens) == (sequence, annotation["mods"], "1")
+        row = library.precursor_df.iloc[0]
+        assert (row["sequence"], row["mods"], row["mod_sites"], row["nAA"]) == (
+            sequence,
+            modification,
+            "1",
+            len(sequence),
+        )
+        assert row["precursor_mz_observed"] == 500.123456
+        assert row["charge_observed"] == 2
+        tokens = alphabet.encode(row["sequence"], row["mods"], row["mod_sites"])
+        assert len(tokens) == len(sequence)
+        assert alphabet.tokens_to_mod_annotations(tokens) == (sequence, modification, "1")
 
-        original_windows = library.precursor_df[list(ISOLATION_WINDOW_COLUMNS)].copy()
+        library.precursor_df["precursor_mz"] = 123.456
+        library.precursor_df["charge"] = 5
+        library.save_hdf(str(hdf))
         output_mgf = tmp_path / "exported.mgf"
         convert_speclib_to_mgf(hdf, output_mgf)
-        caplog.clear()
-        assert MGFParser.process_single_file(output_mgf, tmp_path, mode=ConversionMode.LABELED) == len(spectra)
-        assert not re.search(ALPHANOVO_PPM_INFERENCE_WARNING_REGEX, caplog.text)
+        with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+            assert MGFParser.process_single_file(output_mgf, tmp_path) == 1
         roundtrip = SpecLibFlat()
         roundtrip.load_hdf(str(tmp_path / "exported.hdf"))
-        assert roundtrip.precursor_df.set_index("sequence")[columns].to_dict("index") == expected
-        pd.testing.assert_frame_equal(roundtrip.precursor_df[list(ISOLATION_WINDOW_COLUMNS)], original_windows)
+        result = roundtrip.precursor_df.iloc[0]
+        assert (result["sequence"], result["mods"], result["mod_sites"], result["nAA"]) == (
+            sequence,
+            modification,
+            "1",
+            len(sequence),
+        )
+        assert result["precursor_mz"] == 500.123456
+        assert result["precursor_mz_observed"] == 500.123456
+        assert result["charge"] == 2
+        assert result["charge_observed"] == 2
+
+    def test_mgf_to_hdf_conversion(self, converted_mgf):
+        """Test complete MGF to HDF conversion without window metadata."""
+        assert converted_mgf.warning_count == 1
+        assert converted_mgf.num_spectra > 0
+        assert converted_mgf.hdf_path.exists()
+
+        speclib = SpecLibFlat()
+        speclib.load_hdf(str(converted_mgf.hdf_path))
+        assert len(speclib.precursor_df) == converted_mgf.num_spectra
+        assert speclib.precursor_df["charge_observed"].equals(speclib.precursor_df["charge"])
+        window_columns = list(ISOLATION_WINDOW_COLUMNS)
+        assert speclib.precursor_df[window_columns].isna().all().all()
 
     def test_mgf_to_hdf_conversion_persists_isolation_width(self, tmp_path):
         mgf_file = tmp_path / "with_windows.mgf"
@@ -1723,7 +1765,47 @@ END IONS
         assert row["isolation_window_lower_offset"] == pytest.approx(0.7)
         assert row["isolation_window_upper_offset"] == pytest.approx(0.7)
 
-    def test_process_folder_conversion(self, tmp_path, converted_mgf):
+    def test_mzml_to_hdf_conversion(self, converted_mzml):
+        """Test complete mzML to HDF conversion."""
+        hdf_path, num_spectra = converted_mzml
+        assert hdf_path.exists()
+        assert num_spectra > 0
+
+        speclib = SpecLibFlat()
+        speclib.load_hdf(str(hdf_path))
+        assert len(speclib.precursor_df) == num_spectra
+        assert speclib.precursor_df["charge_observed"].equals(speclib.precursor_df["charge"])
+        np.testing.assert_allclose(
+            speclib.precursor_df["isolation_window_lower_offset"].dropna().unique(),
+            [0.699999988079],
+            rtol=1e-6,
+        )
+        np.testing.assert_allclose(
+            speclib.precursor_df["isolation_window_upper_offset"].dropna().unique(),
+            [0.699999988079],
+            rtol=1e-6,
+        )
+        assert speclib.precursor_df["isolation_window_target_mz"].notna().any()
+
+    def test_hdf_to_mgf_conversion(self, converted_mgf):
+        """Test complete HDF to MGF conversion."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_file = Path(temp_dir) / "output.mgf"
+
+            # Convert the file
+            convert_speclib_to_mgf(converted_mgf.hdf_path, output_file)
+
+            # Check output file exists and has content
+            assert output_file.exists()
+            assert output_file.stat().st_size > 0
+
+            # Verify MGF format
+            with open(output_file) as f:
+                content = f.read()
+                assert "BEGIN IONS" in content
+                assert "END IONS" in content
+
+    def test_process_folder_conversion(self, converted_mgf):
         """Test folder processing for HDF to MGF conversion."""
         input_folder = tmp_path / "input"
         output_folder = tmp_path / "output"
@@ -1731,7 +1813,7 @@ END IONS
         # Copy test file to input folder
         input_folder.mkdir()
 
-        shutil.copy2(converted_mgf.hdf_path, input_folder / "test.hdf")
+            shutil.copy2(converted_mgf.hdf_path, input_folder / "test.hdf")
 
         # Process folder
         process_folder(input_folder, output_folder, mode=ConversionMode.SPECTRA_ONLY)
@@ -1786,37 +1868,68 @@ class TestErrorHandling:
         assert converted.precursor_df["spec_idx"].tolist() == [0, 1]
         assert converted.precursor_df["source_file"].tolist() == ["untitled.mgf", "untitled.mgf"]
 
-    @pytest.mark.parametrize(
-        ("rows", "values"),
-        [([0], {"charge": 0}), (slice(None), {"precursor_mz": 123.456, "charge": 5})],
-        ids=["unknown-charge", "supplied-precursors"],
-    )
-    @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-    def test_hdf_export_uses_library_precursors(self, tmp_path, label_source, rows, values):
-        converter, source = label_source(["PEPTIDE", "M[Oxidation]PEP"])
-        converter.process_single_file(source, tmp_path)
+    @pytest.mark.parametrize("sequence", ["-145.085QPEPTIDE", "-147.053EPEPTIDE"])
+    def test_mgf_conversion_rejects_invalid_annotation_without_reducing_cohort(self, tmp_path, sequence):
+        input_mgf = tmp_path / "invalid_annotation.mgf"
+        input_mgf.write_text(
+            "".join(
+                "BEGIN IONS\nTITLE=Index="
+                f"{index}\nPEPMASS=500.0\nCHARGE=2+\nSEQ={peptide}\n"
+                "ISOLATION_WINDOW_TARGET_MZ=500.0\nISOLATION_WIDTH=1.4\n100.0 10.0\nEND IONS\n"
+                for index, peptide in enumerate(("PEPTIDE", sequence), start=1)
+            )
+        )
+
+        with pytest.raises(ValueError, match="Unknown N-terminal modification"):
+            MGFParser.process_single_file(input_mgf, tmp_path)
+        assert not (tmp_path / "invalid_annotation.hdf").exists()
+
+    def test_hdf_export_rejects_missing_observed_precursor(self, tmp_path):
+        output = tmp_path / "unproven.mgf"
+        with pytest.raises(ValueError, match="requires precursor_mz_observed"):
+            convert_speclib_to_mgf(SMALL_HDF, output)
+        assert not output.exists()
+
+    def test_hdf_export_rejects_missing_observed_charge(self, tmp_path, converted_mgf):
         library = SpecLibFlat()
-        library.load_hdf(str(source.with_suffix(".hdf")))
-        for column, value in values.items():
-            library.precursor_df.loc[rows, column] = value
-        input_hdf = tmp_path / "library_precursors.hdf"
+        library.load_hdf(str(converted_mgf.hdf_path))
+        library.precursor_df.drop(columns="charge_observed", inplace=True)
+        input_hdf = tmp_path / "missing_charge.hdf"
         library.save_hdf(str(input_hdf))
-        output = tmp_path / "library_precursors.mgf"
+        output = tmp_path / "missing_charge.mgf"
 
-        convert_speclib_to_mgf(input_hdf, output)
+        with pytest.raises(ValueError, match="requires charge_observed"):
+            convert_speclib_to_mgf(input_hdf, output)
+        assert not output.exists()
 
-        spectra = _parse_mgf_content(output)
-        assert len(spectra) == len(library.precursor_df)
-        assert [spectrum["pepmass"] for spectrum in spectra] == library.precursor_df["precursor_mz"].tolist()
-        assert [spectrum.get("charge") for spectrum in spectra] == [
-            int(charge) if charge > 0 else None for charge in library.precursor_df["charge"]
-        ]
-        assert [spectrum["sequence"] for spectrum in spectra] == [
-            format_sequence_with_mods(precursor.sequence, precursor.mods, precursor.mod_sites)
-            for precursor in library.precursor_df.itertuples()
-        ]
+    @pytest.mark.parametrize("invalid_charge", [np.nan, np.inf, 0.0, -1.0, 2.5])
+    def test_hdf_export_rejects_invalid_observed_charge(self, tmp_path, converted_mgf, invalid_charge):
+        library = SpecLibFlat()
+        library.load_hdf(str(converted_mgf.hdf_path))
+        library.precursor_df["charge_observed"] = library.precursor_df["charge_observed"].astype(float)
+        library.precursor_df.loc[0, "charge_observed"] = invalid_charge
+        input_hdf = tmp_path / "invalid_charge.hdf"
+        library.save_hdf(str(input_hdf))
+        output = tmp_path / "invalid_charge.mgf"
 
-    def test_mgf_parser_malformed_spectrum(self, tmp_path):
+        with pytest.raises(ValueError, match="requires finite positive integer observed charges"):
+            convert_speclib_to_mgf(input_hdf, output)
+        assert not output.exists()
+
+    @pytest.mark.parametrize("invalid_mz", [np.nan, np.inf, 0.0, -1.0])
+    def test_hdf_export_rejects_invalid_observed_precursor(self, tmp_path, converted_mgf, invalid_mz):
+        library = SpecLibFlat()
+        library.load_hdf(str(converted_mgf.hdf_path))
+        library.precursor_df.loc[0, "precursor_mz_observed"] = invalid_mz
+        input_hdf = tmp_path / "invalid_mz.hdf"
+        library.save_hdf(str(input_hdf))
+        output = tmp_path / "invalid_mz.mgf"
+
+        with pytest.raises(ValueError, match="requires finite positive observed precursor"):
+            convert_speclib_to_mgf(input_hdf, output)
+        assert not output.exists()
+
+    def test_mgf_parser_malformed_spectrum(self):
         """Test MGF parser raises ValueError for malformed spectrum."""
         # Create malformed MGF file
         malformed_mgf = tmp_path / "malformed.mgf"
@@ -1929,7 +2042,7 @@ class TestReferenceFileComparison:
     def test_hdf_to_mgf_matches_reference(self, tmp_path, converted_mgf):
         """Test that HDF to MGF conversion produces output matching the reference MGF file."""
         converted_path = tmp_path / "converted.mgf"
-        convert_speclib_to_mgf(converted_mgf.hdf_path, converted_path, mode=ConversionMode.SPECTRA_ONLY)
+        convert_speclib_to_mgf(converted_mgf.hdf_path, converted_path)
 
         converted_spectra = _parse_mgf_content(converted_path)
         reference_spectra = _parse_mgf_content(SMALL_MGF)

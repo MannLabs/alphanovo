@@ -1,5 +1,6 @@
 """Export HDF spectral libraries as MGF files."""
 
+import math
 from pathlib import Path
 from typing import Annotated
 
@@ -9,17 +10,126 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.peptides import format_sequence_with_mods
-from alphanovo.utils.converters.labels import ConversionMode
-from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+from alphanovo.constants import MODIFICATIONS
+from alphanovo.utils.converters.modification_parser import _literal_mass_shift
 
 
-def convert_speclib_to_mgf(
-    input_hdf: Path,
-    output_mgf: Path,
-    *,
-    mode: ConversionMode = ConversionMode.LABELED,
-) -> None:
+def _get_mass_shift(mod_name: str) -> float:
+    """Return the mass *delta* for a modification name.
+
+    Parameters
+    ----------
+    mod_name : str
+        Modification name in alphabase format, e.g. ``"Oxidation@M"`` or
+        ``"Acetyl@Any_N-term"``.
+
+    Returns
+    -------
+    float
+        The full-precision declared delta mass (Da).
+
+    Raises
+    ------
+    ValueError
+        If the required annotation is unknown or its mass is nonfinite.
+    """
+
+    mass_shift = _literal_mass_shift(mod_name)
+    if mass_shift is None:
+        mass_shift = MODIFICATIONS.get(f"[{mod_name}]")
+    if mass_shift is None:
+        raise ValueError(f"Unknown modification '{mod_name}' cannot be exported")
+    if not math.isfinite(mass_shift):
+        raise ValueError(f"Nonfinite modification mass for '{mod_name}'")
+    return mass_shift
+
+
+def _normalized_modification_site(sequence: str, mod_name: str, site: int) -> int:
+    """Validate placement before exporting every required annotation."""
+    location = mod_name.split("@", 1)[-1]
+    if location.endswith("^Any_N-term"):
+        residue = location.split("^", 1)[0]
+        if not sequence.startswith(residue) or site not in {0, 1}:
+            raise ValueError(f"Modification '{mod_name}' requires the first residue to be {residue}")
+        return 1
+    if location.endswith("^Any_C-term"):
+        residue = location.split("^", 1)[0]
+        if not sequence.endswith(residue) or site not in {-1, len(sequence)}:
+            raise ValueError(f"Modification '{mod_name}' requires the last residue to be {residue}")
+        return len(sequence)
+    if location.endswith("N-term"):
+        if site != 0:
+            raise ValueError(f"Modification '{mod_name}' requires N-terminal site 0")
+    elif location.endswith("C-term"):
+        if site != -1:
+            raise ValueError(f"Modification '{mod_name}' requires C-terminal site -1")
+    elif site < 1 or site > len(sequence) or sequence[site - 1] != location:
+        raise ValueError(f"Modification '{mod_name}' does not match site {site} of '{sequence}'")
+    return site
+
+
+def _modification_sites(sequence: str, mods: list[str], sites: list[int]) -> dict[int, str]:
+    """Normalize terminal residue annotations without dropping overlapping tags."""
+    site_to_mod = {}
+    for site, mod_name in zip(sites, mods, strict=True):
+        normalized_site = _normalized_modification_site(sequence, mod_name, site)
+        if normalized_site in site_to_mod:
+            raise ValueError(
+                f"Multiple modifications at site {normalized_site} cannot be exported as a single mass delta"
+            )
+        site_to_mod[normalized_site] = mod_name
+    return site_to_mod
+
+
+def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
+    """
+    Formats the sequence string with modifications for the MGF SEQ field.
+
+    Parameters
+    ----------
+    sequence : str
+        The base amino acid sequence.
+    mods_str : str
+        Semicolon-separated string of modification names.
+    mod_sites_str : str
+        Semicolon-separated string of modification site indices (0-based for N-term, 1-based for residues).
+
+    Returns
+    -------
+    str
+        The formatted sequence string for MGF. Rows with explicit ``MassShift``
+        annotations use bracketed tags to preserve their declared mass and site
+        without assigning a chemical identity from a nearby mass.
+    """
+    if not mods_str:
+        if mod_sites_str:
+            raise ValueError("Modification sites were supplied without annotations")
+        return sequence
+
+    mods = mods_str.split(";")
+    sites = [int(s) for s in mod_sites_str.split(";")]
+
+    site_to_mod = _modification_sites(sequence, mods, sites)
+    masses = {site: _get_mass_shift(name) for site, name in site_to_mod.items()}
+    bracketed = -1 in site_to_mod or any(name.startswith("MassShift:") for name in mods)
+    tags = {
+        site: name.partition("@")[0] if name.startswith("MassShift:") else f"{masses[site]:+.17g}"
+        for site, name in site_to_mod.items()
+    }
+    result_sequence = ""
+    if 0 in tags:
+        result_sequence = f"[{tags[0]}]-" if bracketed else f"{masses[0]:+.3f}"
+    for i, residue in enumerate(sequence):
+        position = i + 1
+        result_sequence += residue
+        if position in site_to_mod:
+            result_sequence += f"[{tags[position]}]" if bracketed else f"{masses[position]:+.3f}"
+    if -1 in tags:
+        result_sequence += f"-[{tags[-1]}]"
+    return result_sequence
+
+
+def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     """
     Loads a SpecLibFlat from HDF and writes it to an MGF file.
 
@@ -53,6 +163,23 @@ def convert_speclib_to_mgf(
     mode = ConversionMode(mode)
     precursor_df = mode.apply_labels(speclib.precursor_df, source=str(input_hdf))
     fragment_df = speclib._fragment_df
+    if "precursor_mz_observed" not in precursor_df:
+        raise ValueError(
+            "MGF export requires precursor_mz_observed; rebuild from the acquisition without peptide-derived masses"
+        )
+    if "charge_observed" not in precursor_df:
+        raise ValueError(
+            "MGF export requires charge_observed; rebuild from the acquisition without search-assigned charges"
+        )
+    observed_mzs = precursor_df["precursor_mz_observed"]
+    if any(not math.isfinite(float(mz)) or float(mz) <= 0 for mz in observed_mzs):
+        raise ValueError("MGF export requires finite positive observed precursor m/z values")
+    observed_charges = precursor_df["charge_observed"]
+    if any(
+        not math.isfinite(float(charge)) or float(charge) <= 0 or float(charge) != int(charge)
+        for charge in observed_charges
+    ):
+        raise ValueError("MGF export requires finite positive integer observed charges")
 
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
 
@@ -62,8 +189,8 @@ def convert_speclib_to_mgf(
             total=len(precursor_df),
             desc="Writing MGF entries",
         ):
-            pepmass = precursor["precursor_mz"]
-            charge = precursor["charge"]
+            pepmass = precursor["precursor_mz_observed"]
+            charge = int(precursor["charge_observed"])
             rt = precursor["rt"]
             sequence = precursor["sequence"]
             mods = precursor["mods"]

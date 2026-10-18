@@ -150,8 +150,9 @@ class MzMLParser(BaseSpectrumConverter):
 
         return {
             "precursor_mz": precursor_mz,
-            "precursor_mz_source": precursor_mz_source,
+            "precursor_mz_observed": precursor_mz,
             "charge": charge,
+            "charge_observed": charge,
             "rt": rt,
             "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             "ms_level": ms_level,
