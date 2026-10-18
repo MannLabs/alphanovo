@@ -244,6 +244,7 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
+- Keep manuscript source in its own repository rather than embedding a checkout here.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
 - Stage benchmark rerun source, configuration, inputs, checkpoints, and runtime dependencies in approved shared storage so execution survives removal of a personal worktree.
