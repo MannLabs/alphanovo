@@ -15,23 +15,22 @@ from alphanovo.utils.converters.modification_parser import _literal_mass_shift
 
 
 def _get_mass_shift(mod_name: str) -> float:
-    """Return the mass *delta* for a modification name.
+    """Return a modification's declared delta mass in Da.
 
     Parameters
     ----------
     mod_name : str
-        Modification name in alphabase format, e.g. ``"Oxidation@M"`` or
-        ``"Acetyl@Any_N-term"``.
+        Alphabase annotation, such as ``"Oxidation@M"``, or a literal ``MassShift``.
 
     Returns
     -------
     float
-        The full-precision declared delta mass (Da).
+        Delta mass without rounding.
 
     Raises
     ------
     ValueError
-        If the required annotation is unknown or its mass is nonfinite.
+        If the annotation is unknown or its mass is nonfinite.
     """
 
     mass_shift = _literal_mass_shift(mod_name)
@@ -69,7 +68,7 @@ def _normalized_modification_site(sequence: str, mod_name: str, site: int) -> in
 
 
 def _modification_sites(sequence: str, mods: list[str], sites: list[int]) -> dict[int, str]:
-    """Normalize terminal residue annotations without dropping overlapping tags."""
+    """Map annotations to normalized sites, rejecting overlapping modifications."""
     site_to_mod = {}
     for site, mod_name in zip(sites, mods, strict=True):
         normalized_site = _normalized_modification_site(sequence, mod_name, site)
@@ -82,24 +81,29 @@ def _modification_sites(sequence: str, mods: list[str], sites: list[int]) -> dic
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
-    """
-    Formats the sequence string with modifications for the MGF SEQ field.
+    """Format a peptide and its modification deltas for the MGF ``SEQ`` field.
 
     Parameters
     ----------
     sequence : str
-        The base amino acid sequence.
+        Unmodified amino-acid sequence.
     mods_str : str
-        Semicolon-separated string of modification names.
+        Semicolon-separated modification annotations.
     mod_sites_str : str
-        Semicolon-separated string of modification site indices (0-based for N-term, 1-based for residues).
+        Semicolon-separated sites: 0 for N-terminal, -1 for C-terminal,
+        and one-based residue positions.
 
     Returns
     -------
     str
-        The formatted sequence string for MGF. Rows with explicit ``MassShift``
-        annotations use bracketed tags to preserve their declared mass and site
-        without assigning a chemical identity from a nearby mass.
+        Peptide with numeric deltas. Literal ``MassShift`` annotations and C-terminal
+        tags use brackets to preserve their mass and site; other peptides use
+        bare deltas rounded to three decimal places.
+
+    Raises
+    ------
+    ValueError
+        If annotations, masses, or sites are invalid, or modifications overlap.
     """
     if not mods_str:
         if mod_sites_str:
