@@ -63,10 +63,24 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 ## SLURM jobs
 
+- Apply the two-card reserve only on Hyde. Do not impose a free-card reserve on other systems, including Raven and DAIS; use capacity within each site's rules and effective account/QoS limits.
+- Include eligible MIG slices when expanding GPU work. Size CPU, memory and scratch for their combined load on the node.
+- Base compute feasibility estimates on current user/account fairshare and effective scheduling priority, queue demand and resource limits. State availability assumptions and distinguish GPU-hour cost from elapsed time.
+- On DAIS, assess account/user shares and their weighted fairshare priority contribution before treating idle GPU counts as capacity available to us.
+- Use descriptive job names that identify the stage, cohort or model, and hardware where practical.
 - Poll jobs submitted in the current session while they run. Check GPU utilization,
   per-process VRAM, CPU use, and inference throughput; use measured evidence to
   right-size subsequent submissions or adjust only this session's jobs. For MIG,
   distinguish parent-card telemetry from slice-specific measurements.
+- Before broad inference, report low GPU compute or VRAM use and measure whether
+  larger batches or concurrent independent native processes per GPU improve
+  throughput. Preserve decoding settings; choose batch size and concurrency from
+  measured throughput and CPU/VRAM headroom. Record prediction differences from
+  batch size or GPU execution settings as model behavior; they do not block
+  hardware tuning. Reject settings that fail native execution.
+- Prioritize GPU throughput and VRAM use on remote clusters. Provide enough CPU
+  headroom to feed the GPUs; do not optimize for the smallest CPU request. CPU
+  capacity is a stronger scheduling constraint on Hyde.
 - Never cancel or modify jobs you did not submit.
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
@@ -98,6 +112,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 ## Code style
 
+- In user-facing text, name what entries represent (spectra, PSMs, peptides, samples, runs, etc.). Avoid unqualified "rows"; write the entity directly or qualify it immediately, for example "rows (one per spectrum)". Distinguish unique entities from repeated benchmark entries.
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
 - Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
@@ -127,7 +142,16 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 ## Benchmarking baselines
 
-- Use each baseline's author-recommended inference settings and record the configuration needed to reproduce the comparison.
+- Distinguish demonstrated leakage from unverified independence. Claims of test-based model selection require primary evidence linking checkpoint selection to the evaluated test data; ordinary validation-based selection is not test leakage.
+- Provide one resumable command from validated native outputs through scoring,
+  uncertainty, binding/core calculation, motifs, and Figure 2 rendering; avoid
+  requiring manual job dependency management.
+- Keep baseline setup, environments, launchers, execution helpers and their runtime tests in approved shared storage, outside this repository. Document their location and commands in the benchmark guide. Keep shared input preparation, output adapters, scoring, figures and AlphaNovo inference here.
+- Run RNoVA's author pipeline as supplied. Do not repair its scientific logic to rescue benchmark failures; preserve the native outputs and report native failures explicitly.
+- Use each baseline's author-recommended decoding settings. Tune inference batch size and process count from measured throughput and VRAM use, check prediction changes, and record the selected configuration for reproduction.
+- Keep references with unknown acquisition charge in every denominator as common unavailable rows, including PTM stratum aliases. All models receive the same charge-known subset for native inference; restore blank predictions for unknown-charge rows when scoring. Never substitute search-engine charge assignments.
+- Give headline comparisons the same experimental precursor inputs. Keep search-assigned peptide masses and labels out of model inputs; report additional instrument metadata or author-prescribed search assistance as explicit experimental conditions.
+- Use isolation-window constrained decoding for AlphaNovo benchmark runs with complete, independently acquired window metadata; keep ppm decoding as a separately declared condition. Document explicitly approved source-specific ppm exceptions; keep other sources in window mode.
 - Use native model adapters and saved vocabulary semantics with shared PTM-aware scoring; preserve reference chemistry, spectrum alignment, cohorts, denominators, and task completion.
 - Keep validation and test evidence distinct, and do not use benchmark reference labels to tune discovery methods.
 - Keep provenance lightweight and validation focused on scientific correctness and operational safety, not descriptive bookkeeping. Rebuild affected caches explicitly when inputs or scoring semantics change.
@@ -221,6 +245,7 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
+- Stage benchmark rerun source, configuration, inputs, checkpoints, and runtime dependencies in approved shared storage so execution survives removal of a personal worktree.
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
 
 ## Figures
