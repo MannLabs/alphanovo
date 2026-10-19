@@ -113,6 +113,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Reserve "publish" for papers, articles, or artifacts released on a public platform. Name local and internal operations with concrete verbs such as write, save, export, copy, apply, install, or log.
+- Use "benchmark" for benchmark datasets and evaluations; avoid the vague term "cell" in new or changed names.
 - Add meaningful assertions in functions you change, checking preconditions, postconditions, and forbidden states where useful, preferably at function entry and exit. Avoid trivial checks and unrelated assertion sweeps.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
@@ -208,6 +209,7 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Keep manuscript source in its own repository rather than embedding a checkout here.
+- Keep campaign-specific benchmark scripts in one canonical source directory on the pool. Use Git history for prior versions rather than retaining full versioned source archives.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
