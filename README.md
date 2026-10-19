@@ -113,10 +113,17 @@ Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and
 normalized count because there are no cleavage sites.
 
-For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
-GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
-checkpoint, input directory, output directory, and run tag as its first four
-arguments.
+For metrics per input file, use `scripts/evaluate_per_file.py`. Submit it with the
+shared DAIS GPU launcher using:
+
+```bash
+uv run python -m alphanovo.cli.submit joint_eval -- \
+  --checkpoint outputs/checkpoints/model.ckpt --peak-dir data/evaluation \
+  --output-csv outputs/evaluation/metrics.csv --predictions-dir outputs/evaluation/predictions
+```
+
+This recipe uses greedy decoding. Append `--override model.prediction_method=constrained
+--override model.n_beams=5` for constrained decoding.
 
 ## Spectrum conversion
 

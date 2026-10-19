@@ -21,14 +21,12 @@ inference_dataset=("nine_sp_filtered", "nine_sp_unfiltered")
 # Launch job for 1000 peaks model only
 for i in {0..4}; do
     for dataset in ${inference_dataset[@]}; do
-        .venv/bin/python experiments/species_benchmark/nine_species_benchmark.py \
+        uv run --no-sync python experiments/species_benchmark/nine_species_benchmark.py \
             logs.wandb.enable=false \
             inference.model.checkpoint=${checkpoints[$i]} \
             preprocessing.n_peaks=${peaks[$i]} \
-            inference.compute.submitit.partition=p.hpcl93 \
-            inference.compute.submitit.folder=logs/inference/nine_species_${dataset}_n_peaks_${peaks[$i]} \
-            inference.compute.submitit.gres=gpu:1 \
-            inference.compute.submitit.job_name=nine_species_${dataset}_n_peaks_${peaks[$i]} \
+            inference.compute.resources.submitit_folder=logs/inference/nine_species_${dataset}_n_peaks_${peaks[$i]}/%j \
+            inference.compute.resources.name=nine_species_${dataset}_n_peaks_${peaks[$i]} \
             inference=${dataset} \
             inference.results.path=/fs/pool/pool-mann-borgwardt/alphanovo/inference/debug/${dataset}/n_peaks_${peaks[$i]}/ \
             inference.results.filename=${dataset}_n_peaks_${peaks[$i]}_results.csv \

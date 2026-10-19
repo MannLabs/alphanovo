@@ -5,7 +5,6 @@ from typing import Any
 
 import hydra
 import pandas as pd
-import submitit
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
@@ -14,21 +13,7 @@ from tqdm import tqdm
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import Results
-
-
-def setup_executor(config: DictConfig) -> submitit.AutoExecutor:
-    """Setup the executor for the nine species benchmark."""
-    executor = submitit.AutoExecutor(folder=config.inference.compute.submitit.folder)
-    executor.update_parameters(
-        slurm_array_parallelism=config.inference.compute.submitit.array_parallelism,
-        cpus_per_task=config.inference.compute.submitit.cpus_per_task,
-        mem_gb=config.inference.compute.submitit.mem_gb,
-        timeout_min=config.inference.compute.submitit.timeout_min,
-        slurm_job_name=config.inference.compute.submitit.job_name,
-        slurm_partition=config.inference.compute.submitit.partition,
-        slurm_gres=config.inference.compute.submitit.gres,
-    )
-    return executor
+from alphanovo.utils.submitit import submitit_executor
 
 
 def evaluate_species(
@@ -80,7 +65,14 @@ def main(config: DictConfig) -> None:
         raise ValueError(f"Invalid model checkpoint path: {checkpoint_path}")
 
     model_controller = ModelController(config)
-    executor = setup_executor(config)
+    launcher = hydra.compose(
+        config_name="inference",
+        overrides=[f"hydra/launcher={config.inference.compute.launcher}"],
+        return_hydra_config=True,
+    ).hydra.launcher
+    launcher = OmegaConf.merge(launcher, config.inference.compute.resources)
+    assert launcher.gpus_per_node == 1, "species inference requires one GPU per task"
+    executor = submitit_executor(launcher)
     results_by_species = {}
 
     with executor.batch():
