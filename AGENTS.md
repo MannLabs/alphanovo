@@ -209,7 +209,7 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Keep manuscript source in its own repository rather than embedding a checkout here.
-- Keep campaign-specific benchmark scripts in one canonical source directory on the pool. Use Git history for prior versions rather than retaining full versioned source archives.
+- Keep campaign-specific inference logistics (launchers, scheduling, transfers, monitoring, runtime setup, hardware tuning and campaign registry generation) in the benchmarking archive on the pool, outside this repository. Keep reusable dataset preparation and evaluation contracts in the repository. Use Git history for prior versions rather than retaining full versioned source archives.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
