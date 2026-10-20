@@ -1,0 +1,53 @@
+# Run from the repository root with:
+# uv run python -m experiments.metaproteomics_explorations.figure5_workflow run --config path/to/figure5.yaml
+# Cohort CSV columns: sample,group,injection,prediction_csv,mzml.
+# Groups: Technical, Workflow, Intra, Inter. Only Technical rows have injection 1..12.
+cohort: ???
+output_root: ???
+scratch_root: /scratch/figure5-${oc.env:USER}
+
+references:
+  microbial: ???
+  human: ???
+  contaminant: ???
+  uhgp100: ???
+  uniref100: ???
+taxonomy:
+  nodes: ???
+  names: ???
+  merged: ???
+  deleted: ???
+linkage:
+  uhgp90: ???
+  uhgp100: ???
+food_catalogue: ???
+
+search:
+  workflow: ???
+  parameters: ???
+  experiment: figure5
+tools:
+  fragpipe: ???
+  tools_folder: ???
+  msfragger: ???
+  java_home: ???
+  philosopher: ???
+  svg_renderer: ???
+
+# These limits apply to the whole stage, including native inventory workers.
+# Select values matching the allocation and input sizes before submission.
+resources:
+  cpus: ???
+  memory_gb: ???
+  workers: ???
+  ram_gb: ???
+  timeout_minutes: ???
+  inventory_workers: ???
+  inventory_heap_gb: ???
+  native_threads: 1
+  reference_partitions: ???
+  owner_block_size: ???
+
+slurm:
+  partition: p.hpcl94c
+  account: null
