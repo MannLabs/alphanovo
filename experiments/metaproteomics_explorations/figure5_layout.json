@@ -1,0 +1,275 @@
+{
+  "food_group_order": [
+    "plant",
+    "animal"
+  ],
+  "food_named": {
+    "animal": {
+      "display_rows": [
+        {
+          "food_name": "Chicken",
+          "member_taxids": [
+            9031
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Pig",
+          "member_taxids": [
+            9823
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Red swamp crayfish",
+          "member_taxids": [
+            6728
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Cattle",
+          "member_taxids": [
+            9913
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "European eel",
+          "member_taxids": [
+            7936
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Whiteleg shrimp",
+          "member_taxids": [
+            6689
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Green mud crab",
+          "member_taxids": [
+            85552
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Common cuttlefish",
+          "member_taxids": [
+            6610
+          ],
+          "represented_species": 1
+        }
+      ]
+    },
+    "plant": {
+      "display_rows": [
+        {
+          "food_name": "Oat",
+          "member_taxids": [
+            4498
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Sesame",
+          "member_taxids": [
+            4182
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Pea",
+          "member_taxids": [
+            3888
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Poppy",
+          "member_taxids": [
+            3469
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Cacao",
+          "member_taxids": [
+            3641
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Faba bean",
+          "member_taxids": [
+            3906
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Brazil nut",
+          "member_taxids": [
+            3645
+          ],
+          "represented_species": 1
+        },
+        {
+          "food_name": "Buckwheat",
+          "member_taxids": [
+            3617
+          ],
+          "represented_species": 1
+        }
+      ]
+    }
+  },
+  "main": {
+    "dimensions_mm": [
+      183,
+      123.42827088684503
+    ],
+    "panels_mm": {
+      "assignment": [
+        36.6,
+        49
+      ],
+      "heldout": [
+        36.6,
+        49
+      ],
+      "workflow": [
+        36.6,
+        38.92827088684503
+      ],
+      "composition": [
+        36.6,
+        38.92827088684503
+      ],
+      "resolution": [
+        36.6,
+        31.5
+      ],
+      "foods": [
+        36.6,
+        31.5
+      ],
+      "taxonomy": [
+        109.8,
+        117.5
+      ]
+    },
+    "placements_mm": {
+      "assignment": [
+        0,
+        0,
+        36.6,
+        49
+      ],
+      "heldout": [
+        36.6,
+        0,
+        36.6,
+        49
+      ],
+      "workflow": [
+        0,
+        51,
+        36.6,
+        38.92827088684503
+      ],
+      "composition": [
+        36.6,
+        51,
+        36.6,
+        38.92827088684503
+      ],
+      "resolution": [
+        0,
+        91.92827088684503,
+        36.6,
+        31.5
+      ],
+      "foods": [
+        36.6,
+        91.92827088684503,
+        36.6,
+        31.5
+      ],
+      "taxonomy": [
+        73.2,
+        0,
+        109.8,
+        117.5
+      ]
+    },
+    "titles_mm": {
+      "assignment": [
+        3,
+        1.678268311111111,
+        "Search yield"
+      ],
+      "heldout": [
+        39.6,
+        1.678268311111111,
+        "Reference building and search"
+      ],
+      "workflow": [
+        3,
+        52.67826831111111,
+        "Replicate design"
+      ],
+      "composition": [
+        39.6,
+        52.67826831111111,
+        "Genus PSM composition"
+      ],
+      "resolution": [
+        3,
+        93.60653919795614,
+        "Taxonomic resolution"
+      ],
+      "foods": [
+        39.6,
+        93.60653919795614,
+        "Food-associated AlphaNovo hits"
+      ],
+      "taxonomy": [
+        76.2,
+        1.678268311111111,
+        "Common NCBI taxonomy"
+      ]
+    },
+    "letters_mm": {
+      "a": [
+        0.5,
+        2.1895756027777877
+      ],
+      "b": [
+        37.1,
+        2.1895756027777877
+      ],
+      "c": [
+        0.5,
+        53.189575602777786
+      ],
+      "d": [
+        37.1,
+        53.189575602777786
+      ],
+      "e": [
+        0.5,
+        94.11784648962282
+      ],
+      "f": [
+        37.1,
+        94.11784648962282
+      ],
+      "g": [
+        73.7,
+        2.1895756027777877
+      ]
+    }
+  }
+}
