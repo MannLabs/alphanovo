@@ -393,7 +393,6 @@ def _report(root: Path) -> Path:
     observations.to_parquet(output / "observations.parquet", index=False)
     recovery.to_parquet(output / "candidate_recovery.parquet", index=False)
     pd.DataFrame(_fold_summary(observations, recovery)).to_csv(output / "per_fold.csv", index=False)
-    results.peptide_table(observations).to_parquet(output / "peptides.parquet", index=False)
     states = plus[["reference_state", "comparison_state", "recovery_state"]]
     write_json(
         output / "COMPLETE.json",

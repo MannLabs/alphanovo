@@ -50,7 +50,7 @@ def species_counts(table: pd.DataFrame) -> pd.DataFrame:
     Parameters
     ----------
     table : pandas.DataFrame
-        Cohort or per-run peptide table with source flags and NCBI lineage columns.
+        Cohort peptide table with source flags and NCBI lineage columns.
         Nullable Boolean ``an_only_species`` values preserve an unperformed
         independent baseline comparison rather than asserting absence or support.
 
@@ -93,4 +93,4 @@ def _species_counts(table: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-DATA_NAMES = ("fig5_peptide_lca.parquet", "fig5_species_contributions.csv", "fig5_species_contributions_by_run.csv")
+DATA_NAMES = ("fig5_peptide_lca.parquet", "fig5_species_contributions.csv")

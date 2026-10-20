@@ -28,9 +28,6 @@ BOOLEAN_COLUMNS = (
 )
 
 
-OUTPUT_NAMES = (*DATA_NAMES, "peptides_by_run.parquet", "mapping_by_assignment.csv")
-
-
 def exclusive_source_assignments(table: pd.DataFrame) -> pd.DataFrame:
     """Assign human-positive peptides first without changing their LCA ancestry.
 
@@ -248,7 +245,7 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     """
     preparation, reduction, inputs = _read_completed(prepared, reduced)
     output.mkdir(parents=True, exist_ok=True)
-    if any((output / name).exists() for name in (*OUTPUT_NAMES, "DATA.json")):
+    if any((output / name).exists() for name in (*DATA_NAMES, "DATA.json")):
         raise ValueError("Figure data destination already contains scientific results")
     table = _read_result(reduced, reduction, "peptide_maps.parquet")
     memberships = _read_result(reduced, reduction, "memberships.parquet")
@@ -272,32 +269,8 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     table.loc[table["outside_catalogue"], "outside_catalogue_status"] = "outside_catalogue"
     table.loc[table["uhgp90_hit"] | table["host_crap_present"], "outside_catalogue_status"] = "catalogue_present"
     cohort_counts = _species_counts(table)
-    mapped = table.drop(columns=["catalogue", "appended", "catalogue_only", "shared_assignments"])
-    local = _annotate_assignments(memberships.merge(mapped, on="norm", how="left", validate="m:1"))
-    run_counts = []
-    for sample, group in local.groupby("sample", sort=True):
-        counts = _species_counts(group)
-        counts.insert(0, "sample", sample)
-        run_counts.append(counts)
-    by_assignment = []
-    for label, selected in (
-        ("catalogue_only", table["catalogue_only"]),
-        ("appended", table["appended"]),
-    ):
-        for status, count in table.loc[selected, "status"].value_counts().items():
-            by_assignment.append({"assignment": label, "status": status, "distinct_peptides": int(count)})
     _atomic_parquet(table, output / "fig5_peptide_lca.parquet")
-    _atomic_parquet(local, output / "peptides_by_run.parquet")
     cohort_counts.to_csv(output / "fig5_species_contributions.csv", index=False)
-    run_table = (
-        pd.concat(run_counts, ignore_index=True)
-        if run_counts
-        else cohort_counts.iloc[:0].assign(sample=pd.Series(dtype="string"))
-    )
-    run_table.to_csv(output / "fig5_species_contributions_by_run.csv", index=False)
-    pd.DataFrame(by_assignment, columns=["assignment", "status", "distinct_peptides"]).to_csv(
-        output / "mapping_by_assignment.csv", index=False
-    )
     record = {
         "schema": "package_mapping_figure_data/v1",
         "scientific_model": MODEL,
@@ -309,7 +282,7 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
             "reduction": str(Path(reduced / "REDUCTION.json").resolve()),
             "cohort": preparation["cohort_input_manifest"],
         },
-        "outputs": {name: str(Path(output / name).resolve()) for name in OUTPUT_NAMES},
+        "outputs": {name: str(Path(output / name).resolve()) for name in DATA_NAMES},
         "source_group_counts": table["source_group"].value_counts().to_dict(),
         "rank_resolution_totals": {rank: int(table[rank].notna().sum()) for rank in isobaric_taxonomy.RANKS},
         "denominator": len(table),
