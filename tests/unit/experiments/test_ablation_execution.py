@@ -11,6 +11,7 @@ from hydra.utils import call
 from omegaconf import OmegaConf
 from typer.testing import CliRunner
 
+from alphanovo.model.alphanovo import AlphaNovo
 from experiments.ablations.inference import executors
 from experiments.ablations.inference.evaluate_checkpoints import app
 from experiments.ablations.inference.planning import build_plan, write_plan
@@ -72,6 +73,34 @@ def test_plan_records_paired_analysis_inputs_and_separate_configs(prepared_evalu
     assert {config.inference.peak_path for config in configs} == {record["datasets"][0]["path"]}
     assert {config.inference.model.checkpoint for config in configs} == {saved["checkpoints"]["baseline"]}
     assert all("config_yaml" not in job and "command" not in job for job in saved["jobs"])
+
+
+@pytest.mark.parametrize(
+    ("variant", "directions"),
+    [("baseline", ("n_to_c", "c_to_n")), ("direction_c_to_n_train", ("c_to_n",))],
+)
+def test_saved_holdout_config_selects_trained_decoders(
+    prepared_evaluations, tiny_model_kwargs, tmp_path, variant, directions
+):
+    record, _index = prepared_evaluations
+    inputs = {
+        "checkpoints": {variant: record["checkpoints"]["baseline"]},
+        "datasets": record["datasets"],
+    }
+    plan = build_plan(inputs, tmp_path / "holdouts", ["holdouts"])
+    write_plan(plan)
+    config = OmegaConf.load(Path(plan["jobs"][0]["destination"]) / "config.yaml")
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "decoder_directions": tuple(config.model.decoder_directions),
+            "decode_direction": config.model.decode_direction,
+        }
+    )
+
+    model.set_inference_decoder_directions(config.inference.decoder_directions)
+
+    assert model.inference_decoder_directions == tuple(model.decoders) == directions
 
 
 def test_cli_executes_saved_config_without_an_analysis_index(prepared_evaluations, inference_process):

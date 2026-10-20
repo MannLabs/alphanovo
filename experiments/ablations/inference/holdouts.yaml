@@ -6,3 +6,6 @@ defaults:
 inference_ablation:
   name: holdouts
   study: holdouts
+
+inference:
+  decoder_directions: ${model.decoder_directions}
