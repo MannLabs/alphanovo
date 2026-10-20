@@ -63,6 +63,8 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
+- Schedule benchmark jobs on Hyde or Raven. Use DAIS for benchmarks only when the user explicitly requests it again.
+- Do not impose an extra H100 concurrency cap or GPU reserve for benchmarking; let Slurm schedule all eligible work within the applicable cluster and account limits.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Within the cluster Code of Conduct and the task's natural parallelism, use all allocated hardware rather than adding artificial throttles. Array jobs still require the CoC-mandated `%N` concurrency cap; set it to the highest safe, available concurrency instead of serializing the work.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
@@ -112,6 +114,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - When a parameter's documentation conflicts with its name or implementation, surface the conflict to the user before deciding what to change.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
+- Edit existing implementations in place and use stable filenames and names; do not add numbered iteration suffixes or parallel versioned copies. Remove superseded iteration copies after the full benchmarking pipeline passes verification. Keep actual model, dataset and dependency versions and required schema/cache version fields.
 - Reserve "publish" for papers, articles, or artifacts released on a public platform. Name local and internal operations with concrete verbs such as write, save, export, copy, apply, install, or log.
 - Use "benchmark" for benchmark datasets and evaluations; avoid the vague term "cell" in new or changed names.
 - Add meaningful assertions in functions you change, checking preconditions, postconditions, and forbidden states where useful, preferably at function entry and exit. Avoid trivial checks and unrelated assertion sweeps.
@@ -209,7 +212,8 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Keep manuscript source in its own repository rather than embedding a checkout here.
-- Keep campaign-specific inference logistics (launchers, scheduling, transfers, monitoring, runtime setup, hardware tuning and campaign registry generation) in the benchmarking archive on the pool, outside this repository. Keep reusable dataset preparation and evaluation contracts in the repository. Use Git history for prior versions rather than retaining full versioned source archives.
+- Keep reusable external-baseline source, setup, environment definitions and native runtime tests in the private `BorgwardtLab/alphanovo_baselines` repository, organized by pinned upstream submodule and local patches with shared integration code stored once. Keep weights, data and installed environments outside Git. For RNoVA, retain only the source and helpers used by the current reported workflow; omit superseded patch variants.
+- Keep campaign-specific inference logistics (launchers, scheduling, transfers, monitoring, runtime setup, hardware tuning and campaign registry generation) in the private baseline repository, with frozen deployed copies and run artifacts in the benchmarking archive on the pool. Keep reusable dataset preparation and evaluation contracts in this repository. Use Git history for prior versions rather than retaining full versioned source archives.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
