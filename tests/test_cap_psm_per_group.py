@@ -9,10 +9,11 @@ from typing import Any
 import pyarrow as pa
 import pytest
 from pyarrow import ipc
+from pyprojroot import find_root
 
 import scripts.preprocessing.cap_psm_per_group as cap_script
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "preprocessing" / "cap_psm_per_group.py"
+SCRIPT_PATH = find_root("pyproject.toml", start=Path(__file__).resolve()) / "scripts/preprocessing/cap_psm_per_group.py"
 
 CAP_SCHEMA = pa.schema(
     [

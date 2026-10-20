@@ -13,6 +13,7 @@ import typer
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
+from pyprojroot import here
 
 from alphanovo.cli.dia_search import (
     select_steps,
@@ -46,7 +47,7 @@ PAIRS = (
     ("G_tundricola", "P_tricornutum"),
     ("P_tricornutum", "O_cuniculus"),
 )
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = here()
 DEFAULT_PANEL_PREFIX = "entrapment"
 DEFAULT_INCLUDE_SHUFFLED = True
 PANEL_BUILD_WORKERS = 4
