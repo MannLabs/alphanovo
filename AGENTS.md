@@ -90,6 +90,13 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- For metaproteomics analysis, prefer native operations in existing dependencies
+  over custom data-processing frameworks, without adding dependencies.
+- For experiment inputs and artifacts, load configured paths directly and record
+  those paths in configuration and artifact records. Do not add file-content
+  hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link
+  alias rejection unless explicitly requested. Keep scientific validation separate
+  from file provenance.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
@@ -147,6 +154,12 @@ Testing guidelines:
 
 - Make extensive use of fixtures instead of setup/teardown blocks or repeated local setup.
 - Every test should assert meaningful production behavior.
+- For experiment-only figures, the user reviews layout, labels and styling visually;
+  do not add automated figure or visual tests. Keep automated coverage focused on
+  scientific filtering, counts, ownership and reusable search/mapping behavior.
+  Minimize test additions without reducing behavioral coverage: extend fixtures
+  and parametrized cases, consolidate redundant tests, and avoid elaborate figure
+  fixtures or mocked orchestration suites.
 - Remove dead test code when you encounter it:
   - unused fixtures
   - duplicate fixtures shadowing equivalent broader fixtures in `conftest.py`
@@ -186,6 +199,9 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
 
 ## Figures
+
+Figure 5's food panel lists named species only; omit pooled Other plants and Other animals categories.
+Pair search yield with held-out reference building in a/b and replicate design with genus composition in c/d; follow this order in the manuscript Results.
 
 The sizes and bands below come from the target journal's artwork requirements:
 https://www.nature.com/nature/for-authors/final-submission
@@ -227,9 +243,8 @@ https://www.nature.com/nature/for-authors/final-submission
 - **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
   lettering is applied by hand during assembly, and a script that stamps its own letters produces an
   artifact that has to be taken apart before it can be used.
-- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
-  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
-  legend per figure family, not one per panel.
+  Figure 5 main and its consolidated supplement retain `a`–`g` in separate editable
+  assembly-lettering layers, distinct from the unlettered individual data panels.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
