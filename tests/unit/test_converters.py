@@ -725,6 +725,7 @@ class TestModificationConfig:
         assert [(mod.name, mod.mass_shift) for mod in candidates] == [
             ("First@K", 10.00001),
             ("Closest@K", 10.00002),
+            ("ExactAlias@K", 10.00001),
         ]
         monkeypatch.setattr(ModificationConfig, "ALLOWED_MODIFICATIONS", candidates)
         assert ModificationParser.get_modification_name("K", 10.000019, 1) == "Closest@K"
@@ -747,7 +748,7 @@ class TestModificationConfig:
         declared_names = {token.strip("[]") for token in MODIFICATIONS} | {
             mod.name for mod in ModificationConfig.ADDITIONAL_MODIFICATIONS
         }
-        assert allowed_names <= declared_names
+        assert allowed_names == declared_names
 
 
 class TestModificationParser:
@@ -1229,13 +1230,13 @@ class TestSpecLibToMGF:
         mod_sites_str = "5"
 
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "PEPTM+15.995IDE"
+        assert result == "PEPTM[Oxidation@M]IDE"
 
     @pytest.mark.parametrize(
         ("sequence", "modification", "site", "expected"),
         [
-            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q-17.027TSEFLPSLF"),
-            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E-18.011TAAKIW"),
+            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q[Gln->pyro-Glu@Q^Any_N-term]TSEFLPSLF"),
+            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E[Glu->pyro-Glu@E^Any_N-term]TAAKIW"),
         ],
     )
     def test_residue_terminal_export_preserves_mass_and_annotations(self, sequence, modification, site, expected):
@@ -1278,7 +1279,7 @@ class TestSpecLibToMGF:
         mod_sites_str = "0"
 
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "+42.011" + test_peptide_base
+        assert result == "[Acetyl@Any_N-term]-" + test_peptide_base
 
     def test_format_sequence_with_mods_multiple(self):
         """Test formatting sequence with multiple modifications."""
@@ -1287,7 +1288,26 @@ class TestSpecLibToMGF:
         mod_sites_str = "0;5"
 
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
-        assert result == "+42.011PEPTM+15.995IDE"
+        assert result == "[Acetyl@Any_N-term]-PEPTM[Oxidation@M]IDE"
+
+    @pytest.mark.parametrize("annotation", [token.strip("[]") for token in MODIFICATIONS])
+    def test_named_annotation_roundtrip_preserves_every_declared_identity(self, annotation):
+        location = annotation.partition("@")[2]
+        if "^Any_N-term" in location:
+            sequence, site = location.partition("^")[0] + "AA", 1
+        elif "^Any_C-term" in location:
+            sequence, site = "AA" + location.partition("^")[0], 3
+        elif location.endswith("N-term"):
+            sequence, site = "AAA", 0
+        elif location.endswith("C-term"):
+            sequence, site = "AAA", -1
+        else:
+            sequence, site = "A" + location + "A", 2
+
+        formatted = format_sequence_with_mods(sequence, annotation, str(site))
+
+        assert f"[{annotation}]" in formatted
+        assert ModificationParser.parse_modifications(formatted) == (sequence, [annotation], [site], len(sequence))
 
     def test_format_sequence_with_mods_unknown(self, test_peptide_base):
         with pytest.raises(ValueError, match="Unknown modification"):
@@ -1546,9 +1566,9 @@ class TestErrorHandling:
         [
             ("precursor_mz_observed", None, "requires precursor_mz_observed"),
             ("charge_observed", None, "requires charge_observed"),
-            ("charge_observed", np.nan, "requires finite positive integer observed charges"),
-            ("charge_observed", 0.0, "requires finite positive integer observed charges"),
-            ("charge_observed", 2.5, "requires finite positive integer observed charges"),
+            ("charge_observed", np.nan, "requires finite nonnegative integer observed charges"),
+            ("charge_observed", -1.0, "requires finite nonnegative integer observed charges"),
+            ("charge_observed", 2.5, "requires finite nonnegative integer observed charges"),
             ("precursor_mz_observed", np.nan, "requires finite positive observed precursor"),
             ("precursor_mz_observed", 0.0, "requires finite positive observed precursor"),
         ],
@@ -1567,6 +1587,21 @@ class TestErrorHandling:
         with pytest.raises(ValueError, match=message):
             convert_speclib_to_mgf(input_hdf, output)
         assert not output.exists()
+
+    def test_hdf_export_retains_unknown_acquisition_charge(self, tmp_path, converted_mgf):
+        library = SpecLibFlat()
+        library.load_hdf(str(converted_mgf.hdf_path))
+        library.precursor_df.loc[0, "charge_observed"] = 0
+        input_hdf = tmp_path / "unknown_charge.hdf"
+        library.save_hdf(str(input_hdf))
+        output = tmp_path / "unknown_charge.mgf"
+
+        convert_speclib_to_mgf(input_hdf, output)
+
+        spectra = output.read_text().split("END IONS")
+        assert len(spectra) - 1 == len(library.precursor_df)
+        assert "CHARGE=0+\n" in spectra[0]
+        assert f"PEPMASS={library.precursor_df.iloc[0]['precursor_mz_observed']}\n" in spectra[0]
 
     def test_mgf_parser_malformed_spectrum(self):
         """Test MGF parser raises ValueError for malformed spectrum."""

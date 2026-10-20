@@ -92,7 +92,7 @@ def _modification_sites(sequence: str, mods: list[str], sites: list[int]) -> dic
 
 
 def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) -> str:
-    """Format a peptide and its modification deltas for the MGF ``SEQ`` field.
+    """Format a peptide with its declared modification identities in MGF ``SEQ``.
 
     Parameters
     ----------
@@ -107,9 +107,8 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     Returns
     -------
     str
-        Peptide with numeric deltas. Literal ``MassShift`` annotations and C-terminal
-        tags use brackets to preserve their mass and site; other peptides use
-        bare deltas rounded to three decimal places.
+        Peptide with bracketed annotation names. Literal ``MassShift`` annotations
+        retain their declared delta; known names retain distinct isobaric chemistry.
 
     Raises
     ------
@@ -125,22 +124,23 @@ def format_sequence_with_mods(sequence: str, mods_str: str, mod_sites_str: str) 
     sites = [int(s) for s in mod_sites_str.split(";")]
 
     site_to_mod = _modification_sites(sequence, mods, sites)
-    masses = {site: _get_mass_shift(name) for site, name in site_to_mod.items()}
-    bracketed = -1 in site_to_mod or any(name.startswith("MassShift:") for name in mods)
+    assert len(site_to_mod) == len(mods)
+    for name in site_to_mod.values():
+        _get_mass_shift(name)
     tags = {
-        site: name.partition("@")[0] if name.startswith("MassShift:") else f"{masses[site]:+.17g}"
-        for site, name in site_to_mod.items()
+        site: name.partition("@")[0] if name.startswith("MassShift:") else name for site, name in site_to_mod.items()
     }
     result_sequence = ""
     if 0 in tags:
-        result_sequence = f"[{tags[0]}]-" if bracketed else f"{masses[0]:+.3f}"
+        result_sequence = f"[{tags[0]}]-"
     for i, residue in enumerate(sequence):
         position = i + 1
         result_sequence += residue
         if position in site_to_mod:
-            result_sequence += f"[{tags[position]}]" if bracketed else f"{masses[position]:+.3f}"
+            result_sequence += f"[{tags[position]}]"
     if -1 in tags:
         result_sequence += f"-[{tags[-1]}]"
+    assert all(f"[{tag}]" in result_sequence for tag in tags.values())
     return result_sequence
 
 
@@ -154,15 +154,11 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         Path to the input HDF spectral library file.
     output_mgf : Path
         Path for the output MGF file.
-    mode : ConversionMode, optional
-        Preserve usable labels by default, or omit all peptide
-        annotations in ``spectra-only`` mode.
 
     Notes
     -----
-    Export the library's ``precursor_mz`` and ``charge`` columns and retain its
-    peptide annotations. Populate ``charge`` upstream with acquisition charge;
-    search-engine assignments can differ.
+    An observed charge of zero retains spectra with unknown acquisition charge
+    in the reference cohort. Native runners apply their documented charge filter.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
@@ -191,10 +187,10 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         raise ValueError("MGF export requires finite positive observed precursor m/z values")
     observed_charges = precursor_df["charge_observed"]
     if any(
-        not math.isfinite(float(charge)) or float(charge) <= 0 or float(charge) != int(charge)
+        not math.isfinite(float(charge)) or float(charge) < 0 or float(charge) != int(charge)
         for charge in observed_charges
     ):
-        raise ValueError("MGF export requires finite positive integer observed charges")
+        raise ValueError("MGF export requires finite nonnegative integer observed charges")
 
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
 
