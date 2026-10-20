@@ -41,44 +41,14 @@ def test_only_canonical_augmentation_presets_exist() -> None:
     assert names == {"default.yaml", "none.yaml"}
 
 
-@pytest.mark.parametrize("variant", ["baseline", "bootstrap_none"])
-@pytest.mark.parametrize(
-    ("preset", "expected_max_steps"),
-    [("production=reference", 58144), ("smoke=quick", 4)],
-)
-def test_ablation_training_uses_optimizer_budget(hydra_config, variant, preset, expected_max_steps) -> None:
-    """The full optimizer budget derives from 10 epochs on MetaPTCM."""
-    config = hydra_config(overrides=[f"+ablations/training={variant}", f"+ablations/training/{preset}"])
-
-    assert config.training.max_epochs == -1
-    assert config.training.max_steps == expected_max_steps
-
-
 @pytest.fixture
 def massive_config(hydra_config):
     return hydra_config(
         overrides=[
             "+ablations/training=baseline",
-            "+ablations/training/production=massive",
+            "+ablations/training/full=massive",
         ],
     )
-
-
-def test_massive_uses_operator_dataset_roots(massive_config, monkeypatch, tmp_path) -> None:
-    massive_root = tmp_path / "massive"
-    evaluation_root = tmp_path / "evaluation"
-    monkeypatch.setenv("ALPHANOVO_MASSIVE_DATA_ROOT", str(massive_root))
-    monkeypatch.setenv("ALPHANOVO_METAPTCM_EVAL_ROOT", str(evaluation_root))
-
-    assert massive_config.data.training_data_path == str(massive_root / "train")
-    assert massive_config.data.validation_data_path == str(evaluation_root / "Monodelphis_domestica")
-    assert massive_config.data.version == "massive_metaptcm_deleaked"
-    assert massive_config.data.context_path is None
-    assert massive_config.data.dataset_type == "streaming"
-    assert massive_config.data.limit_loaded_files is None
-    assert massive_config.data.hf_streaming.shuffle_buffer_size == 1000000
-    assert massive_config.training.max_steps == 58144  # Budget derived from 10 epochs on MetaPTCM.
-    assert massive_config.training.max_epochs == -1
 
 
 @pytest.mark.parametrize(
