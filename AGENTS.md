@@ -8,13 +8,11 @@ Always take time to ask precise, thought-through questions before implementing a
 
 Focus on technical implementation, not on owning product decisions. Surface relevant trade-offs and constraints clearly, but leave final calls to the user.
 
-Give candid technical judgments, including disagreement with the user's suggestions when warranted by correctness or established practice. Explain relevant trade-offs before implementing a suggested change.
-
 ## Thinking instructions
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
 
-Local ablation provenance is trust-based: accept operator-managed checkpoint selection and stable study inputs. Do not treat additional provenance enforcement or concurrent study-edit protection as review blockers.
+Local ablation workflows trust operator-selected checkpoints and stable inputs. Keep scientific checks for spectrum and reference alignment, recorded acquisition metadata, matched inference settings and valid measurement denominators. Do not add checksum manifests, audit receipts, producer snapshots or concurrent-edit guards.
 
 ## Project overview
 
@@ -65,8 +63,8 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
+- Document experiment launch commands in their READMEs and use existing Hydra/Submitit entry points instead of a custom relaunch wrapper.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
-- When stating the full ablation optimizer-update budget, identify it as derived from 10 epochs on MetaPTCM.
 
 ## Git commits and pull requests
 
@@ -90,9 +88,11 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
 - Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
+- Use direct scientific descriptions; omit deployment terminology.
+- Call prediction scores "scores"; omit the "native" qualifier.
 - Write READMEs for humans: explain the purpose, define key terms, and show the main entry point. Leave technical details in the code; omit tables that repeat config filenames and one-off run reports.
-- Keep one canonical plotting entry point per experiment, with reusable panel functions in separate modules. Export figures in PDF and PNG; remove superseded layouts and redundant partial exports.
 - Prefer reusable launcher configurations and a shared debug setup over one-off experiment or data-preparation launchers.
+- Keep experiment configs as overrides of shared defaults; omit settings that already match those defaults.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
@@ -102,13 +102,18 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Prefer clear, explicit code over clever abstractions.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
-- Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement.
+- Use `pyprojroot` for repository discovery instead of fixed parent counts. Anchor discovery to the source file when it must work outside the repository's working directory.
+- Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
+- Run saved inference configurations through `scripts.inference`; use analysis indexes only to locate evaluation outputs.
+- Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
-- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
-- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
+- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers. Do not document migration or reuse of old local experiment artifacts unless explicitly requested.
+- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly. Specify inference decoder directions explicitly and reject `null` rather than inferring them from the model.
 - Avoid defensive defaults that hide data, model, or training problems.
+- Do not use `???` configuration placeholders. Supply meaningful defaults or require inputs explicitly through CLI arguments.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
+- Name experiment modules and result types for their concrete task or contents; avoid generic names such as `run.py`, `data.py` and `PanelData`.
 
 ## Docstrings
 
@@ -195,8 +200,6 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 ## Data and artifacts
 
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
-- Keep manuscript prose, source tables and exported publication assets in the `alphanovo_paper` repository. Integrate prose and table definitions into its section sources, with main-text pointers to supplementary analyses. Keep reusable generators and regeneration instructions here.
-- Leave changes in the paper/Overleaf repository uncommitted; do not commit or push them.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Do not commit files from `data/`, `.venv/`, `.ruff_cache/`, `logs/`, `runs/`, `output/`, `outputs/`, `multirun/`, `wandb/`, or `results/` unless explicitly requested and appropriate.
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.

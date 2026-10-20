@@ -715,7 +715,7 @@ def encode_peptides(alphabet):
     """Encode peptide sequences into batched tensors with special tokens.
 
     This fixture provides a function that converts peptide strings into token
-    tensors suitable for model input, using the production BatchConverter.
+    tensors suitable for model input, using the BatchConverter.
 
     Parameters
     ----------
@@ -810,7 +810,7 @@ def create_test_batch(alphabet, _spectra_dataset_cache):
             Maximum number of peaks per spectrum (default: 100).
         enable_peak_features : bool, optional
             Whether the dataset should compute engineered peak features
-            (default: False, matching the production default).
+            (default: False, matching the dataset default).
 
         Returns
         -------
