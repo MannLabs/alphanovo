@@ -3,7 +3,7 @@ model:
   checkpoint: null
 
 peak_path: null
-decoder_directions: null
+decoder_directions: [n_to_c, c_to_n]
 
 # Ppm tolerance for ppm-mode precursor matching
 precursor_mass_tol: 50  # ppm

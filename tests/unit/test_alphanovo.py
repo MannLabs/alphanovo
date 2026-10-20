@@ -598,7 +598,9 @@ def test_directional_greedy_inference_keeps_directional_logits(
 ) -> None:
     """Each greedy decoder retains logits in its own coordinate system."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    outputs = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+    outputs = alphanovo_model._directional_inference_step(
+        batch, prediction_method="greedy", decoder_directions=alphanovo_model.decoder_directions
+    )
 
     assert set(outputs) == {"n_to_c", "c_to_n"}
     for direction, output in outputs.items():
@@ -613,9 +615,13 @@ def test_greedy_confidence_applies_precursor_mass_penalty(
     batch = create_test_batch(batch_size=2, n_peaks=10)
 
     with patch.object(alphanovo_model, "_compute_precursor_match_mask", return_value=torch.tensor([[True], [True]])):
-        matched = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+        matched = alphanovo_model._directional_inference_step(
+            batch, prediction_method="greedy", decoder_directions=alphanovo_model.decoder_directions
+        )
     with patch.object(alphanovo_model, "_compute_precursor_match_mask", return_value=torch.tensor([[True], [False]])):
-        mixed = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+        mixed = alphanovo_model._directional_inference_step(
+            batch, prediction_method="greedy", decoder_directions=alphanovo_model.decoder_directions
+        )
 
     for direction in ("n_to_c", "c_to_n"):
         torch.testing.assert_close(mixed[direction].conf, matched[direction].conf - torch.tensor([0.0, 1.0]))
@@ -636,7 +642,7 @@ def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
         ),
     }
 
-    fused = alphanovo_model._fuse_direction_outputs(outputs)
+    fused = alphanovo_model._fuse_direction_outputs(outputs, decoder_directions=alphanovo_model.decoder_directions)
 
     expected = torch.tensor(
         [
@@ -658,7 +664,7 @@ def test_fuse_direction_outputs_requires_scores_from_both_decoders(alphanovo_mod
     }
 
     with pytest.raises(RuntimeError, match="requires predictions and confidence"):
-        alphanovo_model._fuse_direction_outputs(outputs)
+        alphanovo_model._fuse_direction_outputs(outputs, decoder_directions=alphanovo_model.decoder_directions)
 
 
 @pytest.mark.parametrize(
@@ -678,7 +684,7 @@ def test_fuse_direction_outputs_rejects_mismatched_ranks(
     outputs = {"n_to_c": mismatched, "c_to_n": mismatched}
 
     with pytest.raises(ValueError, match="Expected prediction/confidence shapes"):
-        alphanovo_model._fuse_direction_outputs(outputs)
+        alphanovo_model._fuse_direction_outputs(outputs, decoder_directions=alphanovo_model.decoder_directions)
 
 
 def test_bidirectional_inference_encodes_spectra_once(
@@ -930,13 +936,15 @@ def test_directional_beam_scores_and_fused_merged_candidates(
     alphanovo_model.generation_config.num_beams = 5
     batch = create_test_batch(batch_size=2, n_peaks=10)
 
-    outputs = alphanovo_model._directional_inference_step(batch, prediction_method="constrained")
+    outputs = alphanovo_model._directional_inference_step(
+        batch, prediction_method="constrained", decoder_directions=alphanovo_model.decoder_directions
+    )
     for output in outputs.values():
         assert output.conf is not None
         assert output.conf.shape == (2, num_return_sequences)
         assert output.prediction.shape[:2] == output.conf.shape
 
-    fused = alphanovo_model._fuse_direction_outputs(outputs)
+    fused = alphanovo_model._fuse_direction_outputs(outputs, decoder_directions=alphanovo_model.decoder_directions)
     assert fused.conf.shape == (2, num_return_sequences)
     assert fused.prediction.shape[:2] == (2, num_return_sequences)
     assert torch.all(fused.conf[:, :-1] >= fused.conf[:, 1:])
@@ -982,7 +990,7 @@ def test_fuse_direction_outputs_merges_and_sorts_pools(alphanovo_model: AlphaNov
         ),
     }
 
-    fused = alphanovo_model._fuse_direction_outputs(outputs)
+    fused = alphanovo_model._fuse_direction_outputs(outputs, decoder_directions=alphanovo_model.decoder_directions)
 
     pad = alphanovo_model.alphabet.padding_idx
     expected = torch.tensor([[[11, 12, pad], [44, 45, 46]], [[51, 52, 53], [21, 22, pad]]])
@@ -1006,7 +1014,7 @@ def test_fuse_direction_outputs_rejects_undersized_pool(alphanovo_model: AlphaNo
     }
 
     with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
-        alphanovo_model._fuse_direction_outputs(outputs)
+        alphanovo_model._fuse_direction_outputs(outputs, decoder_directions=alphanovo_model.decoder_directions)
 
 
 def test_weight_initialization_with_init_std(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:

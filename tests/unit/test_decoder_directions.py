@@ -1,4 +1,4 @@
-"""Production behavior for single-direction decoder ablations."""
+"""Single-direction decoder ablations preserve inference and training behavior."""
 
 import pytest
 import torch
@@ -11,7 +11,7 @@ from alphanovo.model.alphanovo import AlphaNovo
 @pytest.mark.parametrize(
     ("directions", "expected"),
     [
-        (None, ("n_to_c", "c_to_n")),
+        (("n_to_c", "c_to_n"), ("n_to_c", "c_to_n")),
         (("n_to_c",), ("n_to_c",)),
         (["c_to_n"], ("c_to_n",)),
         (["c_to_n", "n_to_c"], ("n_to_c", "c_to_n")),
@@ -23,13 +23,14 @@ def test_inference_decoder_selection_keeps_canonical_order(alphanovo_model, dire
 
     assert alphanovo_model.inference_decoder_directions == expected
     assert alphanovo_model.decoder_directions == ("n_to_c", "c_to_n")
-    alphanovo_model.set_inference_decoder_directions(None)
+    alphanovo_model.set_inference_decoder_directions(("n_to_c", "c_to_n"))
     assert alphanovo_model.inference_decoder_directions == ("n_to_c", "c_to_n")
 
 
 @pytest.mark.parametrize(
     ("directions", "exception_type", "message"),
     [
+        (None, TypeError, "sequence"),
         ("n_to_c", TypeError, "sequence"),
         ({"n_to_c"}, TypeError, "sequence"),
         ([], ValueError, "nonempty"),

@@ -670,8 +670,10 @@ class AlphaNovo(
     def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
         """Run configured decoders, fuse their top-1, and store directional and fused views."""
         gt_tokens = batch["gt_tokens"]
-        direction_outputs = self._directional_inference_step(batch, prediction_method="greedy")
-        outputs = self._fuse_direction_outputs(direction_outputs)
+        direction_outputs = self._directional_inference_step(
+            batch, prediction_method="greedy", decoder_directions=self.decoder_directions
+        )
+        outputs = self._fuse_direction_outputs(direction_outputs, decoder_directions=self.decoder_directions)
         eval_metadata = self._eval_batch_metadata(outputs)
 
         direction_losses: dict[DecodeDirection, torch.Tensor] = {}
@@ -719,8 +721,10 @@ class AlphaNovo(
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
         """Run configured decoders and store directional plus fused test outputs."""
-        direction_outputs = self._directional_inference_step(batch, prediction_method=self.prediction_method)
-        outputs = self._fuse_direction_outputs(direction_outputs)
+        direction_outputs = self._directional_inference_step(
+            batch, prediction_method=self.prediction_method, decoder_directions=self.decoder_directions
+        )
+        outputs = self._fuse_direction_outputs(direction_outputs, decoder_directions=self.decoder_directions)
         eval_metadata = self._eval_batch_metadata(outputs)
         for direction, direction_output in direction_outputs.items():
             self._store_eval_outputs(self._test_direction_outputs[direction], direction_output, eval_metadata)

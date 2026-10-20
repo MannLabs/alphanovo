@@ -61,6 +61,7 @@ class TestInferenceConfig:
             cfg = compose(config_name="inference")
 
         assert cfg.model.n_beams == 5
+        assert cfg.inference.decoder_directions == ["n_to_c", "c_to_n"]
         assert cfg.model.prediction_method == "constrained"
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
@@ -85,9 +86,13 @@ class TestInferenceConfig:
     def test_inference_overrides_yield_to_cli(self):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-            cfg = compose(config_name="inference", overrides=["model.n_beams=10"])
+            cfg = compose(
+                config_name="inference",
+                overrides=["model.n_beams=10", "inference.decoder_directions=[n_to_c]"],
+            )
 
         assert cfg.model.n_beams == 10
+        assert cfg.inference.decoder_directions == ["n_to_c"]
 
     def test_training_root_is_unaffected(self):
         config_dir = str(here() / "config")

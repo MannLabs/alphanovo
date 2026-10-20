@@ -57,13 +57,15 @@ class BidirectionalDecodingMixin:
             return canonical_tokens
         return reverse_peptide_token_tensors(canonical_tokens, self.alphabet)
 
-    def _resolve_decoder_directions(self, directions: Sequence[DecodeDirection] | None) -> tuple[DecodeDirection, ...]:
-        """Validate a decoder selection and order it canonically for stable fusion."""
-        if directions is None:
-            return self.decoder_directions
+    def _resolve_decoder_directions(self, directions: Sequence[DecodeDirection]) -> tuple[DecodeDirection, ...]:
+        """Validate directions and order N-to-C before C-to-N for fusion.
+
+        This fixed order makes tied confidence scores favor N-to-C regardless
+        of the order in which directions were requested.
+        """
         invalid_type = isinstance(directions, str) or not isinstance(directions, Sequence)
         if invalid_type:
-            raise TypeError("Inference decoder directions must be a sequence or None.")
+            raise TypeError("Inference decoder directions must be a sequence.")
         invalid_selection = (
             not directions
             or any(direction not in DECODER_DIRECTIONS for direction in directions)
@@ -81,18 +83,18 @@ class BidirectionalDecodingMixin:
             )
         return tuple(direction for direction in DECODER_DIRECTIONS if direction in directions)
 
-    def set_inference_decoder_directions(self, directions: Sequence[DecodeDirection] | None) -> None:
+    def set_inference_decoder_directions(self, directions: Sequence[DecodeDirection]) -> None:
         """Select checkpoint decoders for inference without changing its architecture.
 
         Parameters
         ----------
-        directions : sequence of {"n_to_c", "c_to_n"} | None
-            Unique, nonempty selection of trained decoders, or None for all.
+        directions : sequence of {"n_to_c", "c_to_n"}
+            Explicit, unique, nonempty selection of trained decoders.
 
         Raises
         ------
         TypeError
-            If directions are neither a non-string sequence nor None.
+            If directions are not a non-string sequence, including None.
         ValueError
             If directions are invalid, absent from the checkpoint, or cannot
             provide the requested number of returned beam candidates.
@@ -111,9 +113,9 @@ class BidirectionalDecodingMixin:
         batch: BatchDict,
         *,
         prediction_method: Literal["greedy", "constrained"],
-        decoder_directions: Sequence[DecodeDirection] | None = None,
+        decoder_directions: Sequence[DecodeDirection],
     ) -> dict[DecodeDirection, InferenceOutput]:
-        """Encode spectra once and run the requested or all trained decoders."""
+        """Encode spectra once and run the explicitly selected decoders."""
         directions = self._resolve_decoder_directions(decoder_directions)
         context = self._get_context(batch)
         encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
@@ -161,9 +163,9 @@ class BidirectionalDecodingMixin:
         self,
         outputs: dict[DecodeDirection, InferenceOutput],
         *,
-        decoder_directions: Sequence[DecodeDirection] | None = None,
+        decoder_directions: Sequence[DecodeDirection],
     ) -> InferenceOutput:
-        """Merge configured decoders' pools and keep the highest-scoring sequences.
+        """Merge selected decoders' pools and keep the highest-scoring sequences.
 
         Greedy (2-D) inputs yield the single highest-scoring direction's
         prediction; beam (3-D) inputs yield the ``num_return_sequences``
