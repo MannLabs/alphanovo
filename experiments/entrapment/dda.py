@@ -40,6 +40,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures import layout
+from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
@@ -79,7 +80,6 @@ EXPERIMENT_NAME = "dda"
 DDA_OUTPUT_ROOT = PATHS["dda_output_root"]
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
-ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "results" / "entrapment_dda"
 PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
