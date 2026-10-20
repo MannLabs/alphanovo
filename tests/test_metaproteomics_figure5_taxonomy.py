@@ -1,0 +1,107 @@
+"""Taxonomy owner census excludes baseline observations and preserves empty runs."""
+
+import json
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
+
+
+def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
+    mass = (
+        sum(
+            taxonomy.evidence.AA_UNITS[aa] + (taxonomy.evidence.MOD_UNITS[taxonomy.evidence.CAM] if aa == "C" else 0)
+            for aa in sequence
+        )
+        + taxonomy.evidence.WATER_UNITS
+    ) / taxonomy.evidence.SCALE
+    return {
+        "search_name": "pooled_augmented",
+        "spectrum": f"{run}.{scan}.{scan}.2",
+        "run": run,
+        "scan": scan,
+        "charge": 2,
+        "sequence": sequence,
+        "normalized_sequence": normalize_peptide_sequence(sequence),
+        "assigned_modifications": "",
+        "calculated_mass": mass,
+        "observed_mass": mass,
+        "precursor_mz": mass / 2 + 1.007276,
+        "retention": 90.0,
+        "protein_start": "1",
+        "primary_protein": "a|alphanovo|whole" if appended else "reference",
+        "accepted": True,
+        "target": True,
+        "primary_appended_assignment": appended,
+        "primary_reference_assignment": not appended,
+        "primary_unresolved_assignment": False,
+        "psm_raw": json.dumps({"Probability": "0.99"}),
+    }
+
+
+@pytest.fixture
+def cohort(tmp_path):
+    rows = [
+        _observation("runA", 1, "PEPTIDE", appended=True),
+        _observation("runA", 2, "PEPTLDE", appended=False),
+        _observation("runB", 1, "MACKRKR", appended=True),
+        _observation("runB", 2, "ACDEFGK", appended=False),
+        {**_observation("runA", 900, "YYYYYYY", appended=False), "search_name": "pooled_standard"},
+    ]
+    runs = ["runA", "runB", "empty_run"]
+    mzml = {run: str(tmp_path / f"{run}.mzML") for run in runs}
+    return rows, runs, mzml
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_augmented_taxonomy_census_preserves_sources_and_empty_runs(tmp_path, cohort, empty):
+    rows, runs, mzml = cohort
+    table = pa.Table.from_pylist(rows)
+    source = tmp_path / "observations.parquet"
+    pq.write_table(table.slice(0, 0) if empty else table, source, row_group_size=1)
+    output = tmp_path / "split"
+    per_run, cohort = taxonomy._stream_observations(
+        str(source),
+        runs,
+        mzml,
+        output,
+        "pooled_augmented",
+        memory_bytes=1024**2,
+    )
+    assert {source: counts["accepted"] for source, counts in cohort.items()} == {
+        "catalogue": 0 if empty else 2,
+        "appended": 0 if empty else 2,
+    }
+    assert cohort["appended"]["members"] == (set() if empty else {"PEPTIDE", "MACKRKR"})
+    assert cohort["catalogue"]["members"] == (set() if empty else {"PEPTIDE", "ACDEFGK"})
+    assert all(counts["accepted"] == 0 for counts in per_run["empty_run"].values())
+    for run in runs:
+        psms = pd.read_csv(output / f"{run}.tsv", sep="\t")
+        assert len(psms) == (0 if empty or run == "empty_run" else 2)
+        assert all(".900." not in spectrum for spectrum in psms["Spectrum"])
+
+
+@pytest.mark.parametrize("invalid_owner", ["unresolved", "duplicate"])
+def test_invalid_accepted_spectrum_owners_never_publish_run_tables(tmp_path, cohort, invalid_owner):
+    rows, runs, mzml = cohort
+    if invalid_owner == "unresolved":
+        rows[0] = {
+            **rows[0],
+            "primary_appended_assignment": False,
+            "primary_reference_assignment": False,
+            "primary_unresolved_assignment": True,
+        }
+        message = "Unresolved primary ownership for runA.1.1.2"
+    else:
+        rows.append(dict(rows[0]))
+        message = "duplicate accepted spectrum owners"
+    source = tmp_path / "observations.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), source, row_group_size=1)
+    output = tmp_path / "split"
+    with pytest.raises(ValueError, match=message):
+        taxonomy._stream_observations(str(source), runs, mzml, output, "pooled_augmented", memory_bytes=1024**2)
+    assert not list(output.glob("*.tsv"))
