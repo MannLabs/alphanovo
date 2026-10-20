@@ -22,6 +22,7 @@ LABELS = {
     "loss_ce_only": "No auxiliary losses",
     "direction_c_to_n_train": "C-to-N training only (10 beams)",
     "bootstrap_none": "No training-data expansion",
+    "peaks_200": "200 peaks per spectrum",
     "massive_deleaked": "MassiveKB",
     "direction_n_to_c": "N-to-C only (10 beams)",
     "direction_c_to_n": "C-to-N only (10 beams)",
@@ -35,7 +36,7 @@ def read_study(path: Path) -> dict:
     study = json.loads(path.read_text())
     required = set(variant_names())
     supplied = set(study["models"])
-    if not required <= supplied or supplied - required - {"massive_deleaked"}:
+    if not required <= supplied or supplied - required - {"massive_deleaked", "peaks_200"}:
         raise ValueError("The study must declare every training variant and only supported additional comparisons.")
     if not 1000 <= study["bootstrap"]["replicates"] <= 10000:
         raise ValueError("Choose between 1,000 and 10,000 bootstrap replicates.")

@@ -65,6 +65,7 @@ COMPACT_LABELS = {
     "loss_ce_only": "CE only",
     "direction_c_to_n_train": "C→N only",
     "bootstrap_none": "No data expansion",
+    "peaks_200": "200 peaks",
     "massive_deleaked": "MassiveKB",
     "direction_n_to_c": "N→C only",
     "direction_c_to_n": "C→N only",
@@ -173,9 +174,9 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...], absolute:
     parsed = {}
     blocks = ABSOLUTE_BLOCKS if absolute else BLOCKS
     declared_training = {row["variant"] for row in report["rows"] if row["family"] == "training"}
-    if "massive_deleaked" in declared_training:
-        family, heading, reference, variants = blocks[0]
-        blocks = ((family, heading, reference, (*variants, "massive_deleaked")), *blocks[1:])
+    additions = tuple(variant for variant in ("peaks_200", "massive_deleaked") if variant in declared_training)
+    family, heading, reference, variants = blocks[0]
+    blocks = ((family, heading, reference, (*variants, *additions)), *blocks[1:])
     for family, _, _, _ in blocks:
         records = [row for row in report["rows"] if row["family"] == family]
         parsed.update({(family, row.panel, row.variant): row for row in _rows(records, absolute=absolute)})
@@ -603,12 +604,20 @@ def _caption(report: dict, *, absolute: bool) -> str:
         )
         if absolute:
             guides = "Solid vertical lines mark the common joint baseline recall. "
+    peak_limit = (
+        "The 200-peak model was trained and evaluated with at most 200 peaks per spectrum; "
+        "the reference and other ablations retain 800 peaks. "
+        if any(row["variant"] == "peaks_200" for row in report["rows"])
+        else ""
+    )
     return (
         measurement
+        + peak_limit
         + "No-beam inference uses constrained greedy decoding in both directions. "
         + guides
         + "Baselines are black; colours identify ablations consistently across cohorts. "
-        "Points use all evaluated spectra. Paired 95% confidence intervals resample the full observed number of "
+        "Peptide matches retain the recorded score >= 0 rule, with all evaluated spectra in the denominator. "
+        "Paired 95% confidence intervals resample the full observed number of "
         "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
         "Vertical end caps mark the exact interval endpoints. "
         "Every bootstrap sample draws the full observed number of backbone clusters with replacement; "

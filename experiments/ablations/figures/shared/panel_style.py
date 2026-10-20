@@ -36,6 +36,7 @@ ABLATION_COLORS = {
     "loss_ce_only": "#DA8BC3",
     "direction_c_to_n_train": "#937860",
     "bootstrap_none": "#55A868",
+    "peaks_200": "#0072B2",
     "massive_deleaked": "#64B5CD",
     "direction_n_to_c": "#8172B3",
     "direction_c_to_n": "#C44E52",

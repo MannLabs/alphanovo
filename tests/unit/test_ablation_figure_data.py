@@ -3,16 +3,20 @@
 import csv
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pytest
+from omegaconf import OmegaConf
 from pyarrow import ipc
 
 from alphanovo.tokenizers import BatchConverter
-from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel
+from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel, validate_measurement_settings
+from experiments.ablations.figures.run import read_study
 from experiments.ablations.inference.run import compose_job, file_provenance
+from experiments.ablations.run import variant_names
 
 
 @pytest.fixture
@@ -41,12 +45,16 @@ def evaluation_factory(tmp_path, alphabet):
         {"sequence": sequences, "mods": mods, "mod_sites": sites}
     )
 
-    def build(variant="baseline", *, reverse=False, negative=False):
-        destination = tmp_path / "outputs" / variant / "species"
+    def build(variant="baseline", *, reverse=False, negative=False, output_name=None, n_peaks=None):
+        destination = tmp_path / "outputs" / (output_name or variant) / "species"
         destination.mkdir(parents=True)
         checkpoint = destination.parent / "final.ckpt"
         checkpoint.write_bytes(b"completed checkpoint identity")
         _overrides, config_text = compose_job(variant, "holdouts", dataset, str(checkpoint), destination)
+        if n_peaks is not None:
+            config = OmegaConf.create(config_text)
+            config.preprocessing.n_peaks = n_peaks
+            config_text = OmegaConf.to_yaml(config)
         digest = hashlib.sha256(config_text.encode()).hexdigest()
         (destination / "config.yaml").write_text(config_text)
         checkpoint_record = file_provenance(checkpoint)
@@ -124,3 +132,88 @@ def test_invalid_references_cannot_change_the_comparison_population(evaluation_f
         writer.writerows(rows)
     with pytest.raises(ValueError, match=expected):
         load_aligned_panel(selections, name="invalid")
+
+
+@pytest.fixture
+def measurement_settings():
+    return {
+        "inference": {"isotope_error_range": [0, 1], "filters": {"precursor_ppm": 50}},
+        "preprocessing": {"n_peaks": 800, "min_intensity": 0.01, "remove_precursor_tol": 2.0},
+        "augmentation": {"enabled": False},
+        "decode": {"prediction_method": "beam", "use_constraints": True},
+        "is_preprocessed": False,
+    }
+
+
+def test_peak_budget_exception_preserves_actual_measurement_settings(measurement_settings):
+    reference = deepcopy(measurement_settings)
+    current = deepcopy(reference)
+    current["preprocessing"]["n_peaks"] = 200
+    validate_measurement_settings(reference, current, "peaks_200")
+    assert reference == measurement_settings
+    assert current == {
+        **measurement_settings,
+        "preprocessing": {**measurement_settings["preprocessing"], "n_peaks": 200},
+    }
+
+
+@pytest.mark.parametrize(("reference_peaks", "current_peaks"), [(800, 800), (800, 100), (200, 200), (200, 800)])
+def test_peak_budget_exception_rejects_other_peak_counts(measurement_settings, reference_peaks, current_peaks):
+    reference, current = deepcopy(measurement_settings), deepcopy(measurement_settings)
+    reference["preprocessing"]["n_peaks"] = reference_peaks
+    current["preprocessing"]["n_peaks"] = current_peaks
+    with pytest.raises(ValueError):
+        validate_measurement_settings(reference, current, "peaks_200")
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("preprocessing", "min_intensity", 0.02),
+        ("preprocessing", "remove_precursor_tol", 1.0),
+        ("inference", "isotope_error_range", [0, 2]),
+        ("inference", "filters", {"precursor_ppm": 20}),
+        ("augmentation", "enabled", True),
+        ("decode", "prediction_method", "greedy"),
+    ],
+)
+def test_peak_budget_exception_rejects_other_measurement_changes(measurement_settings, section, field, value):
+    current = deepcopy(measurement_settings)
+    current["preprocessing"]["n_peaks"] = 200
+    current[section][field] = value
+    with pytest.raises(ValueError):
+        validate_measurement_settings(measurement_settings, current, "peaks_200")
+
+
+def test_ordinary_variants_require_identical_measurement_settings(measurement_settings):
+    current = deepcopy(measurement_settings)
+    validate_measurement_settings(measurement_settings, current, "rope_off")
+    current["preprocessing"]["n_peaks"] = 200
+    with pytest.raises(ValueError):
+        validate_measurement_settings(measurement_settings, current, "rope_off")
+
+
+def test_peak_budget_alias_retains_its_actual_panel_metadata(evaluation_factory):
+    baseline = evaluation_factory()
+    peaks_200 = evaluation_factory(output_name="peaks_200", n_peaks=200)
+    panel = load_aligned_panel({"baseline": baseline, "peaks_200": peaks_200}, name="peak_budget")
+    assert panel.correctness.all()
+    settings = panel.metadata["species"]
+    assert settings["baseline"]["measurement"]["preprocessing"]["n_peaks"] == 800
+    assert settings["peaks_200"]["measurement"]["preprocessing"]["n_peaks"] == 200
+
+
+@pytest.mark.parametrize("include_peak_budget", [False, True])
+def test_peak_budget_study_alias_is_optional(tmp_path, include_peak_budget):
+    model = {"validation_manifest": "/validation.json", "test_manifest": "/test.json"}
+    study = {
+        "models": {variant: dict(model) for variant in variant_names() if variant != "peaks_200"},
+        "bootstrap": {"replicates": 1000},
+        "validation_dataset": "species",
+        "test_datasets": ["species"],
+    }
+    if include_peak_budget:
+        study["models"]["peaks_200"] = {**model, "prediction_variant": "baseline"}
+    path = tmp_path / "study.json"
+    path.write_text(json.dumps(study))
+    assert read_study(path) == study

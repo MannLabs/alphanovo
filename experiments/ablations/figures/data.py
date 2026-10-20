@@ -154,6 +154,17 @@ def _measurement_settings(config: dict) -> dict:
     }
 
 
+def validate_measurement_settings(reference: dict, current: dict, variant: str) -> None:
+    """Permit only the declared peak-limit intervention in its training comparison."""
+    expected = reference
+    if variant == "peaks_200":
+        if reference["preprocessing"]["n_peaks"] != 800:
+            raise ValueError("The 200-peak ablation requires the recorded 800-peak reference.")
+        expected = {**reference, "preprocessing": {**reference["preprocessing"], "n_peaks": 200}}
+    if current != expected:
+        raise ValueError(f"Measurement settings differ for {variant}.")
+
+
 def _completed_job(record: dict, job: dict) -> dict:
     directory = Path(job["destination"])
     config_text = (directory / "config.yaml").read_text()
@@ -233,9 +244,10 @@ def _load_dataset_pair(
             raise ValueError(f"Models do not share source provenance for {name}.")
         config = _completed_job(record, jobs[name])
         current_settings = _measurement_settings(config)
-        if measurement is not None and current_settings != measurement:
-            raise ValueError(f"Measurement settings differ for {variant}/{name}.")
-        measurement = current_settings
+        if measurement is None:
+            measurement = current_settings
+        else:
+            validate_measurement_settings(measurement, current_settings, variant)
         identifiers, correct, tokens = _load_predictions(jobs[name], alphabet)
         positions = {identifier: index for index, identifier in enumerate(identifiers)}
         if set(positions) != set(backbones):
