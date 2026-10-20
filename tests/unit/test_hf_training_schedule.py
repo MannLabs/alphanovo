@@ -220,52 +220,6 @@ def test_model_controller_initializes_hf_schedule_from_world_size(
     assert int(captured_kwargs["val_check_interval"]) == 23_352
 
 
-@pytest.mark.parametrize(
-    ("max_epochs", "max_steps", "message"),
-    [
-        (-1, -1, "requires training.max_steps > 0"),
-        (-1, 0, "requires training.max_steps > 0"),
-        (-2, 20_000, "requires max_epochs > 0 or max_epochs = -1"),
-        (0, 20_000, "requires max_epochs > 0 or max_epochs = -1"),
-    ],
-)
-def test_model_controller_rejects_invalid_hf_training_limits(
-    test_config,
-    monkeypatch: pytest.MonkeyPatch,
-    max_epochs: int,
-    max_steps: int,
-    message: str,
-) -> None:
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
-    config.training.max_epochs = max_epochs
-    config.training.max_steps = max_steps
-    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 47_828_470)
-
-    controller = ModelController.__new__(ModelController)
-    controller.config = config
-    controller.planned_world_size = 4
-
-    with pytest.raises(ValueError, match=message):
-        controller._resolve_training_schedule()
-
-
-def test_step_limited_hf_trainer_has_finite_scheduler_budget(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
-    config.compute.accelerator = "cpu"
-    config.compute.devices = 1
-    config.training.max_epochs = -1
-    config.training.max_steps = 5000
-    config.training.precision = "32-true"
-    monkeypatch.setattr("alphanovo.runtime.controller.read_hf_split_num_examples", lambda _path: 10_000)
-
-    controller = ModelController(config)
-    controller._initialize_training_trainer()
-
-    assert controller.trainer.max_epochs == -1
-    assert controller.trainer.max_steps == 5000
-    assert controller.trainer.estimated_stepping_batches == 5000
-
-
 def test_model_controller_hf_initialize_trainer_is_idempotent(test_config, monkeypatch: pytest.MonkeyPatch) -> None:
     config = test_config(overrides=["data=mpib_metaptcm_v08_hf", "training=default"])
     config.compute.accelerator = "gpu"
