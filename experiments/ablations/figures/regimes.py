@@ -39,11 +39,11 @@ def validate_regimes(study: dict) -> None:
     Parameters
     ----------
     study : dict
-        Explicit study sources; the baseline manifest supplies dataset provenance.
+        Explicit study sources; the baseline manifest supplies dataset annotations.
     """
     if set(study["test_datasets"]) != set(TEST_REGIMES):
         raise ValueError("Regime figures require the four established test species.")
     record = json.loads(Path(study["models"]["baseline"]["test_manifest"]).read_text())
     regimes = {item["name"]: item["regime"] for item in record["datasets"] if item["name"] in TEST_REGIMES}
     if regimes != TEST_REGIMES:
-        raise ValueError("The declared test regimes differ from verified evaluation provenance.")
+        raise ValueError("The declared test regimes differ from the evaluated dataset annotations.")

@@ -39,37 +39,32 @@ class IntervalRow:
     n_spectra: int
     n_groups: int
     is_reference: bool
-    absolute: bool
 
     @property
     def ci_available(self) -> bool:
         """Whether the supplied row reports an estimable confidence interval."""
-        return self.status in {"estimable", "reference"}
+        return self.status == "estimable"
 
 
-def _interval_values(record: Mapping, *, absolute: bool) -> tuple[list[float], str, bool]:
-    keys = ("recall_percent", "lower_percent", "upper_percent") if absolute else ("delta_pp", "lower_pp", "upper_pp")
+def _interval_values(record: Mapping) -> tuple[list[float], str, bool]:
+    keys = ("recall_percent", "lower_percent", "upper_percent")
     values = [float(record[key]) for key in keys]
-    status = str(record["status"]) if "status" in record else "estimable"
-    if status not in {"estimable", "reference", "degenerate", "insufficient_units", "incomplete_support"}:
+    status = str(record["status"])
+    if status not in {"estimable", "degenerate", "insufficient_units", "incomplete_support"}:
         raise ValueError(f"Unknown interval status: {status!r}.")
     if not math.isfinite(values[0]):
         raise ValueError("Supply finite observed point estimates.")
-    if status in {"estimable", "reference"} and (
-        not all(math.isfinite(value) for value in values[1:]) or values[1] > values[2]
-    ):
+    if status == "estimable" and (not all(math.isfinite(value) for value in values[1:]) or values[1] > values[2]):
         raise ValueError("An available confidence interval needs finite ordered endpoints.")
-    if status == "reference" and values != [0.0, 0.0, 0.0]:
-        raise ValueError("The reference row must have a zero effect and zero interval.")
-    is_reference = record["is_reference"] if absolute else status == "reference"
+    is_reference = record["is_reference"]
     if not isinstance(is_reference, bool):
         raise TypeError("Reference membership must be explicit and boolean.")
-    if absolute and (status == "reference" or any(not 0 <= value <= 100 for value in values if math.isfinite(value))):
+    if any(not 0 <= value <= 100 for value in values if math.isfinite(value)):
         raise ValueError("Absolute recall requires empirical intervals and values between zero and 100 percent.")
     return values, status, is_reference
 
 
-def _rows(records: Sequence[Mapping], *, absolute: bool = False) -> list[IntervalRow]:
+def _rows(records: Sequence[Mapping]) -> list[IntervalRow]:
     rows = []
     identities = set()
     for record in records:
@@ -77,14 +72,14 @@ def _rows(records: Sequence[Mapping], *, absolute: bool = False) -> list[Interva
         identity = (variant, panel)
         if not variant or not panel or identity in identities:
             raise ValueError("Each panel requires one uniquely named row per model.")
-        values, status, is_reference = _interval_values(record, absolute=absolute)
+        values, status, is_reference = _interval_values(record)
         counts = [record[key] for key in ("n_spectra", "n_groups")]
         if any(not isinstance(value, Integral) or isinstance(value, bool) or value <= 0 for value in counts):
             raise ValueError("Supply positive integer spectrum and group counts.")
         label = str(record["label"]) if "label" in record else VARIANT_DISPLAY.get(variant, variant)
         if not label:
             raise ValueError("Ablation labels must not be empty.")
-        rows.append(IntervalRow(variant, label, panel, *values, status, *map(int, counts), is_reference, absolute))
+        rows.append(IntervalRow(variant, label, panel, *values, status, *map(int, counts), is_reference))
         identities.add(identity)
     if not rows:
         raise ValueError("No completed ablation intervals were supplied.")
@@ -117,14 +112,11 @@ def _wrap(fig: Figure, text: str, fontsize: float, width: float) -> str:
     return "\n".join(lines)
 
 
-def _ticks(rows: Sequence[IntervalRow], *, absolute: bool = False) -> tuple[np.ndarray, tuple[str, ...]]:
+def _ticks(rows: Sequence[IntervalRow]) -> tuple[np.ndarray, tuple[str, ...]]:
     lower = min(min(row.lower, row.estimate) if row.ci_available else row.estimate for row in rows)
     upper = max(max(row.upper, row.estimate) if row.ci_available else row.estimate for row in rows)
-    if not absolute:
-        lower, upper = min(0.0, lower), max(0.0, upper)
     span = upper - lower or 1.0
     ticks = MaxNLocator(nbins=4, min_n_ticks=3).tick_values(lower - span * 0.05, upper + span * 0.05)
-    if absolute:
-        ticks = np.unique(np.clip(ticks, 0.0, 100.0))
-    labels = tuple(f"{value:g}".replace("-", "\N{MINUS SIGN}") for value in ticks)
+    ticks = np.unique(np.clip(ticks, 0.0, 100.0))
+    labels = tuple(f"{value:g}" for value in ticks)
     return ticks, labels

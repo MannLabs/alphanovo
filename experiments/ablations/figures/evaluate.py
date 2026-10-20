@@ -5,60 +5,19 @@ import os
 from pathlib import Path
 from typing import Annotated
 
-import torch
 import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.inference import run as inference_runner
-from experiments.ablations.run import TARGET_STEPS
+from experiments.ablations.inference.executors import execute_inference
+from experiments.ablations.inference.planning import build_plan, smoke_plan, validate_smoke_results, write_plan
+from experiments.ablations.inference.validation import load_inputs, validate_output_root
 
 app = typer.Typer(no_args_is_help=True)
 
 
-def validate_checkpoint(path: Path) -> dict:
-    """Require a final training checkpoint without copying it.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Exact checkpoint file to reuse read-only.
-
-    Returns
-    -------
-    dict
-        File identity and verified training completion metadata.
-    """
-    if path.suffix != ".ckpt" or not path.is_file():
-        raise FileNotFoundError(f"Provide an exact existing .ckpt file: {path}")
-    identity = inference_runner.file_provenance(path)
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
-    if checkpoint["global_step"] != TARGET_STEPS:
-        raise ValueError(
-            f"Expected {TARGET_STEPS} optimizer updates (budget derived from 10 epochs on MetaPTCM), "
-            f"found {checkpoint['global_step']}: {path}"
-        )
-    del checkpoint
-    verify_checkpoint_identity(path, identity)
-    return {"source": identity, "global_step": TARGET_STEPS, "reused": True}
-
-
-def verify_checkpoint_identity(path: Path, identity: dict) -> None:
-    """Reject replacement or mutation of the reused checkpoint.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Original checkpoint file.
-    identity : dict
-        Previously recorded file identity.
-    """
-    if inference_runner.file_provenance(path) != identity:
-        raise ValueError(f"Checkpoint changed during figure preparation or smoke: {path}")
-
-
 def select_jobs(record: dict, selectors: list[dict] | None) -> dict:
-    """Keep exact requested profile/dataset pairs and assign contiguous array indices.
+    """Keep exactly the requested profile and dataset pairs.
 
     Parameters
     ----------
@@ -70,7 +29,7 @@ def select_jobs(record: dict, selectors: list[dict] | None) -> dict:
     Returns
     -------
     dict
-        The plan with only explicitly selected jobs and contiguous indices.
+        The plan with only explicitly selected evaluations.
     """
     if selectors is not None:
         pairs = [(selector["profile"], selector["dataset"]) for selector in selectors]
@@ -81,9 +40,6 @@ def select_jobs(record: dict, selectors: list[dict] | None) -> dict:
             if sum((job["profile"], job["dataset"]) == pair for job in selected) != 1:
                 raise ValueError(f"Selector must match exactly one planned evaluation: {pair}")
         record["jobs"] = selected
-    for index, job in enumerate(record["jobs"]):
-        job["index"] = index
-    record["selectors"] = selectors
     return record
 
 
@@ -105,10 +61,12 @@ def load_specification(spec: Path) -> tuple[dict, dict, Path, Path]:
         if not Path(settings[key]).is_absolute():
             raise ValueError(f"Specification {key} must be an absolute path.")
     checkpoint = Path(settings["checkpoint"]).resolve()
-    inputs = inference_runner.load_inputs(Path(settings["inputs"]), settings["studies"])
+    if checkpoint.suffix != ".ckpt" or not checkpoint.is_file():
+        raise FileNotFoundError(f"Provide an exact existing .ckpt file: {checkpoint}")
+    inputs = load_inputs(Path(settings["inputs"]), settings["studies"])
     if len(inputs["checkpoints"]) != 1 or set(inputs["checkpoints"].values()) != {str(checkpoint)}:
         raise ValueError("Inputs must declare exactly one checkpoint architecture and the exact specification file.")
-    output_root = inference_runner.validate_output_root(Path(settings["output_root"]), inputs["datasets"])
+    output_root = validate_output_root(Path(settings["output_root"]), inputs["datasets"])
     if output_root.is_relative_to(checkpoint.parent):
         raise ValueError("Inference output must be outside the reused checkpoint directory.")
     if output_root.exists():
@@ -129,29 +87,24 @@ def pilot(spec: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> N
     if "SLURM_JOB_ID" not in os.environ or int(os.environ.get("SLURM_NTASKS", "1")) != 1:
         raise RuntimeError("Run the figure pilot with sbatch using one SLURM task and one GPU.")
     settings, inputs, checkpoint, output_root = load_specification(spec)
-    provenance = validate_checkpoint(checkpoint)
-    full = select_jobs(
-        inference_runner.build_plan(inputs, output_root / "full", settings["studies"]), settings.get("selectors")
-    )
+    full = select_jobs(build_plan(inputs, output_root / "full", settings["studies"]), settings.get("selectors"))
     profiles = {job["profile"] for job in full["jobs"]}
-    smoke = inference_runner.smoke_plan(inputs, output_root / "smoke", settings["studies"])
+    smoke = smoke_plan(inputs, output_root / "smoke", settings["studies"])
     smoke = select_jobs(
         smoke, [{"profile": profile, "dataset": inputs["datasets"][0]["name"]} for profile in sorted(profiles)]
     )
-    verify_checkpoint_identity(checkpoint, provenance["source"])
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "pilot.log")
-    full_manifest = inference_runner.write_plan(full)
-    smoke_manifest = inference_runner.write_plan(smoke)
+    full_manifest = write_plan(full)
+    write_plan(smoke)
     results = []
     for job in smoke["jobs"]:
-        inference_runner.run(manifest=smoke_manifest, index=job["index"], execute=True)
-        results.append(inference_runner.validate_smoke_results(job))
-    verify_checkpoint_identity(checkpoint, provenance["source"])
+        execute_inference(Path(job["destination"]) / "config.yaml")
+        results.append(validate_smoke_results(job))
     (output_root / "pilot.json").write_text(
         json.dumps(
             {
-                "checkpoint": provenance,
+                "checkpoint": str(checkpoint),
                 "manifest": str(full_manifest),
                 "smoke": results,
                 "slurm_job_id": os.environ["SLURM_JOB_ID"],

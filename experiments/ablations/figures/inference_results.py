@@ -1,7 +1,6 @@
 """Load and align completed inference outputs for ablation analysis."""
 
 import csv
-import hashlib
 import json
 import math
 import re
@@ -29,7 +28,7 @@ class InferenceSelection:
         Existing evaluation manifest.
     variant : str
         Actual checkpoint variant recorded in the manifest, independent of its
-        figure row alias.
+        figure alias.
     profile : str
         Scientific profile whose outputs enter the comparison.
     """
@@ -40,8 +39,8 @@ class InferenceSelection:
 
 
 @dataclass(frozen=True)
-class PanelData:
-    """Retain paired correctness and reference identities for one figure panel.
+class PairedSpectrumCorrectness:
+    """Store peptide correctness per spectrum across aligned model variants.
 
     Parameters
     ----------
@@ -50,13 +49,13 @@ class PanelData:
     variants : tuple of str
         Column order of ``correctness``.
     spectrum_ids : tuple
-        Unique ``(dataset, spec_idx)`` row identities.
+        Unique ``(dataset, spec_idx)`` spectrum identities.
     backbone_ids : numpy.ndarray
         Unmodified I/L-normalized reference sequences, shared across species.
     correctness : numpy.ndarray
         Boolean array shaped ``(spectra, variants)`` using the recorded metric.
     metadata : dict
-        Source identities and effective decoding settings.
+        Source paths and effective decoding settings.
     """
 
     name: str
@@ -83,7 +82,7 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
     Parameters
     ----------
     rows : list of dict
-        Best-beam prediction CSV rows with truth, prediction and score fields.
+        Best-beam prediction CSV records, one per spectrum, with truth, prediction and score fields.
     alphabet : Alphabet
         The same tokenizer used by the current inference implementation.
 
@@ -92,7 +91,7 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
     numpy.ndarray
         Per-spectrum success according to the existing mass metric.
     tuple
-        Reference token sequences with production padding/truncation applied.
+        Reference token sequences after padding and truncation.
     """
     metric = MassRecallAtFDR(alphabet=alphabet)
     predictions = coerce_token_sequences(row["peptide_prediction"] for row in rows)
@@ -109,13 +108,8 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
 
 def _source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict[int, str], dict[int, tuple[int, ...]]]:
     backbones, references = {}, {}
-    for identity in dataset["files"]:
-        path = Path(identity["path"])
-        if not path.is_file():
-            raise FileNotFoundError(path)
-        stat = path.stat()
-        if stat.st_size != identity["size_bytes"] or stat.st_mtime_ns != identity["mtime_ns"]:
-            raise ValueError(f"Source input changed since evaluation: {path}")
+    for filename in dataset["files"]:
+        path = Path(filename)
         if path.suffix != ".arrow":
             continue
         with pa.memory_map(str(path), "r") as handle:
@@ -128,7 +122,7 @@ def _source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict[int, str
                     if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
                         raise ValueError(f"Invalid or duplicate source reference identity: {identifier}")
                     backbones[identifier] = sequence.replace("I", "L")
-                    # Encoding retains production chemical aliases; decoding cannot recover
+                    # Encoding retains chemical token aliases; decoding cannot recover
                     # original N/Q backbones after deamidation maps their tokens to D/E.
                     references[identifier] = (
                         alphabet.cls_idx,
@@ -168,22 +162,15 @@ def validate_measurement_settings(reference: dict, current: dict, variant: str) 
 def _completed_job(record: dict, job: dict) -> dict:
     directory = Path(job["destination"])
     config_text = (directory / "config.yaml").read_text()
-    if hashlib.sha256(config_text.encode()).hexdigest() != job["config_sha256"]:
-        raise ValueError(f"Evaluation configuration changed: {directory}")
     execution = json.loads((directory / "execution.json").read_text())
     dataset = next(item for item in record["datasets"] if item["name"] == job["dataset"])
-    if (
-        execution["returncode"] != 0
-        or execution["checkpoint"] != record["checkpoints"][job["variant"]]
-        or execution["dataset"] != dataset
-        or execution["config_sha256"] != job["config_sha256"]
-    ):
-        raise ValueError(f"Incomplete or mismatched evaluation evidence: {directory}")
+    if execution["returncode"] != 0:
+        raise ValueError(f"Incomplete evaluation: {directory}")
     config = OmegaConf.to_container(OmegaConf.create(config_text), resolve=True)
     if (
         config["ablation"]["name"] != job["variant"]
         or config["inference_ablation"]["name"] != job["profile"]
-        or config["inference"]["model"]["checkpoint"] != record["checkpoints"][job["variant"]]["path"]
+        or config["inference"]["model"]["checkpoint"] != record["checkpoints"][job["variant"]]
         or config["inference"]["peak_path"] != dataset["path"]
         or config["inference"]["output_path"] != str(directory / "results")
     ):
@@ -241,7 +228,7 @@ def _load_dataset_pair(
         record, jobs = selections[variant]
         dataset = next(item for item in record["datasets"] if item["name"] == name)
         if dataset != source:
-            raise ValueError(f"Models do not share source provenance for {name}.")
+            raise ValueError(f"Models do not share source inputs for {name}.")
         config = _completed_job(record, jobs[name])
         current_settings = _measurement_settings(config)
         if measurement is None:
@@ -257,7 +244,7 @@ def _load_dataset_pair(
             raise ValueError(f"Reference truths differ for {variant}/{name}.")
         reference_tokens = aligned_tokens
         columns.append(correct[[positions[identifier] for identifier in order]])
-        directions = config["inference"]["decoder_directions"] or config["model"]["decoder_directions"]
+        directions = config["inference"]["decoder_directions"]
         settings[variant] = {
             "profile": jobs[name]["profile"],
             "beams_per_decoder": config["model"]["n_beams"],
@@ -266,9 +253,8 @@ def _load_dataset_pair(
             "training_seed": config["training"]["seed"]["random_seed"],
             "manifest_checkpoint": record["checkpoints"][jobs[name]["variant"]],
             "measurement": current_settings,
-            "source_provenance": dataset,
+            "source_inputs": dataset,
             "evaluation_directory": jobs[name]["destination"],
-            "config_sha256": jobs[name]["config_sha256"],
         }
     for identifier, tokens in zip(order, reference_tokens, strict=True):
         expected = source_tokens[identifier]
@@ -289,7 +275,7 @@ def load_aligned_panel(
     name: str,
     datasets: list[str] | None = None,
     reference: str = "baseline",
-) -> PanelData:
+) -> PairedSpectrumCorrectness:
     """Load a paired panel with strict spectrum, truth, metric and source alignment.
 
     Parameters
@@ -306,7 +292,7 @@ def load_aligned_panel(
 
     Returns
     -------
-    PanelData
+    PairedSpectrumCorrectness
         Spectrum-weighted correctness and global reference backbone identities.
     """
     if reference not in selections:
@@ -327,6 +313,6 @@ def load_aligned_panel(
         backbones.extend(groups)
         matrices.append(correct)
         metadata[dataset] = settings
-    return PanelData(
+    return PairedSpectrumCorrectness(
         name, variants, tuple(identities), np.asarray(backbones), np.concatenate(matrices), metadata, reference
     )

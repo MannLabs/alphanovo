@@ -1,20 +1,21 @@
-"""Native-score endpoints preserve source labels, pairing and bootstrap weights."""
+"""Score endpoints preserve source labels, pairing and bootstrap weights."""
 
 import csv
-import hashlib
 import json
 
 import h5py
 import numpy as np
 import pytest
+from omegaconf import OmegaConf
 
-from experiments.ablations.inference.run import compose_job, file_provenance
+from experiments.ablations.inference.planning import compose_job
 from experiments.ablations.isolation_window.analysis import (
     PairedDataset,
     load_pairs,
-    native_curves,
+    operating_points,
     paired_differences,
 )
+from experiments.ablations.isolation_window.analyze_predictions import analyze
 
 
 @pytest.fixture
@@ -46,34 +47,27 @@ def paired_manifest(tmp_path, alphabet):
         "path": str(source),
         "dataset_type": "in_memory",
         "is_preprocessed": False,
-        "files": [file_provenance(source)],
+        "files": [str(source)],
     }
     checkpoint = tmp_path / "checkpoint/final.ckpt"
     checkpoint.parent.mkdir()
     checkpoint.write_bytes(b"same explicitly selected inference checkpoint")
-    checkpoint_identity = file_provenance(checkpoint)
     jobs = []
     for mode in ("ppm", "window"):
         directory = tmp_path / mode
         (directory / "results").mkdir(parents=True)
         profile = f"metadata_{mode}"
-        _overrides, text = compose_job("baseline", profile, dataset, str(checkpoint), directory)
+        text = compose_job("baseline", profile, dataset, str(checkpoint), directory)
         (directory / "config.yaml").write_text(text)
-        digest = hashlib.sha256(text.encode()).hexdigest()
         jobs.append(
             {
                 "variant": "baseline",
                 "profile": profile,
                 "dataset": "species",
                 "destination": str(directory),
-                "config_sha256": digest,
             }
         )
-        (directory / "execution.json").write_text(
-            json.dumps(
-                {"returncode": 0, "checkpoint": checkpoint_identity, "dataset": dataset, "config_sha256": digest}
-            )
-        )
+        (directory / "execution.json").write_text(json.dumps({"returncode": 0}))
         rows = []
         for index, (sequence, mod, site) in enumerate(zip(sequences, mods, sites, strict=True)):
             truth = [alphabet.cls_idx, *alphabet.encode(sequence, mod, site), alphabet.eos_idx]
@@ -93,23 +87,29 @@ def paired_manifest(tmp_path, alphabet):
             writer.writeheader()
             writer.writerows(rows)
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(
-        json.dumps({"jobs": jobs, "datasets": [dataset], "checkpoints": {"baseline": checkpoint_identity}})
-    )
+    manifest.write_text(json.dumps({"jobs": jobs, "datasets": [dataset], "checkpoints": {"baseline": str(checkpoint)}}))
     return manifest
 
 
-def test_native_curves_admit_ties_negatives_and_exclude_empty_predictions(pair):
-    curves = native_curves(pair)
-    ppm = [row for row in curves if row["mode"] == "ppm"]
-    window = [row for row in curves if row["mode"] == "window"]
-    assert [row["n_retained"] for row in ppm] == [0, 2, 3, 4]
-    assert [row["threshold"] for row in ppm[1:]] == [0.8, 0.2, -0.3]
-    assert np.isnan(ppm[0]["precision"])
-    assert ppm[1]["precision"] == 0.5
-    assert window[-1]["precision"] == 1
-    assert window[-1]["coverage"] == 0.75
-    assert window[-1]["recall"] == 0.75
+def test_operating_points_gate_negative_scores_and_exclude_empty_predictions(pair):
+    points = operating_points(pair)
+    assert all(point["n_spectra"] == 4 for point in points)
+    assert {
+        (point["mode"], point["operating_point"]): (
+            point["n_emitted"],
+            point["n_retained"],
+            point["n_correct"],
+            point["precision"],
+            point["recall"],
+            point["coverage"],
+        )
+        for point in points
+    } == {
+        ("ppm", "score_ge_zero"): (4, 3, 1, 1 / 3, 0.25, 0.75),
+        ("window", "score_ge_zero"): (3, 2, 2, 1, 0.5, 0.5),
+        ("ppm", "all_emitted"): (4, 4, 2, 0.5, 0.5, 1),
+        ("window", "all_emitted"): (3, 3, 3, 1, 0.75, 0.75),
+    }
 
 
 def test_bootstrap_uses_shared_full_backbone_multiplicities_and_spectrum_weights(pair):
@@ -146,11 +146,37 @@ def test_undefined_precision_replicates_are_counted_and_invalidate_interval(pair
 
 
 def test_hdf_pairing_uses_authoritative_unmodified_backbones_and_ungated_correctness(paired_manifest):
-    pairs, audit = load_pairs(paired_manifest)
-    pair = pairs[0]
+    pair = load_pairs(paired_manifest)[0]
     assert pair.spectrum_ids.tolist() == [10, 11, 12]
     assert pair.backbones.tolist() == ["PEPTLDE", "RNKELNNGRL", "MASS"]
     assert pair.correct.tolist() == [[True, True], [True, True], [False, False]]
     assert pair.emitted.tolist() == [[True, True], [True, True], [False, False]]
     assert pair.metadata["modes"]["ppm"]["correct_negative_score"] == 1
-    assert audit["constructor"].endswith("Alphabet()")
+
+
+def test_paired_modes_require_identical_scientific_settings(paired_manifest):
+    config_path = paired_manifest.parent / "window/config.yaml"
+    config = OmegaConf.load(config_path)
+    config.inference.isotope_error_range = [0, 3]
+    OmegaConf.save(config, config_path)
+    with pytest.raises(ValueError, match="settings differ beyond precursor_match_mode"):
+        load_pairs(paired_manifest)
+
+
+def test_paired_analysis_retains_sources_and_operating_point_definitions(paired_manifest):
+    report_path = analyze(paired_manifest, paired_manifest.parent / "analysis")
+    report = json.loads(report_path.read_text())
+    assert report_path.name == "analysis.json"
+    assert report["checkpoint"] == str(paired_manifest.parent / "checkpoint/final.ckpt")
+    dataset = report["datasets"][0]
+    assert dataset["n_spectra"] == 3
+    assert dataset["n_backbones"] == 3
+    assert dataset["modes"]["ppm"]["predictions"] == str(paired_manifest.parent / "ppm/results/species_predictions.csv")
+    with (report_path.parent / "operating_points.csv").open(newline="") as handle:
+        points = list(csv.DictReader(handle))
+    assert [(point["operating_point"], int(point["n_correct"])) for point in points] == [
+        ("score_ge_zero", 1),
+        ("score_ge_zero", 1),
+        ("all_emitted", 2),
+        ("all_emitted", 2),
+    ]

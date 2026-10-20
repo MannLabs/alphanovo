@@ -63,7 +63,7 @@ def export_inputs(manifest: Path, output: Path) -> int:
     Returns
     -------
     int
-        Number of original source rows exported, retaining repeated acquisitions.
+        Number of spectrum-label entries exported, retaining repeated acquisitions.
     """
     readers = {".arrow": _arrow_rows, ".hdf": _hdf_rows}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -73,8 +73,8 @@ def export_inputs(manifest: Path, output: Path) -> int:
             writer.writeheader()
             count = 0
             for dataset in json.loads(manifest.read_text())["datasets"]:
-                for identity in dataset["files"]:
-                    path = Path(identity["path"])
+                for source in dataset["files"]:
+                    path = Path(source)
                     if path.suffix == ".json":
                         continue
                     for row in readers[path.suffix](path):
@@ -93,7 +93,7 @@ def run(
 ) -> None:
     """Export declared label, model-input and recorded-window metadata to CSV."""
     count = export_inputs(manifest, output)
-    typer.echo(f"Exported {count} precursor metadata rows to {output}")
+    typer.echo(f"Exported precursor metadata for {count} spectrum-label entries to {output}")
 
 
 if __name__ == "__main__":

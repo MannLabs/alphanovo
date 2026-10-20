@@ -1,7 +1,6 @@
 """Compare explicit beam budgets with paired backbone-bootstrap recall intervals."""
 
 import csv
-import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -15,12 +14,17 @@ from matplotlib.path import Path as MarkerPath
 from matplotlib.ticker import MaxNLocator, NullLocator, ScalarFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.ablations.figures.data import InferenceSelection, _completed_job, _selection_jobs, load_aligned_panel
+from experiments.ablations.figures.inference_results import (
+    InferenceSelection,
+    _completed_job,
+    _selection_jobs,
+    load_aligned_panel,
+)
 from experiments.ablations.figures.regimes import SPECIES_COHORTS, TEST_REGIMES, validate_regimes
-from experiments.ablations.figures.run import read_study
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.figures.statistics import absolute_bootstrap
-from experiments.ablations.run import validate_output_root
+from experiments.ablations.figures.study_inputs import read_study
+from experiments.ablations.inference.validation import validate_output_root
 
 
 def read_spec(path: Path) -> dict:
@@ -65,7 +69,7 @@ def _scientific_settings(config: dict) -> dict:
 
 
 def validate_sources(
-    selections: dict[str, InferenceSelection], datasets: list[str], beams: dict[str, int], checkpoint: dict
+    selections: dict[str, InferenceSelection], datasets: list[str], beams: dict[str, int], checkpoint: str
 ) -> None:
     """Require the same checkpoint and scientific settings across both directions.
 
@@ -77,8 +81,8 @@ def validate_sources(
         Exact cohort dataset names.
     beams : dict
         Declared beam width for each alias.
-    checkpoint : dict
-        Original baseline checkpoint provenance from the frozen study.
+    checkpoint : str
+        Selected baseline checkpoint path shared across the beam budgets.
     """
     settings = {}
     for alias, selection in selections.items():
@@ -97,7 +101,7 @@ def validate_sources(
 
 
 def analyze(spec_path: Path, output_root: Path) -> dict:
-    """Compute and save absolute recall, paired draws, and exact source provenance.
+    """Compute and save absolute recall, paired draws and scientific settings.
 
     Parameters
     ----------
@@ -111,10 +115,8 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
     dict
         Interval rows and source metadata for validation and individual test species.
     """
-    spec_digest = hashlib.sha256(spec_path.read_bytes()).hexdigest()
     spec = read_spec(spec_path)
     study_path = Path(spec["study"])
-    study_digest = hashlib.sha256(study_path.read_bytes()).hexdigest()
     study = read_study(study_path)
     validate_regimes(study)
     if spec["bootstrap"] != study["bootstrap"]:
@@ -144,15 +146,8 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
         rows.extend(result.rows)
         metadata.append({"panel": name, **result.metadata})
         draws[f"panel_{index}"] = result.replicates
-    if (
-        hashlib.sha256(spec_path.read_bytes()).hexdigest() != spec_digest
-        or hashlib.sha256(study_path.read_bytes()).hexdigest() != study_digest
-    ):
-        raise ValueError("Scientific source specification changed during analysis.")
     report = {
         "spec": spec,
-        "spec_sha256": spec_digest,
-        "study_sha256": study_digest,
         "bootstrap": spec["bootstrap"],
         "rows": rows,
         "sources": metadata,
@@ -163,7 +158,7 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
 
 
 def _write_analysis(report: dict, draws: dict[str, np.ndarray], output_root: Path) -> None:
-    output_root = validate_output_root(output_root)
+    output_root = validate_output_root(output_root, [])
     output_root.mkdir(parents=True, exist_ok=False)
     (output_root / "analysis.json").write_text(json.dumps(report, indent=2) + "\n")
     with (output_root / "intervals.csv").open("w", newline="") as handle:

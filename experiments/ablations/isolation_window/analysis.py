@@ -1,7 +1,6 @@
-"""Native-score paired inference analysis with authoritative source references."""
+"""Paired inference analysis with authoritative source references."""
 
 import csv
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -17,8 +16,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.bootstrap import percentile_interval
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
-from experiments.ablations.figures.data import _completed_job
-from experiments.ablations.inference.run import verify_input_identity
+from experiments.ablations.figures.inference_results import _completed_job
 
 MODES = ("ppm", "window")
 OPERATING_POINTS = ("score_ge_zero", "all_emitted")
@@ -28,7 +26,7 @@ REFERENCE_FIELDS = ("spec_idx", "sequence", "mods", "mod_sites")
 
 @dataclass(frozen=True)
 class PairedDataset:
-    """Store identical source rows and paired native-score predictions.
+    """Store identical source spectra and paired predictions.
 
     Parameters
     ----------
@@ -39,7 +37,7 @@ class PairedDataset:
     scores, emitted, correct : numpy.ndarray
         Spectrum-by-mode matrices in ``MODES`` order. Correctness has no gate.
     metadata : dict
-        Verified source, checkpoint, configuration and output identities.
+        Source and prediction paths with the paired scientific settings.
     """
 
     name: str
@@ -50,12 +48,6 @@ class PairedDataset:
     emitted: np.ndarray
     correct: np.ndarray
     metadata: dict
-
-
-def sha256(path: Path) -> str:
-    """Return a streaming SHA-256 identity for an existing artifact."""
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _reference_rows(path: Path) -> list[dict]:
@@ -75,7 +67,7 @@ def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
     Parameters
     ----------
     dataset : dict
-        Manifested HDF/Arrow dataset with file identities already verified.
+        Manifested HDF/Arrow dataset with its source file paths.
     alphabet : Alphabet
         Alphabet instantiated by this checkout's inference controller.
 
@@ -85,8 +77,8 @@ def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
         Spectrum IDs mapped to backbones and full CLS/sequence/EOS tokens.
     """
     backbones, references = {}, {}
-    for identity in dataset["files"]:
-        for row in _reference_rows(Path(identity["path"])):
+    for path in dataset["files"]:
+        for row in _reference_rows(Path(path)):
             identifier = int(row["spec_idx"])
             sequence, mods, sites = (BaseSpectraDataset._normalize_value(row[key]) for key in REFERENCE_FIELDS[1:])
             if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
@@ -118,7 +110,7 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
     Returns
     -------
     tuple of numpy.ndarray
-        Native scores, emission indicators, and confidence-independent matches.
+        Scores, emission indicators, and confidence-independent matches.
     """
     predictions = coerce_token_sequences(row["peptide_prediction"] for row in rows)
     truths = coerce_token_sequences(row["truth"] for row in rows)
@@ -133,7 +125,7 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
     emitted = np.asarray([any(int(token) not in alphabet.special_indices for token in pred) for pred in predictions])
     scores = np.asarray([float(row["score"]) for row in rows], dtype=np.float64)
     if not np.isfinite(scores[emitted]).all():
-        raise ValueError("Every emitted prediction must have a finite native score.")
+        raise ValueError("Every emitted prediction must have a finite score.")
     width = max(len(row) for group in (predictions, truths) for row in group)
     metric = MassRecallAtFDR(alphabet=alphabet, max_len=width)
     padded_predictions, padded_truths = metric.pad_and_stack_sequences(predictions, truths)
@@ -155,7 +147,7 @@ def _scientific_settings(config: dict, mode: str) -> dict:
     }
 
 
-def _prediction_rows(job: dict) -> tuple[list[dict], dict]:
+def _prediction_rows(job: dict) -> tuple[list[dict], str]:
     files = list((Path(job["destination"]) / "results").glob("*_predictions.csv"))
     if len(files) != 1:
         raise ValueError(f"Expected one prediction file: {job['destination']}")
@@ -166,7 +158,7 @@ def _prediction_rows(job: dict) -> tuple[list[dict], dict]:
     identifiers = [int(row["spec_idx"]) for row in rows]
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Prediction spectrum IDs must be unique.")
-    return rows, {"path": str(files[0]), "sha256": sha256(files[0])}
+    return rows, str(files[0])
 
 
 def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDataset:
@@ -181,20 +173,19 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
         if measurement is not None and current != measurement:
             raise ValueError(f"Paired settings differ beyond precursor_match_mode: {dataset['name']}")
         measurement = current
-        rows, prediction_identity = _prediction_rows(job)
+        rows, prediction_path = _prediction_rows(job)
         positions = {int(row["spec_idx"]): row for row in rows}
         if set(positions) != set(order):
             raise ValueError(f"Exact prediction/source spectrum coverage differs: {dataset['name']}/{mode}")
-        native, emissions, matches = score_rows([positions[index] for index in order], alphabet, references)
-        scores.append(native)
+        mode_scores, emissions, matches = score_rows([positions[index] for index in order], alphabet, references)
+        scores.append(mode_scores)
         emitted.append(emissions)
         correct.append(matches)
         settings[mode] = {
             "destination": job["destination"],
-            "config_sha256": job["config_sha256"],
-            "predictions": prediction_identity,
-            "correct_negative_score": int(np.sum(matches & (native < 0))),
-            "nonfinite_empty_scores": int(np.sum(~emissions & ~np.isfinite(native))),
+            "predictions": prediction_path,
+            "correct_negative_score": int(np.sum(matches & (mode_scores < 0))),
+            "nonfinite_empty_scores": int(np.sum(~emissions & ~np.isfinite(mode_scores))),
         }
     return PairedDataset(
         dataset["name"],
@@ -215,8 +206,8 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
     )
 
 
-def load_pairs(manifest: Path) -> tuple[list[PairedDataset], dict]:
-    """Load completed paired baseline profiles with unchanged manifested inputs.
+def load_pairs(manifest: Path) -> list[PairedDataset]:
+    """Load completed paired baseline profiles with matching source references.
 
     Parameters
     ----------
@@ -225,8 +216,8 @@ def load_pairs(manifest: Path) -> tuple[list[PairedDataset], dict]:
 
     Returns
     -------
-    tuple
-        Aligned species datasets and the inference alphabet audit.
+    list of PairedDataset
+        Species datasets aligned by exact spectrum IDs and source labels.
     """
     record = json.loads(manifest.read_text())
     jobs = {}
@@ -235,34 +226,12 @@ def load_pairs(manifest: Path) -> tuple[list[PairedDataset], dict]:
             key = (job["dataset"], job["profile"].removeprefix("metadata_"))
             if key in jobs:
                 raise ValueError(f"Duplicate paired inference job: {key}")
-            verify_input_identity(record, job)
             jobs[key] = job
     expected = {(dataset["name"], mode) for dataset in record["datasets"] for mode in MODES}
     if set(jobs) != expected or not expected:
         raise ValueError("Require both baseline metadata profiles for every manifested dataset.")
     alphabet = Alphabet()
-    vocabulary = {
-        "tok_to_idx": alphabet.tok_to_idx,
-        "idx_to_mass": alphabet.idx_to_mass,
-        "special_indices": sorted(alphabet.special_indices),
-    }
-    root = Path(__file__).resolve().parents[3]
-    producers = [
-        "alphanovo/runtime/controller.py",
-        "alphanovo/runtime/mixins.py",
-        "alphanovo/constants/__init__.py",
-        "alphanovo/constants/constants.py",
-        "alphanovo/constants/vocabulary.yaml",
-        "alphanovo/tokenizers/tokenizers.py",
-        "alphanovo/utils/metrics.py",
-    ]
-    audit = {
-        "constructor": "alphanovo.runtime.controller.ModelController: Alphabet()",
-        "vocabulary": vocabulary,
-        "vocabulary_sha256": hashlib.sha256(json.dumps(vocabulary, sort_keys=True).encode()).hexdigest(),
-        "producer_sha256": {name: sha256(root / name) for name in producers},
-    }
-    return [_dataset_pair(record, dataset, jobs, alphabet) for dataset in record["datasets"]], audit
+    return [_dataset_pair(record, dataset, jobs, alphabet) for dataset in record["datasets"]]
 
 
 def _validate_pair(pair: PairedDataset) -> None:
@@ -293,36 +262,6 @@ def _point(pair: PairedDataset, column: int, threshold: float, retained: np.ndar
         "recall": n_correct / n_spectra,
         "coverage": n_retained / n_spectra,
     }
-
-
-def native_curves(pair: PairedDataset) -> list[dict]:
-    """Sweep all distinct emitted scores, retaining every tie as one threshold."""
-    _validate_pair(pair)
-    rows = []
-    for column in range(2):
-        indices = np.flatnonzero(pair.emitted[:, column])
-        indices = indices[np.argsort(-pair.scores[indices, column], kind="stable")]
-        rows.append(_point(pair, column, float("inf"), np.zeros(len(pair.spectrum_ids), dtype=bool)))
-        if not len(indices):
-            continue
-        scores = pair.scores[indices, column]
-        ends = np.r_[np.flatnonzero(scores[:-1] != scores[1:]), len(indices) - 1]
-        cumulative = np.cumsum(pair.correct[indices, column])
-        base = rows[-1]
-        for end in ends:
-            retained, correct = int(end + 1), int(cumulative[end])
-            rows.append(
-                base
-                | {
-                    "threshold": float(scores[end]),
-                    "n_retained": retained,
-                    "n_correct": correct,
-                    "precision": correct / retained,
-                    "recall": correct / len(pair.spectrum_ids),
-                    "coverage": retained / len(pair.spectrum_ids),
-                }
-            )
-    return rows
 
 
 def operating_points(pair: PairedDataset) -> list[dict]:
@@ -373,7 +312,7 @@ def paired_differences(pair: PairedDataset, *, replicates: int = 2000, seed: int
     Parameters
     ----------
     pair : PairedDataset
-        Exactly aligned spectra, native scores and source backbones.
+        Exactly aligned spectra, scores and source backbones.
     replicates : int, default=2000
         Number of paired backbone resamples.
     seed : int, default=42

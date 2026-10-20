@@ -85,7 +85,7 @@ restriction does not define how other HDF consumers may process the file.
 
 The comparison rationale, source tables, figures and manuscript text live in
 the `alphanovo_paper` repository. Its `supplementary_data/isolation_window/`
-directory records the native operating points, paired differences and precursor
+directory records the operating points, paired differences and precursor
 metadata behind the supplementary comparison.
 The [isolation-window generators](../experiments/ablations/isolation_window/README.md)
-provide analysis, histogram and table regeneration commands.
+provide analysis and histogram generation commands.

@@ -17,14 +17,14 @@ updates, derived from 10 epochs on MetaPTCM.
 
 [Inference comparisons](inference/README.md) reuse those checkpoints to compare
 precursor metadata, decoder selection and beam budgets across peptide regimes.
-[Figures](figures/README.md) report paired accuracy differences; validation and
-test datasets are separate comparisons.
+[Figures](figures/README.md) report absolute peptide recall across ablations and
+beam budgets; validation and test datasets are separate comparisons.
 
-[relaunch.sh](relaunch.sh) runs the complete workflow: training smokes, training,
-inference smokes, inference and figures. Its stages can also run individually.
-Supply checkpoint/dataset paths in an [input YAML](inference/inputs.example.yaml)
-and cohorts/bootstrap settings in a figure study. Run from the repository root
-and keep the checkout unchanged while its jobs run.
+Launch studies directly through Hydra/Submitit from the repository root. Follow
+the [training commands](training/README.md) to smoke and train selected
+variants, then the [inference commands](inference/README.md) to prepare and submit
+saved evaluation configurations. Supply checkpoint/dataset paths in an
+[input YAML](inference/species_panel.yaml) and cohorts/bootstrap settings in a
+figure study. Keep the checkout unchanged while its jobs run.
 
-See [training](training/README.md) for individual launches and
-[isolation-window analysis](isolation_window/README.md) for the metadata comparison.
+See [isolation-window analysis](isolation_window/README.md) for the metadata comparison.

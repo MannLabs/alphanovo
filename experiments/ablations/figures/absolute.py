@@ -1,7 +1,6 @@
 """Compute absolute peptide-recall intervals for species ablation panels."""
 
 import csv
-import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,14 +9,15 @@ import numpy as np
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel
+from experiments.ablations.figures.inference_results import InferenceSelection, load_aligned_panel
 from experiments.ablations.figures.regimes import (
     NONTRYPTIC,
     SPECIES_COHORTS,
     TEST_REGIMES,
     validate_regimes,
 )
-from experiments.ablations.figures.run import (
+from experiments.ablations.figures.statistics import absolute_bootstrap
+from experiments.ablations.figures.study_inputs import (
     panel_groups,
     read_study,
     selection_ready,
@@ -25,8 +25,7 @@ from experiments.ablations.figures.run import (
     validate_direction_budget,
     validate_inference_checkpoints,
 )
-from experiments.ablations.figures.statistics import absolute_bootstrap
-from experiments.ablations.run import validate_output_root
+from experiments.ablations.inference.validation import validate_output_root
 
 MEASURE = "spectrum_weighted_absolute_peptide_recall"
 
@@ -51,11 +50,6 @@ def absolute_groups(study: dict) -> list[tuple[str, str, list[str], dict[str, In
         if name == "Test: all four species"
     ]
     return [*groups, *nontryptic]
-
-
-def _check_study(path: Path, digest: str) -> None:
-    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-        raise ValueError("The queued scientific study specification changed.")
 
 
 def _collect_statistics(study: dict, *, allow_partial: bool) -> tuple[list, list, list, dict[str, np.ndarray]]:
@@ -103,17 +97,15 @@ def _write_statistics(report: dict, draws: dict[str, np.ndarray], output_root: P
     np.savez_compressed(output_root / "paired_replicates.npz", **draws)
 
 
-def analyze_absolute(study_path: Path, output_root: Path, *, study_sha256: str, allow_partial: bool) -> dict:
+def analyze_absolute(study_path: Path, output_root: Path, *, allow_partial: bool) -> dict:
     """Write absolute intervals from exact prediction sources and shared draws.
 
     Parameters
     ----------
     study_path : pathlib.Path
-        Frozen specification of checkpoints, manifests, and bootstrap settings.
+        Selected checkpoints, manifests and bootstrap settings.
     output_root : pathlib.Path
         Fresh artifact directory containing a new statistics subdirectory.
-    study_sha256 : str
-        Required SHA-256 of the specification, checked before and after analysis.
     allow_partial : bool
         Whether missing ablations may remain explicitly pending; each reference
         must be available to establish the shared spectrum population.
@@ -121,22 +113,19 @@ def analyze_absolute(study_path: Path, output_root: Path, *, study_sha256: str, 
     Returns
     -------
     dict
-        Absolute recall estimates, intervals, source provenance, and coverage.
+        Absolute recall estimates, intervals, scientific settings and coverage.
     """
-    _check_study(study_path, study_sha256)
     study = read_study(study_path)
     validate_regimes(study)
     if f"Validation: {study['validation_dataset'].replace('_', ' ')}" != SPECIES_COHORTS[0][0]:
         raise ValueError("Absolute views require the declared Monodelphis validation cohort.")
-    output_root = validate_output_root(output_root)
+    output_root = validate_output_root(output_root, [])
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "absolute.log")
     rows, sources, pending, draws = _collect_statistics(study, allow_partial=allow_partial)
-    _check_study(study_path, study_sha256)
     report = {
         "created_at": datetime.now(UTC).isoformat(),
         "study": str(study_path.resolve()),
-        "study_sha256": study_sha256,
         "measure": MEASURE,
         "complete": not pending,
         "pending": pending,

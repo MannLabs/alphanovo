@@ -1,7 +1,7 @@
-"""Draw the canonical species forest panels from supplied ablation intervals."""
+"""Draw absolute peptide-recall forest panels from supplied ablation intervals."""
 
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from itertools import pairwise
 from pathlib import Path
 
@@ -16,14 +16,13 @@ from matplotlib.text import Text
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.ablations.figures.intervals import IntervalRow, _rows, _text_size, _ticks, _wrap
 from experiments.ablations.figures.shared import panel_style
-from experiments.ablations.run import validate_output_root
+from experiments.ablations.inference.validation import validate_output_root
 
-MASSIVE_VARIANT = "massive_deleaked"
 BLOCKS = (
     (
         "training",
         "Training",
-        "Baseline: 10 + 10 beams",
+        "10 beams/decoder",
         (
             "baseline",
             "rope_off",
@@ -37,25 +36,15 @@ BLOCKS = (
     (
         "inference/directions",
         "Inference",
-        "Baseline: 5 + 5 beams",
-        ("direction_n_to_c", "direction_c_to_n"),
+        "10 beams total",
+        ("pooled", "direction_n_to_c", "direction_c_to_n"),
     ),
     (
         "inference/beam_search",
         "",
-        "Baseline: 10 + 10 beams",
+        "Baseline: 20 beams",
         ("no_beam_search",),
     ),
-)
-ABSOLUTE_BLOCKS = (
-    (BLOCKS[0][0], BLOCKS[0][1], "10 beams/decoder", BLOCKS[0][3]),
-    (
-        BLOCKS[1][0],
-        BLOCKS[1][1],
-        "10 beams total",
-        ("pooled", *BLOCKS[1][3]),
-    ),
-    (BLOCKS[2][0], BLOCKS[2][1], "Baseline: 20 beams", BLOCKS[2][3]),
 )
 COMPACT_LABELS = {
     "baseline": "Baseline",
@@ -123,7 +112,6 @@ class ForestLayout:
     xlabel: str
     column_groups: tuple[ColumnGroup, ...]
     group_height: float
-    absolute: bool
 
 
 def _validate_family(parsed: dict, family: str, variants: tuple[str, ...], cohorts: tuple) -> None:
@@ -150,8 +138,8 @@ def _display_label(intervals: tuple, variant: str) -> str:
     return COMPACT_LABELS[variant]
 
 
-def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...], absolute: bool = False) -> list[DisplayRow]:
-    """Align the completed effects for the declared cohort columns.
+def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...]) -> list[DisplayRow]:
+    """Align absolute peptide recall for the declared cohort columns.
 
     Parameters
     ----------
@@ -159,8 +147,6 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...], absolute:
         Completed analysis report with interval rows.
     cohorts : tuple of tuple of str
         Explicit source panel names and their ordered display titles.
-    absolute : bool
-        Select absolute percent recall and include the pooled decoder baseline.
 
     Returns
     -------
@@ -172,14 +158,14 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...], absolute:
     if not 2 <= len(cohorts) <= 5 or len({panel for panel, _ in cohorts}) != len(cohorts):
         raise ValueError("Declare between two and five unique cohort columns.")
     parsed = {}
-    blocks = ABSOLUTE_BLOCKS if absolute else BLOCKS
+    blocks = BLOCKS
     declared_training = {row["variant"] for row in report["rows"] if row["family"] == "training"}
     additions = tuple(variant for variant in ("peaks_200", "massive_deleaked") if variant in declared_training)
     family, heading, reference, variants = blocks[0]
     blocks = ((family, heading, reference, (*variants, *additions)), *blocks[1:])
     for family, _, _, _ in blocks:
         records = [row for row in report["rows"] if row["family"] == family]
-        parsed.update({(family, row.panel, row.variant): row for row in _rows(records, absolute=absolute)})
+        parsed.update({(family, row.panel, row.variant): row for row in _rows(records)})
     selected = []
     for family, _, _, variants in blocks:
         _validate_family(parsed, family, variants, cohorts)
@@ -196,7 +182,7 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...], absolute:
     return selected
 
 
-def _figure_spec(report: dict, cohorts: tuple, groups: tuple, *, absolute: bool) -> FigureSpec:
+def _figure_spec(report: dict, cohorts: tuple, groups: tuple) -> FigureSpec:
     replicates = report["bootstrap"]["replicates"]
     if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates < 2:
         raise ValueError("Supply the actual positive bootstrap replicate count.")
@@ -214,13 +200,12 @@ def _figure_spec(report: dict, cohorts: tuple, groups: tuple, *, absolute: bool)
         if counts != {size}:
             raise ValueError(f"Bootstrap draws must retain the full observed backbone count in {panel}.")
         sizes.append(size)
-    key = "recall_percent" if absolute else "delta_pp"
     for family in families:
         reference = "pooled" if family == "inference/directions" else "baseline"
         baselines[family] = tuple(
             float(
                 next(
-                    row[key]
+                    row["recall_percent"]
                     for row in report["rows"]
                     if (row["family"], row["panel"], row["variant"]) == (family, panel, reference)
                 )
@@ -332,7 +317,6 @@ def _layout(
     spec: FigureSpec,
 ) -> ForestLayout:
     assert rows
-    absolute = rows[0].intervals[0].absolute
     cohorts, column_groups = spec.cohorts, spec.column_groups
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     pad, gap = plot_settings.linewidths["large"], small / 2
@@ -355,15 +339,11 @@ def _layout(
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
     column_groups = _wrap_group_headings(fig, column_groups, column_width, column_gap)
-    measure = (
-        "Peptide recall (% of all spectra)"
-        if absolute
-        else "Peptide recall difference (percentage points; all spectra)"
-    )
+    measure = "Peptide recall (% of all spectra)"
     xlabel = _wrap(fig, measure, plot_settings.axes["label_size"], width - 2 * pad)
     tick_band = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"] + max(s[1] for s in tick_sizes)
     bottom = pad + _text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
-    block_spec = ABSOLUTE_BLOCKS if absolute else BLOCKS
+    block_spec = BLOCKS
     if spec.direction_total_beams == 20:
         block_spec = tuple(
             (family, heading, "" if family == "inference/beam_search" else "Baseline: 10 + 10 beams", variants)
@@ -392,7 +372,6 @@ def _layout(
         xlabel,
         column_groups,
         group_height,
-        absolute,
     )
 
 
@@ -474,8 +453,7 @@ def _draw_column(
     ax.set_xlim(ticks[0], ticks[-1])
     ax.set_ylim(0, layout.plot_height)
     ax.set_xticks(ticks, tick_labels, fontsize=plot_settings.axes["tick_size"])
-    if layout.absolute:
-        _inset_tick_labels(ax.get_xticklabels())
+    _inset_tick_labels(ax.get_xticklabels())
     ax.set_yticks([])
     ax.spines["left"].set_visible(False)
     _draw_baselines(ax, layout, index)
@@ -572,38 +550,26 @@ def _draw(
     )
 
 
-def _caption(report: dict, *, absolute: bool) -> str:
+def _caption(report: dict) -> str:
     measurement = (
         "Absolute peptide recall (%) on the displayed validation and test cohorts. Baselines have their own "
         "empirical sampling intervals. Training ablations use ten beams per available decoder; the joint baseline "
         "has twenty total and the C-to-N-only training model has ten total. Decoder selection uses ten total beams: "
         "five per direction for the pooled baseline or ten for either single direction. "
-        if absolute
-        else "Peptide recall differences (percentage points) on the displayed validation and test cohorts. "
-        "Training ablations and no-beam inference are relative to the joint baseline with ten beams per decoder; "
-        "the C-to-N-only training model has ten total beams. Decoder selection uses ten total beams relative to "
-        "the pooled five-plus-five reference. "
     )
     guides = (
         "Solid vertical lines mark joint baseline recall; decoder-selection rows also show a dashed guide at "
         "the pooled baseline when it differs. "
-        if absolute
-        else "Vertical lines mark zero difference from each comparison family's reference. "
-        "The baseline point is structurally zero because it is compared with itself. "
     )
     if report.get("direction_total_beams", 10) == 20:
         measurement = (
             "Absolute peptide recall (%) on the displayed validation and test cohorts. "
             "Baselines have their own empirical sampling intervals. "
-            if absolute
-            else "Peptide recall differences (percentage points) on the displayed validation and test cohorts. "
-        ) + (
             "All comparisons use the same joint baseline with ten beams per decoder (twenty total). "
             "Single-direction inference uses twenty beams. Training ablations use ten beams per available "
             "decoder, so the C-to-N-only training model has ten total. "
         )
-        if absolute:
-            guides = "Solid vertical lines mark the common joint baseline recall. "
+        guides = "Solid vertical lines mark the common joint baseline recall. "
     peak_limit = (
         "The 200-peak model was trained and evaluated with at most 200 peaks per spectrum; "
         "the reference and other ablations retain 800 peaks. "
@@ -629,144 +595,48 @@ def _caption(report: dict, *, absolute: bool) -> str:
     )
 
 
-def _strip_geometry(
-    fig: Figure, layout: ForestLayout, rows: list[DisplayRow]
-) -> tuple[ForestLayout, float, float, tuple[float, float]]:
-    gap = plot_settings.font_sizes["small"] / 2
-    row_height = _text_size(fig, COMPACT_LABELS[MASSIVE_VARIANT], plot_settings.axes["tick_size"])[1]
-    row_height += gap
-    tick_height = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"]
-    tick_height += _text_size(fig, "0", plot_settings.axes["tick_size"])[1]
-    extra = row_height + 2 * tick_height + 2 * gap
-    boundary = layout.plot_height - layout.blocks[0]["end"]
-    blocks = []
-    for block in layout.blocks:
-        adjusted = dict(block)
-        if block["family"] != "training":
-            for key in ("start", "end", "reference_y", "heading_y"):
-                if adjusted[key] is not None:
-                    adjusted[key] += extra
-        blocks.append(adjusted)
-    offsets = tuple(y + extra if row.family == "training" else y for row, y in zip(rows, layout.row_y, strict=True))
-    expanded = replace(
-        layout,
-        height=layout.height + extra,
-        plot_height=layout.plot_height + extra,
-        row_y=offsets,
-        blocks=tuple(blocks),
-    )
-    assert expanded.height > layout.height
-    assert expanded.height * 25.4 / 72 <= plot_settings.max_figure_height_mm
-    bottom = layout.bottom + boundary + tick_height + gap
-    return expanded, row_height, bottom, (boundary, boundary + extra)
-
-
-def _separate_training_axis(
-    fig: Figure, layout: ForestLayout, ticks: list, labels: tuple[str, ...], band: tuple[float, float]
-) -> None:
-    for ax in fig.axes:
-        ax.axhspan(*band, color="white", zorder=2)
-        training_axis = ax.secondary_xaxis(band[1] / layout.plot_height)
-        training_axis.set_alignment("bottom")
-        training_axis.set_zorder(4)
-        training_axis.set_xticks(ticks, labels, fontsize=plot_settings.axes["tick_size"])
-        training_axis.set_gid("training-component-scale")
-
-
-def _draw_strip(fig: Figure, row: DisplayRow, layout: ForestLayout, bottom: float, height: float) -> list[float]:
-    intervals = row.intervals
-    if any(interval.estimate > 0 or (interval.ci_available and interval.upper > 0) for interval in intervals):
-        raise ValueError("The negative-only massive-data axis cannot display positive effects.")
-    ticks, labels = _ticks(intervals)
-    labels = tuple(label for tick, label in zip(ticks, labels, strict=True) if tick <= 0)
-    ticks = ticks[ticks <= 0]
-    for index in range(len(row.intervals)):
-        left = layout.left + index * (layout.column_width + layout.column_gap)
-        ax = fig.add_axes(
-            [left / layout.width, bottom / layout.height, layout.column_width / layout.width, height / layout.height]
-        )
-        ax.set_gid(f"separate-scale-{index}-{MASSIVE_VARIANT}")
-        ax.set_xlim(ticks[0], ticks[-1])
-        ax.set_ylim(0, height)
-        ax.set_xticks(ticks, labels, fontsize=plot_settings.axes["tick_size"])
-        ax.set_yticks([])
-        ax.spines["left"].set_visible(False)
-        ax.axvline(0, color=panel_style.BASELINE_GUIDE_COLOR, linewidth=plot_settings.linewidths["large"])
-        _draw_interval(ax, row, index, height / 2, ticks)
-    fig.text(
-        plot_settings.linewidths["large"] / layout.width,
-        (bottom + height / 2) / layout.height,
-        row.label,
-        va="center",
-        fontsize=plot_settings.axes["tick_size"],
-    )
-    return ticks.tolist()
-
-
-def _draw_forest(
-    fig: Figure, rows: list[DisplayRow], spec: FigureSpec, *, absolute: bool
-) -> tuple[ForestLayout, dict[str, list[float]]]:
-    separate = [row for row in rows if row.variant == MASSIVE_VARIANT and not absolute]
-    main = [row for row in rows if absolute or row.variant != MASSIVE_VARIANT]
-    ticks, labels = _ticks([interval for row in main for interval in row.intervals], absolute=absolute)
-    layout = _layout(fig, main, labels, spec=spec)
-    axis_ticks = {"main": ticks.tolist()}
-    if separate:
-        assert len(separate) == 1
-        layout, row_height, strip_bottom, band = _strip_geometry(fig, layout, main)
-        _draw(fig, main, ticks, labels, layout)
-        _separate_training_axis(fig, layout, ticks.tolist(), labels, band)
-        axis_ticks[MASSIVE_VARIANT] = _draw_strip(fig, separate[0], layout, strip_bottom, row_height)
-    else:
-        _draw(fig, main, ticks, labels, layout)
-    return layout, axis_ticks
-
-
 def render_forest(
     report: dict,
     output_root: Path,
     *,
     cohorts: tuple[tuple[str, str], ...],
     column_groups: tuple[ColumnGroup, ...],
-    absolute: bool = False,
 ) -> dict:
     """Export the canonical forest panel from a completed interval table.
 
     Parameters
     ----------
     report : dict
-        Completed relative or absolute ablation analysis.
+        Completed absolute peptide-recall analysis.
     output_root : pathlib.Path
         Fresh destination for PDF, PNG, caption and layout metadata.
     cohorts : tuple of tuple of str
         Source panels and ordered display titles.
     column_groups : tuple of ColumnGroup
         Headings spanning adjacent cohort columns.
-    absolute : bool, default=False
-        Render absolute percent recall instead of paired differences. Relative
-        MassiveKB comparisons use their own explicitly labelled scale.
 
     Returns
     -------
     dict
         Plotted intervals, axis scales, measured geometry and artifact paths.
     """
-    rows = select_rows(report, cohorts=cohorts, absolute=absolute)
-    spec = _figure_spec(report, cohorts, column_groups, absolute=absolute)
-    output_root = validate_output_root(output_root)
+    rows = select_rows(report, cohorts=cohorts)
+    spec = _figure_spec(report, cohorts, column_groups)
+    ticks, labels = _ticks([interval for row in rows for interval in row.intervals])
+    output_root = validate_output_root(output_root, [])
     if output_root.exists():
         raise FileExistsError(f"Use a fresh output directory: {output_root}.")
     with mpl.rc_context():
         panel_style.apply_panel_style()
         fig = plt.figure()
         try:
-            layout, axis_ticks = _draw_forest(fig, rows, spec, absolute=absolute)
+            layout = _layout(fig, rows, labels, spec=spec)
+            _draw(fig, rows, ticks, labels, layout)
             artifacts = panel_style.save_tile(fig, output_root, "all_ablations")
         finally:
             plt.close(fig)
     metadata = {
-        "measure": "spectrum_weighted_absolute_peptide_recall" if absolute else "paired_peptide_recall_difference",
-        "study_sha256": report["study_sha256"],
+        "measure": "spectrum_weighted_absolute_peptide_recall",
         "bootstrap": report["bootstrap"],
         "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
         "ablation_colors": panel_style.ABLATION_COLORS,
@@ -774,13 +644,10 @@ def render_forest(
         "training_seed_uncertainty": report["training_seed_uncertainty"],
         "rows": [asdict(row) for row in rows],
         "cohorts": cohorts,
-        "axis_ticks": axis_ticks,
+        "axis_ticks": {"main": ticks.tolist()},
         "layout": asdict(layout),
         **artifacts,
     }
     (output_root / "layout.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    caption = _caption(report, absolute=absolute)
-    if MASSIVE_VARIANT in axis_ticks:
-        caption += "The MassiveKB comparison uses the separate x-axis between the training and inference sections.\n"
-    (output_root / "caption.md").write_text(caption)
+    (output_root / "caption.md").write_text(_caption(report))
     return metadata

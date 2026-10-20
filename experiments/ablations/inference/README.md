@@ -2,6 +2,8 @@
 
 Each study pairs explicitly selected checkpoints and datasets. Architecture comes
 from the training variant; inference profiles select the comparison settings.
+Decoder directions default explicitly to `[n_to_c, c_to_n]`; profiles can select
+a subset. A `null` decoder selection is invalid.
 
 | Study | Comparison |
 | --- | --- |
@@ -12,19 +14,84 @@ from the training variant; inference profiles select the comparison settings.
 | `holdouts` | Supplied training variants on supplied peptide regimes. |
 | `beam_search` | Ten beams versus one constrained greedy candidate per decoder. |
 
-Profiles retain native confidence scores, precursor-mismatch penalties and mass
+Profiles retain scores, precursor-mismatch penalties and mass
 constraints. The [metadata analysis](../isolation_window/README.md) defines the
 paired precision, recall and coverage comparison.
 
-Fill in [inputs.example.yaml](inputs.example.yaml), then plan from the repository
-root with a fresh output directory:
+Select exact checkpoint files and datasets in an input YAML. For example:
 
-```bash
-uv run --no-sync python -m experiments.ablations.inference.run plan \
-  --inputs /absolute/inputs.yaml --study holdouts \
-  --output-root logs/ablations/inference/my-study
+```yaml
+checkpoints:
+  baseline: /absolute/baseline.ckpt
+datasets:
+  - name: species
+    regime: tryptic
+    path: /absolute/species/arrow_split
+    dataset_type: streaming
+    is_preprocessed: false
 ```
 
-The manifest contains resolved configurations and one task per evaluation.
-[relaunch.sh](../relaunch.sh) runs smokes and submits those tasks through
-Hydra/Submitit. Paths in the input YAML resolve relative to that file.
+`regime` identifies the peptide cohort (`tryptic`, `nontryptic`, `phospho`,
+`hla` or `ptm`). Use `in_memory` for HDF inputs and `streaming` for Arrow inputs.
+`is_preprocessed` states whether peak preprocessing has already been applied.
+[species_panel.yaml](species_panel.yaml) supplies a recorded species panel.
+Paths resolve relative to the input YAML.
+
+Prepare configurations from the repository root with a fresh output directory:
+
+```bash
+study_root="$PWD/logs/ablations/inference/my-study"
+uv run --no-sync python -m experiments.ablations.inference.evaluate_checkpoints plan \
+  --inputs /absolute/inputs.yaml --study metadata \
+  --output-root "$study_root"
+```
+
+Repeat `--study` to include multiple comparisons. Each evaluation has its own
+directory at `<study>/<training variant>/<inference profile>/<dataset>/`.
+Planning validates input formats and window columns, then writes `config.yaml`
+in each directory. `manifest.json` is a small analysis index containing the
+selected checkpoints, datasets and evaluation directories.
+
+Submit the saved configurations through Hydra/Submitit, one SLURM task per
+evaluation. This Bash example selects every prepared configuration:
+
+```bash
+configs=("$study_root"/*/*/*/*/config.yaml)
+printf -v config_sweep '%s,' "${configs[@]}"
+uv run --no-sync python -m experiments.ablations.launch --multirun \
+  task=inference "+task.config_path=${config_sweep%,}" \
+  "hydra.sweep.dir=$study_root/launcher"
+```
+
+The executor validates each config and calls native inference through `uv run`.
+It writes `runner.log` and `execution.json` beside the config, with predictions
+and metrics under `results/`. To run one config inside an existing allocation:
+
+```bash
+uv run --no-sync python -m experiments.ablations.inference.evaluate_checkpoints run \
+  --config "$study_root/metadata/baseline/metadata_window/species/config.yaml"
+```
+
+Validation, planning and execution live in [validation.py](validation.py),
+[planning.py](planning.py) and [executors.py](executors.py), respectively.
+
+For a one-batch smoke before the full launch, use the same checkpoint, training
+variant, inference profile and dataset settings as the planned evaluation. This
+example matches `baseline`/`holdouts` on an unprocessed Arrow split:
+
+```bash
+smoke_root="$PWD/logs/ablations/inference/my-study-smoke"
+uv run --no-sync python -m scripts.inference --multirun \
+  +ablations/training=baseline +ablations/inference=holdouts \
+  hydra/launcher=slurm_dais_gpu1 \
+  inference.model.checkpoint=/absolute/baseline.ckpt \
+  inference.peak_path=/absolute/tryptic/arrow_split \
+  data.dataset_type=streaming loaders.is_preprocessed=false \
+  debug.enable=true debug.limit_predict_batches=1 loaders.val_batch_size=8 \
+  "inference.output_path=$smoke_root/results" "logs.path=$smoke_root" \
+  "hydra.sweep.dir=$smoke_root/launcher"
+```
+
+Use a fresh smoke directory and check for predictions and finite metrics.
+The submission commands use the single-GPU DAIS launcher. Select another existing
+`hydra/launcher` configuration when running on a different site.

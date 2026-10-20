@@ -1,7 +1,6 @@
 """Figure data preserves spectrum denominators and source peptide identities."""
 
 import csv
-import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -13,10 +12,14 @@ from omegaconf import OmegaConf
 from pyarrow import ipc
 
 from alphanovo.tokenizers import BatchConverter
-from experiments.ablations.figures.data import InferenceSelection, load_aligned_panel, validate_measurement_settings
-from experiments.ablations.figures.run import read_study
-from experiments.ablations.inference.run import compose_job, file_provenance
-from experiments.ablations.run import variant_names
+from experiments.ablations.figures.inference_results import (
+    InferenceSelection,
+    load_aligned_panel,
+    validate_measurement_settings,
+)
+from experiments.ablations.figures.study_inputs import read_study
+from experiments.ablations.inference.planning import compose_job
+from experiments.ablations.inference.validation import training_variants
 
 
 @pytest.fixture
@@ -39,7 +42,7 @@ def evaluation_factory(tmp_path, alphabet):
         "path": str(source),
         "dataset_type": "streaming",
         "is_preprocessed": False,
-        "files": [file_provenance(arrow), file_provenance(metadata)],
+        "files": [str(arrow), str(metadata)],
     }
     _sequences, targets = BatchConverter(alphabet, truncation_seq_length=None).process_batch(
         {"sequence": sequences, "mods": mods, "mod_sites": sites}
@@ -50,25 +53,20 @@ def evaluation_factory(tmp_path, alphabet):
         destination.mkdir(parents=True)
         checkpoint = destination.parent / "final.ckpt"
         checkpoint.write_bytes(b"completed checkpoint identity")
-        _overrides, config_text = compose_job(variant, "holdouts", dataset, str(checkpoint), destination)
+        config_text = compose_job(variant, "holdouts", dataset, str(checkpoint), destination)
         if n_peaks is not None:
             config = OmegaConf.create(config_text)
             config.preprocessing.n_peaks = n_peaks
             config_text = OmegaConf.to_yaml(config)
-        digest = hashlib.sha256(config_text.encode()).hexdigest()
         (destination / "config.yaml").write_text(config_text)
-        checkpoint_record = file_provenance(checkpoint)
         job = {
             "variant": variant,
             "profile": "holdouts",
             "dataset": "species",
             "destination": str(destination),
-            "config_sha256": digest,
         }
-        record = {"jobs": [job], "datasets": [dataset], "checkpoints": {variant: checkpoint_record}}
-        (destination / "execution.json").write_text(
-            json.dumps({"returncode": 0, "checkpoint": checkpoint_record, "dataset": dataset, "config_sha256": digest})
-        )
+        record = {"jobs": [job], "datasets": [dataset], "checkpoints": {variant: str(checkpoint)}}
+        (destination / "execution.json").write_text(json.dumps({"returncode": 0}))
         results = destination / "results"
         results.mkdir()
         rows = [
@@ -107,6 +105,26 @@ def test_panel_aligns_spectra_and_preserves_source_backbones(evaluation_factory,
     assert panel.backbone_ids[:2].tolist() == ["RNKELNNGRL", "QPEPTLDE"]
     assert alphabet.encode("RNKELNNGRL", "Deamidated@N", "6") == alphabet.encode("RNKELDNGRL", "", "")
     assert alphabet.encode("QPEPTIDE", "Deamidated@Q", "1") == alphabet.encode("EPEPTIDE", "", "")
+
+
+def test_failed_inference_outputs_cannot_enter_the_comparison(evaluation_factory):
+    selection = evaluation_factory()
+    record = json.loads(selection.manifest.read_text())
+    directory = Path(record["jobs"][0]["destination"])
+    (directory / "execution.json").write_text(json.dumps({"returncode": 1}))
+    with pytest.raises(ValueError, match="Incomplete evaluation"):
+        load_aligned_panel({"baseline": selection}, name="failed")
+
+
+def test_saved_inference_must_use_the_selected_checkpoint_path(evaluation_factory):
+    selection = evaluation_factory()
+    record = json.loads(selection.manifest.read_text())
+    directory = Path(record["jobs"][0]["destination"])
+    config = OmegaConf.load(directory / "config.yaml")
+    config.inference.model.checkpoint = str(directory / "another.ckpt")
+    OmegaConf.save(config, directory / "config.yaml")
+    with pytest.raises(ValueError, match="does not match its declared inputs"):
+        load_aligned_panel({"baseline": selection}, name="mismatched")
 
 
 @pytest.mark.parametrize("failure", ["missing_spectrum", "wrong_modification"])
@@ -207,7 +225,7 @@ def test_peak_budget_alias_retains_its_actual_panel_metadata(evaluation_factory)
 def test_peak_budget_study_alias_is_optional(tmp_path, include_peak_budget):
     model = {"validation_manifest": "/validation.json", "test_manifest": "/test.json"}
     study = {
-        "models": {variant: dict(model) for variant in variant_names() if variant != "peaks_200"},
+        "models": {variant: dict(model) for variant in sorted(training_variants()) if variant != "peaks_200"},
         "bootstrap": {"replicates": 1000},
         "validation_dataset": "species",
         "test_datasets": ["species"],

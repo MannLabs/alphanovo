@@ -20,8 +20,7 @@ from matplotlib.ticker import MaxNLocator
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.shared import panel_style
-from experiments.ablations.isolation_window.application_plot import _legend
-from experiments.ablations.isolation_window.plot import _fit_panel
+from experiments.ablations.isolation_window.plot import _fit_panel, _render_legend
 
 QUANTITIES = (
     "reference_minus_input",
@@ -333,7 +332,7 @@ def run(  # noqa: PLR0913
         report["display_minimum_positive_bin"] = rendering["minimum_positive"]
         for order, (_, group) in enumerate(counts.groupby("dataset", sort=False), start=1):
             report["panels"].append(_panel(group, edges, output_root, settings=rendering, order=order))
-        report["legend"] = _legend(
+        report["legend"] = _render_legend(
             _legend_handles(precursor_mass_tol, y_scale), output_root, "reference_histogram_legend"
         )
     counts.to_csv(output_root / "reference_histogram_bins.csv", index=False)

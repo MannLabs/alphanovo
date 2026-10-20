@@ -49,7 +49,7 @@ def precursor_source(tmp_path, request):
                         {
                             "name": name,
                             "regime": regime,
-                            "files": [{"path": str(source)}, {"path": str(sidecar)}],
+                            "files": [str(source), str(sidecar)],
                         }
                         for name, regime in (("first", "phospho"), ("second", "tryptic"))
                     ]

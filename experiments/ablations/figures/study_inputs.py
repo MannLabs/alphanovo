@@ -1,18 +1,10 @@
-"""Analyze training and inference ablations from completed evaluations."""
+"""Load ablation study sources and select aligned training and inference panels."""
 
-import csv
-import hashlib
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 
-import numpy as np
-from loguru import logger
-
-from alphanovo.utils.logging import configure_logging
-from experiments.ablations.figures.data import InferenceSelection, PanelData, load_aligned_panel
-from experiments.ablations.figures.statistics import paired_bootstrap
-from experiments.ablations.run import validate_output_root, variant_names
+from experiments.ablations.figures.inference_results import InferenceSelection, PairedSpectrumCorrectness
+from experiments.ablations.inference.validation import training_variants
 
 LABELS = {
     "baseline": "Baseline",
@@ -34,7 +26,7 @@ LABELS = {
 def read_study(path: Path) -> dict:
     """Read explicit evaluation sources and bootstrap settings without selecting replacements."""
     study = json.loads(path.read_text())
-    required = set(variant_names())
+    required = training_variants()
     supplied = set(study["models"])
     if not required <= supplied or supplied - required - {"massive_deleaked", "peaks_200"}:
         raise ValueError("The study must declare every training variant and only supported additional comparisons.")
@@ -73,7 +65,7 @@ def study_labels(study: dict) -> dict[str, str]:
     return labels
 
 
-def validate_direction_budget(panel: PanelData, family: str, study: dict) -> None:
+def validate_direction_budget(panel: PairedSpectrumCorrectness, family: str, study: dict) -> None:
     """Reject mislabeled common-baseline predictions using completed-job settings."""
     if family != "inference/directions" or "direction_comparison" not in study:
         return
@@ -84,7 +76,7 @@ def validate_direction_budget(panel: PanelData, family: str, study: dict) -> Non
                 raise ValueError(f"Direction beam budget differs from the common baseline: {dataset}/{alias}.")
 
 
-def validate_inference_checkpoints(panel: PanelData, family: str) -> None:
+def validate_inference_checkpoints(panel: PairedSpectrumCorrectness, family: str) -> None:
     """Require inference comparisons to reuse their reference checkpoint identity."""
     if not family.startswith("inference/"):
         return
@@ -96,7 +88,7 @@ def validate_inference_checkpoints(panel: PanelData, family: str) -> None:
 
 
 def panel_groups(study: dict) -> list[tuple[str, str, list[str], dict, str]]:
-    """Keep training effects, matched-beam directions and search-width effects separate."""
+    """Select training ablations, matched-beam directions, and beam-search settings."""
     panels = [
         (f"Validation: {study['validation_dataset'].replace('_', ' ')}", "validation", [study["validation_dataset"]])
     ]
@@ -159,55 +151,3 @@ def selection_ready(selection: InferenceSelection, datasets: list[str]) -> bool:
     if sorted(job["dataset"] for job in jobs) != sorted(datasets):
         raise ValueError(f"The selected manifest does not cover the declared panel: {selection.manifest}")
     return all((Path(job["destination"]) / "execution.json").exists() for job in jobs)
-
-
-def analyze_study(study_path: Path, output_root: Path, *, allow_partial: bool) -> Path:
-    """Write paired evaluation confidence intervals and an explicit coverage report."""
-    study = read_study(study_path)
-    output_root = validate_output_root(output_root)
-    output_root.mkdir(parents=True, exist_ok=False)
-    configure_logging(output_root / "analysis.log")
-    rows, sources, pending, draws = [], [], [], {}
-    for index, (family, name, datasets, selections, reference) in enumerate(panel_groups(study)):
-        ready = {alias: selection for alias, selection in selections.items() if selection_ready(selection, datasets)}
-        missing = sorted(set(selections) - set(ready))
-        if missing:
-            pending.append({"family": family, "panel": name, "variants": missing})
-            if not allow_partial:
-                raise RuntimeError(f"Final figures require every evaluation: {family}, {name}, {missing}")
-        if reference not in ready or len(ready) < 2:
-            continue
-        panel = load_aligned_panel(ready, name=name, datasets=datasets, reference=reference)
-        validate_inference_checkpoints(panel, family)
-        validate_direction_budget(panel, family, study)
-        result = paired_bootstrap(
-            panel, replicates=study["bootstrap"]["replicates"], seed=study["bootstrap"]["seed"], chunk_size=32
-        )
-        for row in result.rows:
-            row.update(family=family, label=study_labels(study)[row["variant"]])
-        rows.extend(result.rows)
-        sources.append({"family": family, "panel": name, **result.metadata})
-        draws[f"panel_{index}"] = result.replicates
-    if not rows:
-        raise RuntimeError("No completed paired comparisons are available yet.")
-    report = {
-        "created_at": datetime.now(UTC).isoformat(),
-        "study": str(study_path.resolve()),
-        "study_sha256": hashlib.sha256(study_path.read_bytes()).hexdigest(),
-        "complete": not pending,
-        "pending": pending,
-        "bootstrap": study["bootstrap"],
-        "direction_total_beams": 20 if "direction_comparison" in study else 10,
-        "training_seed_uncertainty": "not_estimated_one_seed_per_checkpoint",
-        "rows": rows,
-        "sources": sources,
-    }
-    path = output_root / "analysis.json"
-    path.write_text(json.dumps(report, indent=2) + "\n")
-    with (output_root / "intervals.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    np.savez_compressed(output_root / "paired_replicates.npz", **draws)
-    logger.info("Wrote {} paired rows; complete={}: {}", len(rows), not pending, path)
-    return path
