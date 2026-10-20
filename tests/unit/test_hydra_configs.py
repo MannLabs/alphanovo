@@ -41,6 +41,19 @@ def test_only_canonical_augmentation_presets_exist() -> None:
     assert names == {"default.yaml", "none.yaml"}
 
 
+@pytest.mark.parametrize("variant", ["baseline", "bootstrap_none"])
+@pytest.mark.parametrize(
+    ("preset", "expected_max_steps"),
+    [("production=reference", 58144), ("smoke=quick", 4)],
+)
+def test_ablation_training_uses_optimizer_budget(hydra_config, variant, preset, expected_max_steps) -> None:
+    """The full optimizer budget derives from 10 epochs on MetaPTCM."""
+    config = hydra_config(overrides=[f"+ablations/training={variant}", f"+ablations/training/{preset}"])
+
+    assert config.training.max_epochs == -1
+    assert config.training.max_steps == expected_max_steps
+
+
 @pytest.fixture
 def massive_config(hydra_config):
     return hydra_config(
@@ -64,7 +77,8 @@ def test_massive_uses_operator_dataset_roots(massive_config, monkeypatch, tmp_pa
     assert massive_config.data.dataset_type == "streaming"
     assert massive_config.data.limit_loaded_files is None
     assert massive_config.data.hf_streaming.shuffle_buffer_size == 1000000
-    assert massive_config.training.max_steps == 58144
+    assert massive_config.training.max_steps == 58144  # Budget derived from 10 epochs on MetaPTCM.
+    assert massive_config.training.max_epochs == -1
 
 
 @pytest.mark.parametrize(

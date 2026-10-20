@@ -13,10 +13,7 @@ data:
   validation_data_path: ${oc.env:ALPHANOVO_METAPTCM_EVAL_ROOT}/Monodelphis_domestica
   context_path: null
 
-training:
-  max_epochs: ${hf_epochs_for_steps:${data.training_data_path},${training.max_steps},${loaders.train_batch_size},${compute},${training.accumulate_grad_batches}}
-
 logs:
   wandb:
-    notes: MASSIVE deleaked baseline with the original optimizer update budget.
+    notes: MASSIVE deleaked baseline with the optimizer-update budget derived from 10 epochs on MetaPTCM.
     tags: [alphanovo, baseline, massive, metaptcm_deleaked]

@@ -46,8 +46,8 @@ training:
   seed:
     random_seed: 3407
     workers: true
-  max_steps: 58144
-  max_epochs: 9
+  max_steps: 58144  # Derived from 10 epochs on MetaPTCM.
+  max_epochs: -1
   warmup_iters: 1000
   schedule_type: cosine
   precision: bf16-mixed

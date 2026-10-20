@@ -34,7 +34,10 @@ def validate_checkpoint(path: Path) -> dict:
     identity = inference_runner.file_provenance(path)
     checkpoint = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
     if checkpoint["global_step"] != TARGET_STEPS:
-        raise ValueError(f"Expected final step {TARGET_STEPS}, found {checkpoint['global_step']}: {path}")
+        raise ValueError(
+            f"Expected {TARGET_STEPS} optimizer updates (budget derived from 10 epochs on MetaPTCM), "
+            f"found {checkpoint['global_step']}: {path}"
+        )
     del checkpoint
     verify_checkpoint_identity(path, identity)
     return {"source": identity, "global_step": TARGET_STEPS, "reused": True}

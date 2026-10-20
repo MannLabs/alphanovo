@@ -76,8 +76,8 @@ def _validate_hf_schedule_inputs(  # noqa: PLR0913
 ) -> None:
     if train_examples <= 0:
         raise ValueError("HF scheduling requires train_examples > 0.")
-    if max_epochs <= 0:
-        raise ValueError("HF scheduling requires max_epochs > 0.")
+    if max_epochs != -1 and max_epochs <= 0:
+        raise ValueError("HF scheduling requires max_epochs > 0 or max_epochs = -1.")
     if train_batch_size <= 0:
         raise ValueError("HF scheduling requires train_batch_size > 0.")
     if accumulate_grad_batches <= 0:
@@ -148,7 +148,7 @@ def resolve_hf_training_schedule(  # noqa: PLR0913
     train_examples : int
         Number of global examples in the HF training split.
     max_epochs : int
-        Number of effective epochs to run.
+        Maximum number of effective epochs, or ``-1`` for step-limited training.
     val_check_interval : float
         Validation interval as fraction of train batches per effective epoch.
         Must be in ``(0, 1]`` for HF datasets.
@@ -532,9 +532,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             world_size=world_size,
             limit_train_batches=limit_train_batches,
         )
-        computed_max_steps = int(steps_per_epoch * self.config.training.max_epochs)
-        cfg_max_steps = int(self.config.training.max_steps)
-        max_steps = min(cfg_max_steps, computed_max_steps) if cfg_max_steps > 0 else computed_max_steps
+        max_steps = int(self.config.training.max_steps)
+        max_epochs = int(self.config.training.max_epochs)
+        if max_epochs == -1:
+            if max_steps <= 0:
+                raise ValueError("HF scheduling requires training.max_steps > 0 when training.max_epochs = -1.")
+        else:
+            epoch_max_steps = steps_per_epoch * max_epochs
+            max_steps = min(max_steps, epoch_max_steps) if max_steps > 0 else epoch_max_steps
         schedule = TrainingSchedule(
             max_steps=max_steps,
             val_check_interval=int(val_check_interval),

@@ -2,8 +2,10 @@
 
 The [training variants](../README.md) change one component or a specified pair
 relative to `baseline`. Each uses the same validation set, seed, effective batch
-and optimizer-update budget. `base.yaml` defines the reference model and training
-settings; variant YAMLs contain the differences.
+and budget of 58,144 optimizer updates, derived from 10 epochs on MetaPTCM.
+`base.yaml` defines the reference model and training settings; variant YAMLs
+contain the differences. `max_steps` sets that budget; `max_epochs: -1` disables
+the epoch cap.
 
 Run from the repository root. Preview a configuration with `--cfg job --resolve`,
 then smoke the selected variant before production:
@@ -23,4 +25,5 @@ Keep the checkout unchanged until its jobs finish.
 The `production=massive` preset trains the reference architecture on a finalized,
 balanced MASSIVE corpus. Set `ALPHANOVO_MASSIVE_DATA_ROOT` and
 `ALPHANOVO_METAPTCM_EVAL_ROOT` to select its training data and shared validation
-split. The optimizer-update budget stays the same.
+split. MASSIVE uses the same optimizer-update budget derived from 10 epochs on
+MetaPTCM.

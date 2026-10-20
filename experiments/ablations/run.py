@@ -15,7 +15,7 @@ from alphanovo.utils.logging import configure_logging
 
 DIRECTORY = Path(__file__).resolve().parent
 REPOSITORY = DIRECTORY.parents[1]
-TARGET_STEPS = 58144
+TARGET_STEPS = 58144  # Optimizer-update budget derived from 10 epochs on MetaPTCM.
 app = typer.Typer(no_args_is_help=True)
 
 

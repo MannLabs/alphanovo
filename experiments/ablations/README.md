@@ -3,7 +3,8 @@
 These studies measure which model components, training inputs and inference
 settings contribute to peptide sequencing accuracy. The baseline trains jointly
 in both peptide directions on MetaPTCM with observed-noise and PeptDeep expansion.
-All training variants share the validation set and optimizer-update budget.
+All training variants share the validation set and a budget of 58,144 optimizer
+updates, derived from 10 epochs on MetaPTCM.
 
 | Training variant | Change from baseline |
 | --- | --- |
