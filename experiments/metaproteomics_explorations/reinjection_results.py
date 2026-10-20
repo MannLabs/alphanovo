@@ -423,30 +423,6 @@ def validate_candidate_products(products: pd.DataFrame, candidates: pd.DataFrame
         _validate_intact_product(product, parent)
 
 
-def peptide_table(observations: pd.DataFrame) -> pd.DataFrame:
-    rows = []
-    accepted = observations.loc[observations.accepted]
-    rows.extend(
-        {
-            "fold": fold,
-            "arm": arm,
-            "normalized_sequence": norm,
-            "literal_sequences": json.dumps(sorted(set(group.sequence))),
-            "modified_forms": json.dumps(sorted(set(group.modified_form))),
-            "runs": json.dumps(sorted(set(group.run))),
-            "accepted_psms": len(group),
-            "distinct_spectra": len(group[["run", "scan"]].drop_duplicates()),
-            "appended_assignment": bool(group.appended_assignment.any()),
-            "reference_state": combine_states(group.reference_state),
-            "comparison_state": combine_states(group.comparison_state),
-            "same_spectrum_alternative": bool(group.same_spectrum_alternative.any()),
-            "elsewhere_alternative": bool(group.elsewhere_alternative.any()),
-        }
-        for ((fold, arm, norm), group) in accepted.groupby(["fold", "arm", "normalized_sequence"])
-    )
-    return pd.DataFrame(rows)
-
-
 def validate_psm_precursor(
     raw_fields: dict, raw_spectrum: dict, observation: screen.ScreenObservation, settings: screen.ScreenSettings
 ) -> None:

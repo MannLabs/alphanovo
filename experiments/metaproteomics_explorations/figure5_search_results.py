@@ -25,7 +25,6 @@ from alphanovo.cli import dda_search
 from alphanovo.utils import mass_equivalent, peptides
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
 from experiments.metaproteomics_explorations import file_relations as relations
-from experiments.metaproteomics_explorations import reinjection_discovery_comparison as comparison
 from experiments.metaproteomics_explorations import reinjection_results as reports
 from experiments.metaproteomics_explorations import reinjection_screen as screening
 from experiments.metaproteomics_explorations import reinjection_search_space as search_space
@@ -924,16 +923,17 @@ def _concatenate(stages: list[dict], label: str, output: Path, schema: pa.Schema
                 writer.write_batch(batch)
 
 
-def _reinjection_membership(stages: dict[str, dict], *, literal: bool = False) -> pd.DataFrame:
-    columns = ["fold", "condition", "sequence", "normalized_sequence", *SOURCE_FLAGS]
+def _reinjection_membership(stages: dict[str, dict]) -> pd.DataFrame:
+    columns = ["fold", "condition", "normalized_sequence", *SOURCE_FLAGS]
     frames = [
         pd.read_parquet(stage["outputs"]["accepted"], columns=columns)
         for name, stage in stages.items()
         if not name.startswith("pooled_")
     ]
     frame = pd.concat(frames, ignore_index=True)
-    sequence = "sequence" if literal else "normalized_sequence"
-    return pd.DataFrame(frame.groupby(["fold", "condition", sequence], as_index=False)[list(SOURCE_FLAGS)].any())
+    return pd.DataFrame(
+        frame.groupby(["fold", "condition", "normalized_sequence"], as_index=False)[list(SOURCE_FLAGS)].any()
+    )
 
 
 def _yield_rows(grouped: pd.DataFrame) -> list[dict]:
@@ -942,14 +942,14 @@ def _yield_rows(grouped: pd.DataFrame) -> list[dict]:
         part = grouped.loc[grouped.fold.eq(fold)]
         heldout = set(part.loc[part.condition.eq("heldout_augmented") & part.an_only, "group_id"])
         all12 = set(part.loc[part.condition.eq("all_injection_discovery") & part.an_only, "group_id"])
-        ratio = comparison._ratio(len(heldout), len(all12))
+        ratio = len(heldout) / len(all12) if all12 else None
         rows.append(
             {
                 "fold": fold,
                 "heldout_an_only_groups": len(heldout),
                 "all12_an_only_groups": len(all12),
-                "yield_percent": None if ratio["value"] is None else 100 * ratio["value"],
-                "ratio_status": ratio["status"],
+                "yield_percent": None if ratio is None else 100 * ratio,
+                "ratio_status": "defined" if all12 else "undefined_zero_denominator",
                 "shared_an_only_groups": len(heldout & all12),
                 "heldout_only_groups": len(heldout - all12),
                 "all12_only_groups": len(all12 - heldout),
@@ -969,9 +969,6 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
     grouped.to_parquet(output / "reinjection_source_groups.parquet", index=False)
     yields = {"status": "complete", "policy": POLICY, "per_fold": _yield_rows(grouped)}
     _record(output / "reinjection_yields.json", yields)
-    pd.DataFrame(yields["per_fold"]).to_csv(output / "reinjection_yields.tsv", sep="\t", index=False)
-    comparison_rows = _identification_yields(stages, membership)
-    _record(output / "identification_yields.json", {"status": "complete", "policy": POLICY, "rows": comparison_rows})
     frames = [stage for name, stage in stages.items() if not name.startswith("pooled_")]
     _concatenate(frames, "accepted", output / "reinjection_observations.parquet", OBS_SCHEMA)
     return {
@@ -981,28 +978,9 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
             ("sequence_groups", "sequence_groups.parquet"),
             ("reinjection_source_groups", "reinjection_source_groups.parquet"),
             ("reinjection_yields", "reinjection_yields.json"),
-            ("reinjection_yields_table", "reinjection_yields.tsv"),
-            ("identification_yields", "identification_yields.json"),
             ("reinjection_observations", "reinjection_observations.parquet"),
         )
     }
-
-
-def _identification_yields(stages: dict, normalized: pd.DataFrame) -> list[dict]:
-    rows = []
-    for unit, membership in (
-        ("literal_sequence", _reinjection_membership(stages, literal=True)),
-        ("IL_normalized_sequence", normalized),
-    ):
-        sequence = "sequence" if unit == "literal_sequence" else "normalized_sequence"
-        for fold in "ABC":
-            part = membership.loc[membership.fold.eq(fold)]
-            populations = {
-                condition: set(part.loc[part.condition.eq(condition), sequence])
-                for condition in comparison.CONDITIONS.values()
-            }
-            rows.append(comparison._metrics(populations, fold, unit))
-    return rows
 
 
 def _pooled_cohort(frame: pd.DataFrame) -> pd.DataFrame:
@@ -1070,11 +1048,7 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
             "total": len(flags),
         }
     _record(output / "pooled_endpoints.json", result)
-    groups.to_parquet(output / "pooled_sequence_groups.parquet", index=False)
-    return {
-        "pooled_endpoints": str(output / "pooled_endpoints.json"),
-        "pooled_sequence_groups": str(output / "pooled_sequence_groups.parquet"),
-    }
+    return {"pooled_endpoints": str(output / "pooled_endpoints.json")}
 
 
 def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:

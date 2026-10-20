@@ -152,6 +152,12 @@ and writes a completion marker after successful processing. Markers record input
 and output paths, scientific settings and ownership; they do not certify file
 contents or source code. Temporary files for atomic writes and native processing
 remain private. Treat inputs as stable during a run.
+
+Yield endpoints are `reinjection_yields.json` and `pooled_endpoints.json`.
+Held-out report tables are `observations.parquet`, `candidate_recovery.parquet`
+and `per_fold.csv`. Final taxonomy tables contain cohort peptide LCAs, aggregate
+species contributions, reviewed food counts and the frozen food catalogue.
+
 Recovery percentages with no discovery candidates are undefined: numeric rows store
 `null`, and labels and captions show `n/a` with `0/0`. The pooled evidence stream
 is `spectra/examples.jsonl`; ranking consumes it after aggregation.

@@ -63,11 +63,7 @@ FOOD_COLUMNS = (
 )
 OUTPUTS = {
     "peptide_lca": "fig5_peptide_lca.parquet",
-    "identifications_by_run": "fig5_identifications_by_run.parquet",
-    "peptides_by_run": "peptides_by_run.parquet",
     "species_contributions": "fig5_species_contributions.csv",
-    "species_contributions_by_run": "fig5_species_contributions_by_run.csv",
-    "mapping_by_assignment": "mapping_by_assignment.csv",
     "food_counts": "food_counts.csv",
     "food_catalogue": "food_catalogue.csv",
 }
@@ -598,8 +594,6 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
     )
     data = output / "data"
     figure_data.build_figure_data(output / "preparation", output / "reduction", data)
-    local = pd.read_parquet(data / "peptides_by_run.parquet", columns=["sample", "norm", "catalogue", "appended"])
-    local.to_parquet(data / "fig5_identifications_by_run.parquet", index=False)
     food = _food_counts(data, food_catalogue)
     record = {
         "schema": "figure5_intact_taxonomy/v1",
