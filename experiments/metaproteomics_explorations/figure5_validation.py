@@ -68,7 +68,7 @@ def _candidate_tables(prepared: dict, run_root: Path) -> tuple[pd.DataFrame, pd.
     return pd.concat(candidates, ignore_index=True), pd.concat(products, ignore_index=True), bindings
 
 
-def _preflight(prepared: dict, raw: dict, metadata: dict, root: Path) -> dict:
+def _heldout_inputs(prepared: dict, raw: dict) -> dict:
     rows = {row["name"]: row for row in prepared["searches"]}
     workflow = rows["crossfit_A_standard"]["settings"]
     technical = [row for row in raw["runs"] if row["group"] == "Technical"]
@@ -87,13 +87,9 @@ def _preflight(prepared: dict, raw: dict, metadata: dict, root: Path) -> dict:
     if set(raw["folds"]) != {"A", "B", "C"} or len(heldout) != len(set(heldout)):
         raise ValueError("Held-out folds must partition the physical technical cohort")
     return {
-        "status": "complete",
-        "root": str(root),
-        "basis": metadata["inputs"][0],
         "runs": technical,
         "folds": raw["folds"],
-        "settings": {"workflow": workflow, "acceptance": REPORTED_PSM_ACCEPTANCE},
-        "execution": "fresh_raw_inputs",
+        "settings": {"workflow": workflow},
     }
 
 
@@ -122,8 +118,7 @@ def prepare_validation_inputs(run_root: Path, output: Path) -> dict:
     if frame.observation_id.duplicated().any():
         raise ValueError("Fresh held-out observations repeat a physical owner")
     reference = run_root / "validation/reference/screen_reference.json"
-    metadata = read_json(reference)
-    write_json(output / "preflight/COMPLETE.json", _preflight(prepared, raw, metadata, output))
+    heldout = _heldout_inputs(prepared, raw)
     for name, group in frame.groupby("search_name"):
         _, fold, _ = name.split("_")
         if not set(group.run) <= set(raw["folds"][fold]["heldout"]):
@@ -137,8 +132,8 @@ def prepare_validation_inputs(run_root: Path, output: Path) -> dict:
     record = {
         "status": "complete",
         "schema": "figure5_validation_inputs",
+        **heldout,
         "retention": bindings,
-        "preflight": str(output / "preflight/COMPLETE.json"),
         "reference": str(reference),
         "acceptance": REPORTED_PSM_ACCEPTANCE,
         "source": str(summary_path),
@@ -173,7 +168,7 @@ def _fold_summary(observations: pd.DataFrame, recovery: pd.DataFrame) -> list[di
 
 
 def _report(root: Path) -> Path:
-    _, accepted, _ = results._accepted_inputs(root)
+    accepted = results._accepted_inputs(root)
     assessment = read_json(root / "results/assessment/COMPLETE.json")
 
     observations = pd.read_parquet(assessment["outputs"]["observations"])
@@ -196,7 +191,7 @@ def _report(root: Path) -> Path:
             "acceptance": REPORTED_PSM_ACCEPTANCE,
             "scientific_coverage_complete": not bool(states.isin({"incomplete", "invalid"}).any().any()),
             "qualification": QUALIFICATION,
-            "preflight": accepted["preflight"],
+            "folds": accepted["folds"],
             "assessment": str(root / "results/assessment/COMPLETE.json"),
             "state_counts": {column: states[column].value_counts().to_dict() for column in states},
             "outputs": {path.name: str(path) for path in output.glob("*.parquet")},
@@ -261,7 +256,7 @@ def run_reinjection(config: dict, run_root: Path, output: Path | None = None) ->
     root = (run_root / "validation/reinjection" if output is None else output).resolve()
     root.mkdir(parents=True, exist_ok=False)
     accepted = prepare_validation_inputs(run_root, root)
-    runs = [row["run"] for row in read_json(root / "preflight/COMPLETE.json")["runs"]]
+    runs = [row["run"] for row in accepted["runs"]]
     workers = memory_plan["workers"]
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for _run in pool.map(partial(_cache_task, root), runs):
@@ -286,7 +281,6 @@ def run_reinjection(config: dict, run_root: Path, output: Path | None = None) ->
         {
             "status": "complete",
             "acceptance": REPORTED_PSM_ACCEPTANCE,
-            "execution": "fresh_raw_inputs",
             "memory_plan": memory_plan,
             "inputs": accepted,
             "report": str(report),

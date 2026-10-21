@@ -28,7 +28,6 @@ from experiments.metaproteomics_explorations.manuscript import (
     RESOLVED_RESIDUE_COUNT_MIN,
 )
 
-EXECUTION = "fresh_raw_inputs"
 GROUPS = {"Technical": 12, "Workflow": 15, "Intra": 11, "Inter": 10}
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
 SELECTION = {
@@ -309,7 +308,6 @@ def prepare_inputs(config: dict) -> Path:
 
     value = {
         "status": "complete",
-        "execution": EXECUTION,
         "sources": sources,
         "runs": rows,
         "folds": cohort_folds(rows),
@@ -420,9 +418,6 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     root = Path(config["output_root"])
     if (root / "PREPARED.json").exists() or (root / "search_inputs").exists():
         raise FileExistsError("Prepared searches already exist; choose a fresh output generation")
-    if inputs["status"] != "complete" or inputs["selection"] != SELECTION:
-        raise ValueError("Raw inputs are incomplete or use another selection policy")
-
     raw = {row["sample"]: row for row in inputs["runs"]}
     destination = root / "search_inputs"
     destination.mkdir(parents=True, exist_ok=False)
@@ -456,7 +451,6 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
                 "settings": settings,
                 "prepared": {"workflow": str(workflow), "manifest": str(manifest)},
                 "inputs": {key: str(path) for key, path in dda_search._input_paths(search_config).items()},
-                "qualification": EXECUTION,
                 "candidate_population": None if scope is None else candidates[scope],
             }
         )
@@ -470,8 +464,6 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
 
     record = {
         "status": "complete",
-        "execution": EXECUTION,
-        "qualification": EXECUTION,
         "catalog": str(root / "inputs" / "COMPLETE.json"),
         "raw_inputs": str(root / "inputs" / "COMPLETE.json"),
         "common_reference": common_reference,

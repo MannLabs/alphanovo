@@ -140,8 +140,6 @@ def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
     reduction_path = reduced / "REDUCTION.json"
     preparation = mapping_contract.read_json(preparation_path)
     reduction = mapping_contract.read_json(reduction_path)
-    if preparation["complete"] is not True or reduction["complete"] is not True:
-        raise ValueError("Figure tables require completed query preparation and reference searches")
     inputs = mapping_contract.read_json(preparation["cohort_input_manifest"])
     return preparation, reduction, inputs
 

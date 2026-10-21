@@ -292,22 +292,8 @@ def run(root: Path = typer.Option(...)) -> None:
         alignment and observation-local spectral stages.
     """
     _require("SLURM_JOB_ID" in os.environ, "Population aggregation requires a SLURM allocation", error=RuntimeError)
-    mapping = _load(root / "mapping/COMPLETE.json")
     alignment = _load(root / "alignments/COMPLETE.json")
     spectral = _load(root / "spectra/COMPLETE.json")
-    _require(mapping["complete"] is True, "Cannot report incomplete exact mapping as absence")
-    _require(
-        alignment["status"] == "complete" and spectral["complete"] is True,
-        "Alignment and spectral assessment stages have not completed",
-    )
-    population_complete = _load(root / "population/COMPLETE.json")
-    _require(population_complete["complete"] is True, "Accepted population has not completed")
-    inputs = _load(root / "population/INPUTS.json")
-    acceptance_fields = ("reported_psm_probability_minimum", "probability_comparator", "probability_field")
-    _require(
-        all(inputs["acceptance"][key] == REPORTED_PSM_ACCEPTANCE[key] for key in acceptance_fields),
-        "Clustering reporting requires the inclusive reported PSM probability acceptance policy",
-    )
     output = root / "summary"
     output.mkdir(exist_ok=False)
     logger.remove()

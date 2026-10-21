@@ -29,7 +29,6 @@ from experiments.metaproteomics_explorations.mapping_contract import (
     write_json,
 )
 from experiments.metaproteomics_explorations.package_mapping_queries import POLICY, SEQUENCE_MATCHING_RELATION
-from experiments.metaproteomics_explorations.package_mapping_scan import HIT_SCHEMA, query_coverage
 
 REFERENCES = ("uniref100", "uhgp90", "human", "crap")
 RESULT_BATCH_SIZE_ROWS = 65536
@@ -130,8 +129,6 @@ def _read_inputs(prepared: Path, scan_output: Path) -> tuple[dict, dict, str, st
     scan_path = _manifest_path(scan_output, "SCAN.json")
     preparation = read_json(preparation_path)
     scan = read_json(scan_path)
-    if preparation["complete"] is not True:
-        raise ValueError("Query preparation is incomplete")
     if not all(scan[field] is True for field in ("complete", "execution_complete", "queries_consumed")):
         raise ValueError("Reference or query search is incomplete; probes cannot be reduced")
     _check_scan_shards(preparation, scan)
@@ -160,264 +157,6 @@ def _left_join_files(
 def _sort(path: Path, output: Path, keys: tuple[str, ...], memory_bytes: int, *, unique: bool = False) -> Path:
     relations.sort_files(path, output, keys, memory_bytes=memory_bytes, unique=unique)
     return output
-
-
-def _reject_invalid(mask: pa.Array, message: str) -> None:
-    if pc.any(pc.fill_null(mask, fill_value=True)).as_py():
-        raise ValueError(message)
-
-
-def _ordered_unique(path: Path, keys: tuple[str, ...]) -> bool:
-    previous = None
-    for batch in relations.scan_batches(path, columns=keys):
-        if not len(batch):
-            continue
-        first = tuple((value is None, value) for value in (batch.column(name)[0].as_py() for name in keys))
-        if previous is not None and previous >= first:
-            return False
-        equal = pa.array(np.ones(len(batch) - 1, dtype=bool))
-        decreasing = pa.array(np.zeros(len(batch) - 1, dtype=bool))
-        for name in keys:
-            column = batch.column(name)
-            left, right = column.slice(0, len(batch) - 1), column.slice(1)
-            left_null, right_null = pc.is_null(left), pc.is_null(right)
-            greater = pc.or_(
-                pc.fill_null(pc.greater(left, right), fill_value=False),
-                pc.and_(left_null, pc.invert(right_null)),
-            )
-            decreasing = pc.or_(decreasing, pc.and_(equal, greater))
-            same = pc.or_(
-                pc.fill_null(pc.equal(left, right), fill_value=False),
-                pc.and_(left_null, right_null),
-            )
-            equal = pc.and_(equal, same)
-        if pc.any(pc.or_(decreasing, equal)).as_py():
-            return False
-        previous = tuple(
-            (value is None, value) for value in (batch.column(name)[len(batch) - 1].as_py() for name in keys)
-        )
-    return True
-
-
-def _prepared_file_paths(preparation: dict) -> dict[str, Path]:
-    paths = {}
-    for name, schema in query_io.QUERY_TABLE_SCHEMAS.items():
-        path = _file(preparation, name)
-        if not pq.read_schema(path).equals(schema):
-            raise ValueError(f"Invalid prepared relation schema: {name}")
-        paths[name] = path
-    return paths
-
-
-def _evidence_file_ids(path: Path) -> pa.Array:
-    evidence_ids = set()
-    for row in relations.scan_rows(path):
-        if type(row["file_id"]) is not int or row["file_id"] < 1 or row["file_id"] in evidence_ids:
-            raise ValueError("Invalid evidence file ID")
-        evidence_ids.add(row["file_id"])
-    return pa.array(sorted(evidence_ids), type=pa.int64())
-
-
-def _validate_owner_fields(paths: dict[str, Path]) -> None:
-    evidence_ids = _evidence_file_ids(paths["evidence_files"])
-    sources = pa.array(query_io.SOURCES)
-    statuses = pa.array(["searchable", "unsearchable", "not_applicable"])
-    for batch in relations.scan_batches(paths["owners"]):
-        invalid = pc.or_(
-            pc.less_equal(batch.column("owner_id"), 0), pc.invert(pc.is_in(batch.column("source"), value_set=sources))
-        )
-        for name in ("sample", "spectrum", "norm"):
-            invalid = pc.or_(invalid, pc.equal(batch.column(name), ""))
-        _reject_invalid(invalid, "Invalid prepared owner")
-        _reject_invalid(
-            pc.or_(
-                pc.invert(pc.is_in(batch.column("evidence_file_id"), value_set=evidence_ids)),
-                pc.less(batch.column("evidence_row"), 0),
-            ),
-            "Owner evidence linkage is invalid",
-        )
-        _reject_invalid(
-            pc.or_(
-                pc.invert(pc.is_in(batch.column("bag_status"), value_set=statuses)),
-                pc.not_equal(
-                    pc.equal(batch.column("bag_status"), "not_applicable"), pc.is_null(batch.column("bag_query_id"))
-                ),
-            ),
-            "Invalid owner/form/bag ownership",
-        )
-
-
-def _validate_unique_keys(paths: dict[str, Path], work: Path, memory_bytes: int) -> None:
-    for name, keys in (
-        ("owners", ("owner_id",)),
-        ("owners", ("sample", "spectrum")),
-        ("forms", ("form_id",)),
-        ("norm_queries", ("norm", "query_id", "mode")),
-        ("form_queries", ("form_id", "query_id")),
-    ):
-        if _ordered_unique(paths[name], keys):
-            continue
-        key_values = query_io.project(paths[name], work / "keys.parquet", {key: key for key in keys})
-        unique = _sort(key_values, work / "unique.parquet", keys, memory_bytes, unique=True)
-        if query_io.relation(unique, ()).rows != query_io.relation(paths[name], ()).rows:
-            raise ValueError(f"Duplicate prepared relation key: {name}")
-
-
-def _validate_owner_form_links(paths: dict[str, Path], work: Path, memory_bytes: int) -> Path:
-    form_keys = query_io.project(
-        paths["forms"], work / "form_keys.parquet", {"form_id": "linked_form_id", "norm": "form_norm"}
-    )
-    form_keys = _sort(form_keys, work / "form_keys.sorted.parquet", ("linked_form_id",), memory_bytes)
-    owners = query_io.project(
-        paths["owners"], work / "owners.form.values.parquet", {"form_id": "form_id", "norm": "norm"}
-    )
-    owners = _sort(owners, work / "owners.form.parquet", ("form_id",), memory_bytes)
-    schema = pa.schema([*pq.read_schema(owners), ("linked_form_id", pa.int64()), ("form_norm", pa.string())])
-    linked = _left_join_files(
-        query_io.relation(owners, ("form_id",)),
-        query_io.relation(form_keys, ("linked_form_id",)),
-        schema,
-        work / "owners.checked.parquet",
-        memory_bytes,
-    )
-    for batch in relations.scan_batches(linked):
-        _reject_invalid(
-            pc.or_(
-                pc.is_null(batch.column("linked_form_id")),
-                pc.not_equal(batch.column("norm"), batch.column("form_norm")),
-            ),
-            "Invalid owner/form/bag ownership",
-        )
-    return form_keys
-
-
-def _validate_bag_query_links(paths: dict[str, Path], query_keys: Path, work: Path, memory_bytes: int) -> None:
-    owners = query_io.project(
-        paths["owners"],
-        work / "owners.bag.values.parquet",
-        {"bag_query_id": "bag_query_id", "bag_status": "bag_status"},
-    )
-    owners = _sort(owners, work / "owners.bag.parquet", ("bag_query_id",), memory_bytes)
-    schema = pa.schema(
-        [
-            *pq.read_schema(owners),
-            ("linked_query_id", pa.int64()),
-            ("query_kind", pa.string()),
-            ("query_searchable", pa.bool_()),
-        ]
-    )
-    linked = _left_join_files(
-        query_io.relation(owners, ("bag_query_id",)),
-        query_io.relation(query_keys, ("linked_query_id",)),
-        schema,
-        work / "bags.checked.parquet",
-        memory_bytes,
-    )
-    for batch in relations.scan_batches(linked):
-        selected = batch.filter(pc.not_equal(batch.column("bag_status"), "not_applicable"))
-        _reject_invalid(
-            pc.or_(
-                pc.or_(
-                    pc.is_null(selected.column("linked_query_id")),
-                    pc.not_equal(selected.column("query_kind"), "bag"),
-                ),
-                pc.not_equal(
-                    selected.column("query_searchable"), pc.equal(selected.column("bag_status"), "searchable")
-                ),
-            ),
-            "Invalid owner/form/bag ownership",
-        )
-
-
-def _validate_sequence_query_links(paths: dict[str, Path], query_keys: Path, work: Path, memory_bytes: int) -> None:
-    for name, schema in (
-        ("norm_queries", query_io.NORMALIZED_SEQUENCE_QUERY_SCHEMA),
-        ("form_queries", query_io.PEPTIDE_FORM_QUERY_SCHEMA),
-    ):
-        links = _sort(paths[name], work / f"{name}.ordered.parquet", ("query_id",), memory_bytes)
-        joined_schema = pa.schema([*schema, ("linked_query_id", pa.int64()), ("query_kind", pa.string())])
-        linked = _left_join_files(
-            query_io.relation(links, ("query_id",)),
-            query_io.relation(query_keys, ("linked_query_id",)),
-            joined_schema,
-            work / f"{name}.checked.parquet",
-            memory_bytes,
-        )
-        for batch in relations.scan_batches(linked):
-            invalid = pc.or_(
-                pc.is_null(batch.column("linked_query_id")), pc.not_equal(batch.column("query_kind"), "sequence")
-            )
-            if name == "norm_queries":
-                invalid = pc.or_(invalid, pc.equal(batch.column("norm"), ""))
-                invalid = pc.or_(
-                    invalid, pc.invert(pc.is_in(batch.column("mode"), value_set=pa.array(["exact", "mass_swap"])))
-                )
-            _reject_invalid(invalid, "Invalid sequence ownership")
-
-
-def _validate_form_query_links(paths: dict[str, Path], form_keys: Path, work: Path, memory_bytes: int) -> None:
-    form_links = _sort(paths["form_queries"], work / "formlinks.ordered.parquet", ("form_id",), memory_bytes)
-    schema = pa.schema([*query_io.PEPTIDE_FORM_QUERY_SCHEMA, ("linked_form_id", pa.int64())])
-    linked = _left_join_files(
-        query_io.relation(form_links, ("form_id",)),
-        query_io.relation(form_keys, ("linked_form_id",)),
-        schema,
-        work / "formlinks.checked.parquet",
-        memory_bytes,
-    )
-    for batch in relations.scan_batches(linked, columns=["linked_form_id"]):
-        _reject_invalid(pc.is_null(batch.column("linked_form_id")), "Invalid modified-form ownership")
-
-
-def _validate_exact_query_coverage(paths: dict[str, Path], work: Path, memory_bytes: int) -> None:
-    exact_schema = pa.schema([("norm", pa.string())])
-    relations.write_batches(
-        work / "exact.raw.parquet",
-        exact_schema,
-        (
-            batch.filter(pc.equal(batch.column("mode"), "exact")).select(["norm"])
-            for batch in relations.scan_batches(paths["norm_queries"])
-        ),
-    )
-    exact = _sort(work / "exact.raw.parquet", work / "exact.parquet", ("norm",), memory_bytes, unique=True)
-    norms = query_io.project(paths["owners"], work / "norms.raw.parquet", {"norm": "owner_norm"})
-    norms = _sort(norms, work / "norms.parquet", ("owner_norm",), memory_bytes, unique=True)
-    schema = pa.schema([("owner_norm", pa.string()), ("norm", pa.string())])
-    linked = _left_join_files(
-        query_io.relation(norms, ("owner_norm",)),
-        query_io.relation(exact, ("norm",)),
-        schema,
-        work / "exact.checked.parquet",
-        memory_bytes,
-    )
-    for batch in relations.scan_batches(linked, columns=["norm"]):
-        _reject_invalid(pc.is_null(batch.column("norm")), "Owner peptide lacks an exact query")
-
-
-def _validate_prepared_files(preparation: dict, memory_gb: int, coverage: dict) -> dict:
-    memory_bytes = memory_gb * 1024**3
-    paths = _prepared_file_paths(preparation)
-    if coverage["counts"] != preparation["query_counts"]:
-        raise ValueError("Prepared query census mismatch")
-    _validate_owner_fields(paths)
-    with TemporaryDirectory(prefix="validate-package-files-") as temporary:
-        work = Path(temporary)
-        _validate_unique_keys(paths, work, memory_bytes)
-        form_keys = _validate_owner_form_links(paths, work, memory_bytes)
-        query_keys = query_io.project(
-            paths["queries"],
-            work / "query_keys.parquet",
-            {"query_id": "linked_query_id", "kind": "query_kind", "searchable": "query_searchable"},
-        )
-        _validate_bag_query_links(paths, query_keys, work, memory_bytes)
-        _validate_sequence_query_links(paths, query_keys, work, memory_bytes)
-        _validate_form_query_links(paths, form_keys, work, memory_bytes)
-        _validate_exact_query_coverage(paths, work, memory_bytes)
-        query_io.project(paths["owners"], work / "owners.parquet", {"source": "source", "norm": "norm"})
-        population = query_io._owner_population(work, memory_bytes)
-    if population != preparation.get("population"):
-        raise ValueError("Prepared owner/peptide/source census mismatch or population incomplete")
-    return population
 
 
 TAXA_SCHEMA = pa.schema([("query_id", pa.int64()), ("taxid", pa.int64())])
@@ -461,17 +200,11 @@ def _raw_hit_batches(shards: Iterable[dict], totals: Counter, progress: Callable
     for shard in shards:
         path = Path(shard["output"])
         with pq.ParquetFile(path) as parquet:
-            if not parquet.schema_arrow.equals(HIT_SCHEMA) or parquet.metadata.num_rows != shard["hit_count"]:
-                raise ValueError(f"Invalid hit-shard schema/count: {path}")
-            consumed = 0
             for batch in parquet.iter_batches(batch_size=RESULT_BATCH_SIZE_ROWS):
                 _validate_hit_batch(batch, shard["reference"], path)
                 yield shard["reference"], pa.Table.from_batches([batch])
-                consumed += len(batch)
                 totals["raw"] += len(batch)
                 progress("Reduced {:,} raw protein hits", totals["raw"])
-            if consumed != shard["hit_count"]:
-                raise ValueError(f"Did not consume all hit rows: {path}")
 
 
 def _taxon_hit_batches(batches: Iterable[tuple[str, pa.Table]], human_presence: pq.ParquetWriter) -> Iterator[pa.Table]:
@@ -1089,13 +822,9 @@ def _prepare_reduction_output(output: Path, scratch_root: Path | None) -> Path:
     return output
 
 
-def _reduction_inputs(prepared: Path, scan_output: Path, memory_gb: int) -> tuple[dict, dict, dict]:
+def _reduction_inputs(prepared: Path, scan_output: Path) -> tuple[dict, dict, dict]:
     preparation, scan, preparation_record, scan_record = _read_inputs(prepared, scan_output)
-    coverage = query_coverage(_file(preparation, "queries"))
-    if scan["query_coverage"] != coverage:
-        raise ValueError("Scan query coverage differs from the prepared files")
-    population = _validate_prepared_files(preparation, memory_gb, coverage)
-    inputs = {"preparation": preparation_record, "scan": scan_record, "population": population}
+    inputs = {"preparation": preparation_record, "scan": scan_record, "population": preparation["population"]}
     return preparation, scan, inputs
 
 
@@ -1143,7 +872,7 @@ def reduce(prepared: Path, scan_output: Path, output: Path, resources: dict, pro
         raise ValueError("Memory and worker limits must be positive")
     started = time.perf_counter()
     progress = query_io.QueryPreparationProgress(progress_seconds).emit
-    preparation, scan, inputs = _reduction_inputs(prepared, scan_output, resources["memory_gb"])
+    preparation, scan, inputs = _reduction_inputs(prepared, scan_output)
     output = _prepare_reduction_output(output, resources["scratch_root"])
     old_threads = pa.cpu_count()
     pa.set_cpu_count(resources["threads"])

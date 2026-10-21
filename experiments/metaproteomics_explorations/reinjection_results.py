@@ -610,25 +610,14 @@ def prepared_query_rows(path: Path, shard: int, block_size: int) -> list[tuple]:
     """Read one batch of spectra from its Parquet row group."""
     _require(shard >= 0 and block_size > 0, "Invalid prepared owner block")
     with pq.ParquetFile(path) as parquet:
-        _require(parquet.schema_arrow.equals(QUERY_SCHEMA), "Prepared owner file schema changed")
-        _require(
-            parquet.num_row_groups == (parquet.metadata.num_rows + block_size - 1) // block_size,
-            "Prepared owner row-group boundaries changed",
-        )
-        _require(shard < parquet.num_row_groups, "Prepared owner block is outside its file")
         batch = parquet.read_row_group(shard, use_threads=False)
         _require(batch.num_rows <= block_size, "Prepared owner block exceeds its resource bound")
         rows = batch.to_pylist()
-    _require(all(row["owner_block"] == shard for row in rows), "Prepared owner block ordering changed")
     return [(row["original"], row["observation"], row["invalid"]) for row in rows]
 
 
-def _accepted_inputs(root: Path) -> tuple[dict, dict, str]:
-    root = root.resolve()
-    accepted_path = root / "results/accepted/COMPLETE.json"
-    accepted = _json(accepted_path)
-    preflight = _json(Path(accepted["preflight"]))
-    return preflight, accepted, str(accepted_path)
+def _accepted_inputs(root: Path) -> dict:
+    return _json(root / "results/accepted/COMPLETE.json")
 
 
 def _cache_scans(path: Path, run: str) -> set[int]:
@@ -645,9 +634,9 @@ def _cache_scans(path: Path, run: str) -> set[int]:
 def cache_assessment(*, root: Path, run: Annotated[str, typer.Option()]) -> None:
     """Save measured spectra for accepted expanded-search PSMs in one acquisition."""
     root = root.resolve()
-    preflight, accepted, _ = _accepted_inputs(root)
+    accepted = _accepted_inputs(root)
     scans = _cache_scans(Path(accepted["outputs"]["observations"]), run)
-    sources = {row["run"]: row["mzml"] for row in preflight["runs"]}
+    sources = {row["run"]: row["mzml"] for row in accepted["runs"]}
     output = root / "results/raw" / run
     output.mkdir(parents=True)
     metadata = raw_cache.build_cache(Path(sources[run]), scans, output / "spectra.json")
@@ -753,7 +742,7 @@ def _write_assessment_pools(  # noqa: PLR0913 -- explicit accepted population an
     for fold in FOLD_INJECTION_NUMBERS:
         minus = observations.loc[observations.accepted & observations.arm.eq("standard") & observations.fold.eq(fold)]
         fold_products = products.loc[products.fold.eq(fold)]
-        pool = {"fold": fold}
+        pool: dict = {"fold": fold}
         for name, rows, schema, key, unique in (
             ("minus", _minus_pool_rows(minus, settings, owners=False), PEPTIDE_FORM_SCHEMA, "neutral_mass", True),
             (
@@ -848,8 +837,8 @@ def prepare_assessment(
     """Group spectra by precursor mass and save comparison peptides for each held-out split."""
     root = root.resolve()
     _require(block_size > 0, "Assessment block size must be positive")
-    preflight, accepted, _ = _accepted_inputs(root)
-    settings = screen_workflow.settings(preflight)
+    accepted = _accepted_inputs(root)
+    settings = screen_workflow.settings(accepted)
     output = root / "results/assessment_inputs"
     output.mkdir(parents=True)
     observations = pd.read_parquet(accepted["outputs"]["observations"])
@@ -934,7 +923,7 @@ def _reference_assessments(
             "coverage": {"domain_exhausted": False},
             "reason": "No accepted assignment to an appended peptide",
         }
-        for number, row in observations.iterrows()
+        for number, row in enumerate(observations.itertuples(index=False))
     }
     results.update({number: result for (number, _), result in zip(selected, references, strict=True)})
     return results, resources
@@ -998,8 +987,7 @@ def assess(
     support_memory = 16 * 1024**2
     if memory_bytes <= support_memory:
         raise MemoryError("Assessment pool allocation cannot fit the bounded support writer")
-    preflight, _, _ = _accepted_inputs(root)
-    settings = screen_workflow.settings(preflight)
+    settings = screen_workflow.settings(_accepted_inputs(root))
     prepared, prepared_path = _prepared_assessment(root)
     _require(bool(0 <= shard < prepared["blocks"]), "Assessment shard is outside the prepared global blocks")
     output = root / f"results/assessment_parts/{shard}"
@@ -1126,7 +1114,7 @@ def merge_assessment_rows(
 def merge_assessment(*, root: Path, index: Path, block_size: int = 2048) -> None:
     """Combine spectrum checks and attach their results to the original PSMs."""
     root = root.resolve()
-    _, accepted, _ = _accepted_inputs(root)
+    accepted = _accepted_inputs(root)
     prepared, prepared_path = _prepared_assessment(root)
     shards = prepared["blocks"]
     original = pd.read_parquet(accepted["outputs"]["observations"])

@@ -84,71 +84,6 @@ def _write(path: Path, value: dict) -> None:
         relations._publish(temporary, path, exclusive=True)
 
 
-def _report_receipt(value: dict) -> None:
-    if (
-        value["schema"] != "figure5_intact_results"
-        or value["status"] != "complete"
-        or value["scope"] not in {"all", "pooled"}
-    ):
-        raise ValueError("Rendering requires completed Figure 5 scientific reporting")
-    policy = value["policy"]
-    fields = ("reported_psm_probability_minimum", "probability_comparator", "probability_field")
-    if any(policy.get(key) != REPORTED_PSM_ACCEPTANCE[key] for key in fields):
-        raise ValueError("Rendering requires the inclusive reported PSM probability policy")
-
-
-def _scientific_inputs(inputs: RenderInputs, tables: dict, endpoints: dict) -> tuple[dict, dict, dict]:
-    report_path, taxonomy_path = inputs.results_root / "COMPLETE.json", inputs.taxonomy_root / "COMPLETE.json"
-    report, taxonomy = _read(report_path), _read(taxonomy_path)
-    _report_receipt(report)
-    if report["scope"] != "all":
-        raise ValueError("Combined Figure 5 artwork requires the complete pooled and reinjection aggregate")
-    if (
-        taxonomy["schema"] != "figure5_intact_taxonomy"
-        or taxonomy["status"] != "complete"
-        or taxonomy["complete"] is not True
-        or taxonomy["execution_complete"] is not True
-        or taxonomy["acceptance"] != REPORTED_PSM_ACCEPTANCE
-    ):
-        raise ValueError("Rendering requires completed probability-filtered taxonomy")
-    prepared = report["inputs"]["prepared"]
-    preparation = _read(Path(prepared))
-    if preparation["status"] != "complete":
-        raise ValueError("Rendering requires completed search preparation")
-    paths = {
-        "report_complete": str(report_path),
-        "taxonomy_complete": str(taxonomy_path),
-        "prepared": prepared,
-        **{label: str(path) for label, path in (tables | endpoints).items()},
-    }
-    return paths, report, preparation
-
-
-def _validation_inputs(inputs: RenderInputs) -> tuple[dict, dict, dict, dict]:
-    reinjection_path = inputs.reinjection_root / "results/report/COMPLETE.json"
-    clustering_path = inputs.clustering_root / "summary/COMPLETE.json"
-    reinjection, clustering = _read(reinjection_path), _read(clustering_path)
-    if reinjection["status"] != "complete" or clustering["complete"] is not True:
-        raise ValueError("Validation requires completed scientific reports")
-    for report in (reinjection, clustering):
-        if report["acceptance"] != REPORTED_PSM_ACCEPTANCE:
-            raise ValueError("Validation requires the reported PSM probability acceptance policy")
-        if type(report["scientific_coverage_complete"]) is not bool:
-            raise ValueError("Validation requires explicit scientific coverage")
-    paths = {
-        "reinjection_complete": str(reinjection_path),
-        "clustering_complete": str(clustering_path),
-        "preflight": reinjection["preflight"],
-        "per_fold": str(inputs.reinjection_root / "results/report/per_fold.csv"),
-        "population_flow": str(inputs.clustering_root / "summary/population_flow.csv"),
-        "example_data": str(inputs.example_data),
-    }
-    preflight = _read(Path(paths["preflight"]))
-    if preflight["status"] != "complete" or preflight["settings"]["acceptance"] != REPORTED_PSM_ACCEPTANCE:
-        raise ValueError("Validation preflight uses another acceptance policy or is incomplete")
-    return paths, reinjection, clustering, preflight
-
-
 def _main_layout(drawers: dict, output: Path, layout: dict) -> dict:
     panels = {}
     for name in MAIN_ORDER:
@@ -197,16 +132,15 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         "reinjection_yields": inputs.results_root / "reinjection_yields.json",
     }
     observations = inputs.results_root / "pooled_observations.parquet"
-    paths, reporting, prepared = _scientific_inputs(
-        inputs,
-        {"peptide_lca": lca_path, "food_counts": food_path},
-        endpoint_paths | {"pooled_observations": observations},
-    )
-    paths["layout"] = str(inputs.layout)
-    paths["cohort"] = str(inputs.cohort)
+    paths = {
+        **{name: str(path) for name, path in endpoint_paths.items()},
+        "peptide_lca": str(lca_path),
+        "food_counts": str(food_path),
+        "pooled_observations": str(observations),
+        "layout": str(inputs.layout),
+        "cohort": str(inputs.cohort),
+    }
     endpoints, yields = (_read(path) for path in endpoint_paths.values())
-    if endpoints["policy"] != reporting["policy"] or yields["policy"] != reporting["policy"]:
-        raise ValueError("Plotted endpoints use another acceptance policy")
     _validate_endpoints(endpoints, yields)
     layout = _read(inputs.layout)
     lca = pd.read_parquet(lca_path)
@@ -217,9 +151,6 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         {"display": row.display, "count": int(row.resolved), "color": plotting.BLUE} for row in rank.itertuples()
     ]
     cohort = pd.read_csv(inputs.cohort, usecols=["sample", "group"])
-    searches = [search for search in prepared["searches"] if search["name"] == "pooled_augmented"]
-    if len(searches) != 1 or set(cohort["sample"]) != set(searches[0]["run_stems"]):
-        raise ValueError("Workflow cohort differs from the prepared pooled acquisition population")
     counts = plotting._run_counts(cohort)
     pairs, coverage = genus_psm_braycurtis(observations, lca, cohort)
     if int(coverage["accepted_psms"].sum()) != endpoints["psm"]["AN+"]["total"]:
@@ -293,16 +224,23 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
     dict
         Selected example, numeric panel rows and unscaled assembly geometry.
     """
-    paths, reinjection, clustering, preflight = _validation_inputs(inputs)
     lca_path = inputs.taxonomy_root / "data/fig5_peptide_lca.parquet"
-    taxonomy_paths, _, _ = _scientific_inputs(inputs, {"peptide_lca": lca_path}, {})
-    paths.update(taxonomy_paths)
+    paths = {
+        "reinjection_complete": str(inputs.reinjection_root / "results/report/COMPLETE.json"),
+        "clustering_complete": str(inputs.clustering_root / "summary/COMPLETE.json"),
+        "per_fold": str(inputs.reinjection_root / "results/report/per_fold.csv"),
+        "population_flow": str(inputs.clustering_root / "summary/population_flow.csv"),
+        "example_data": str(inputs.example_data),
+        "peptide_lca": str(lca_path),
+    }
+    reinjection = _read(Path(paths["reinjection_complete"]))
+    clustering = _read(Path(paths["clustering_complete"]))
     lca = pd.read_parquet(lca_path)
     source_counts = figure_data.supplementary_source_counts(lca)
     mapping_counts = figure_data.supplementary_mapping_summary(lca)
     output.mkdir(parents=True)
     artwork = output / "artwork"
-    folds = preflight["folds"]
+    folds = reinjection["folds"]
     recovery = pd.read_csv(inputs.reinjection_root / "results/report/per_fold.csv")
     flow = pd.read_csv(inputs.clustering_root / "summary/population_flow.csv")
     data = output / "data"
@@ -429,7 +367,7 @@ def _validate_endpoints(endpoints: dict, yields: dict) -> None:
             raise ValueError("PSM source partition does not reconcile")
         known = sum(groups[key] for key in ("reference_only", "appended_only", "shared_source"))
         if not 0 <= groups["total"] - known <= groups["unresolved"]:
-            raise ValueError("Peptide-report group sources do not reconcile with the unresolved audit")
+            raise ValueError("Peptide-report group sources do not reconcile with the unresolved group count")
         if groups["any_appended"] != groups["appended_only"] + groups["shared_source"]:
             raise ValueError("Any-appended count does not reconcile")
     _validate_yields(yields)

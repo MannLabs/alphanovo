@@ -256,7 +256,7 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError(f"Another scan owns {output}") from error
-        scan_io._bind_plan(output, work)
+        mapping_contract.write_json(output / "WORK.json", work)
         completed = scan_io._completed(output, counts, coverage["counts"]["searchable"])
         full_grid = {
             (reference, partition) for reference in scan_io.REFERENCES for partition in range(counts[reference])

@@ -148,7 +148,6 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
     raw_path = root / "raw.json"
     _write_json(raw_path, {"runs": runs, "folds": folds})
     prepared = {
-        "execution": "fresh_raw_inputs",
         "acceptance": REPORTED_PSM_ACCEPTANCE,
         "raw_inputs": str(raw_path),
         "candidate_populations": populations,
@@ -182,6 +181,7 @@ def validation_workspace(tmp_path):
 def test_prepare_validation_inputs_preserves_frozen_population_and_heldout_owners(tmp_path, empty_search):
     workspace = _validation_workspace(tmp_path, empty_search=empty_search)
     record = validation.prepare_validation_inputs(workspace["run_root"], workspace["output"])
+    assert record["folds"] == workspace["folds"]
     candidates = pd.read_parquet(record["outputs"]["candidates"])
     products = pd.read_parquet(record["outputs"]["searchable_products"])
     observations = pd.read_parquet(record["outputs"]["observations"])
@@ -219,7 +219,7 @@ def test_prepare_validation_inputs_rejects_an_observation_from_another_fold(vali
         validation.prepare_validation_inputs(workspace["run_root"], workspace["output"])
 
 
-def test_preflight_preserves_disjoint_eight_four_folds(tmp_path):
+def test_heldout_inputs_preserve_disjoint_eight_four_folds():
     runs = [{"run": f"run{number}", "group": "Technical"} for number in range(12)]
     owners = {row["run"] for row in runs}
     folds = {}
@@ -238,14 +238,13 @@ def test_preflight_preserves_disjoint_eight_four_folds(tmp_path):
             for mode in ("standard", "augmented")
         ]
     }
-    record = validation._preflight(prepared, raw, {"inputs": ["/reference.faa"]}, tmp_path)
-    assert record["settings"]["acceptance"] == REPORTED_PSM_ACCEPTANCE
+    record = validation._heldout_inputs(prepared, raw)
     assert len(record["runs"]) == 12
     assert set().union(*(set(split["heldout"]) for split in record["folds"].values())) == owners
     assert all(len(split["discovery"]) == 8 and len(split["heldout"]) == 4 for split in record["folds"].values())
     folds["A"]["discovery"][0] = folds["A"]["heldout"][0]
     with pytest.raises(ValueError, match="eight/four split"):
-        validation._preflight(prepared, raw, {"inputs": ["/reference.faa"]}, tmp_path)
+        validation._heldout_inputs(prepared, raw)
 
 
 @pytest.mark.parametrize(("memory_gb", "requested", "expected"), [(1, 8, 1), (2, 8, 2), (16, 4, 4)])

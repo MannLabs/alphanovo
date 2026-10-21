@@ -124,6 +124,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
   from file provenance. Use explicit stage dependencies instead of runtime audit
   files, repeated input scans or producer revalidation. Keep tests focused on
   scientific calculations and matching behavior.
+  Treat configured paths and generated artifacts as trusted. Do not authenticate
+  them through identity checks or replaying their producer's work.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers. Do not document migration or reuse of old local experiment artifacts unless explicitly requested.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly. Specify inference decoder directions explicitly and reject `null` rather than inferring them from the model.
