@@ -32,7 +32,7 @@ FLAGS = (
     "full_length_appended_normalized",
     "appended_subsequence",
 )
-OBS_SCHEMA = pa.schema(
+OBSERVATION_SCHEMA = pa.schema(
     [
         ("observation_id", pa.string()),
         ("arm", pa.string()),
@@ -53,7 +53,7 @@ OBS_SCHEMA = pa.schema(
         ("psm_raw", pa.string()),
     ]
 )
-ASSIGN_SCHEMA = pa.schema(
+ASSIGNMENT_SCHEMA = pa.schema(
     [
         ("observation_id", pa.string()),
         ("norm", pa.string()),
@@ -65,7 +65,7 @@ ASSIGN_SCHEMA = pa.schema(
         ("appended_recovery", pa.list_(pa.string())),
     ]
 )
-REPORT_SCHEMA = pa.schema(
+REPORT_FORMAT = pa.schema(
     [
         ("arm", pa.string()),
         ("sequence", pa.string()),

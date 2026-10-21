@@ -63,6 +63,7 @@ def test_absent_requested_scan_prevents_completion(monkeypatch, native_spectrum)
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
+        ("id", "unparseable", "native scan"),
         ("ms level", 1, "not MS2"),
         ("m/z array", np.array([100.0, np.nan]), "Invalid raw spectrum"),
         ("intensity array", np.array([20.0, -1.0]), "Invalid raw spectrum"),

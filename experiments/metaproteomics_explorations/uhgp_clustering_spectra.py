@@ -1,4 +1,16 @@
-"""Observation-local UHGP clustering spectral evidence using package chemistry."""
+"""Compare measured AlphaNovo peptide matches with reference peptides.
+
+Inputs are accepted AlphaNovo assignments, their original mzML spectra, a shared
+reference peptide mass index and aligned UHGP catalogue regions. The reference
+check considers every allowed modified peptide fitting a spectrum's precursor
+and isotope windows. A compatible alternative must explain the measured peaks
+assigned to the accepted peptide's b/y fragments with the same ion series and
+charge. Interrupted comparisons cannot establish absence.
+
+Every accepted AlphaNovo assignment is checked, including alternative protein
+accessions. Local fragment comparisons use the separate catalogue-omission
+subset. Outputs describe each spectrum's reference explanations, each aligned
+region's distinguishing fragments and examples for the figure."""
 
 import json
 import resource
@@ -18,7 +30,7 @@ import typer
 from loguru import logger
 
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
-from experiments.metaproteomics_explorations import reinjection_index
+from experiments.metaproteomics_explorations import reinjection_cohort
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations.reinjection_screen_workflow import settings as workflow_settings
 from experiments.metaproteomics_explorations.reinjection_spectra import read_observations
@@ -46,15 +58,8 @@ def inputs_and_settings(root: Path) -> tuple[dict, screen.ScreenSettings]:
     return inputs, workflow_settings({"settings": {"workflow": values}})
 
 
-def reference_definition(settings: screen.ScreenSettings) -> dict:
-    return {
-        "settings": asdict(settings),
-        **screen.reference_index_scientific_definitions(screen.current_scientific_definitions()),
-    }
-
-
 def translated_source(row: dict, translator: Callable) -> dict:
-    """Reuse the accepted-MSFragger translation and mass/localization checks."""
+    """Read the reported modification names, positions and masses for a peptide match."""
     raw = json.loads(row["psm_raw"])
     candidate = {
         "sequence": row["sequence"],
@@ -69,7 +74,7 @@ def translated_source(row: dict, translator: Callable) -> dict:
     return row | {key: translated[key] for key in ("mods", "mod_sites", "precursor_mz")}
 
 
-def _validate_owned_source(row: dict, spectrum: dict, source: dict, settings: screen.ScreenSettings) -> None:
+def _validate_source_spectrum(row: dict, spectrum: dict, source: dict, settings: screen.ScreenSettings) -> None:
     _require(int(row["scan"]) == int(spectrum["scan"]), "Accepted and raw native scan ownership differ")
     _require(int(row["charge"]) == int(spectrum["charge"]), "Accepted precursor charge disagrees with raw scan")
     bounds = screen._precursor_bounds(observation(source), settings)
@@ -90,8 +95,10 @@ def _validate_owned_source(row: dict, spectrum: dict, source: dict, settings: sc
     )
 
 
-def owned_source(row: dict, spectrum: dict, translator: Callable, settings: screen.ScreenSettings) -> dict:
-    """Validate native ownership and frozen precursor bounds, preserving discrepant metadata."""
+def source_match_with_spectrum(
+    row: dict, spectrum: dict, translator: Callable, settings: screen.ScreenSettings
+) -> dict:
+    """Attach the measured spectrum and check its scan, charge and precursor mass."""
     source = row | {
         "raw_precursor_mz": float(spectrum["precursor_mz"]),
         "raw_charge": int(spectrum["charge"]),
@@ -107,35 +114,56 @@ def owned_source(row: dict, spectrum: dict, translator: Callable, settings: scre
         source["reported_precursor_mz"] = source["precursor_mz"]
         source["precursor_mz"] = float(spectrum["precursor_mz"])
         source["precursor_delta_mz"] = source["precursor_mz"] - source["reported_precursor_mz"]
-        source["protein_nterm"] = evidence.ACETYLATION in source["mods"]
-        _validate_owned_source(row, spectrum, source, settings)
+        source["protein_nterm"] = evidence.ACETYLATION_MODIFICATION in source["mods"]
+        _validate_source_spectrum(row, spectrum, source, settings)
         source.update(status="ready", reason="")
     except (ValueError, KeyError) as error:
         source.update(status="invalid", reason=str(error))
     return source
 
 
+def accepted_appended_observations(
+    root: Path, *, columns: list[str] | None = None, run: str | None = None
+) -> pd.DataFrame:
+    """Read accepted peptide matches assigned to an AlphaNovo entry.
+
+    Parameters
+    ----------
+    root : Path
+        Pooled analysis directory containing accepted peptide assignments.
+    columns : list of str or None
+        Optional observation columns to read.
+    run : str or None
+        Optional acquisition to read.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One record per accepted sequence/modification interpretation with primary
+        or alternative AlphaNovo ownership, including peptides outside the
+        catalogue-omission subset."""
+    filters = [("arm", "==", "AN+"), ("accepted", "==", True), ("appended_assignment", "==", True)]
+    if run is not None:
+        filters.append(("run", "==", run))
+    return pd.read_parquet(root / "population/observations.parquet", columns=columns, filters=filters)
+
+
 @app.command()
 def raw(root: Annotated[Path, typer.Option()], run_index: Annotated[int, typer.Option()]) -> None:
-    """Retrieve only eligible AN+ observations, with physical scan ownership."""
+    """Read the measured spectrum for every accepted AlphaNovo peptide match."""
     stage = setup(root)
     inputs, settings = inputs_and_settings(root)
-    _require(bool((root / "mapping" / "COMPLETE.json").is_file()), "Exact scans are not complete")
-    eligible = set(pd.read_parquet(root / "mapping" / "eligible.parquet")["norm"])
     run = sorted(inputs["mzml"])[run_index]
-    rows = pd.read_parquet(
-        root / "population" / "observations.parquet",
-        filters=[("arm", "==", "AN+"), ("accepted", "==", True), ("run", "==", run)],
-    )
-    rows = rows[rows["norm"].isin(eligible)].sort_values("observation_id")
-    requested = {int(row["scan"]): row for row in rows.to_dict("records")}
-    _require(len(requested) == len(rows), "One physical acquisition scan has multiple AN+ accepted owners")
+    rows = accepted_appended_observations(root, run=run).sort_values("observation_id")
+    _require(not rows.observation_id.duplicated().any(), "Accepted source hypotheses repeat")
+    requested = {int(scan): group.to_dict("records") for scan, group in rows.groupby("scan", sort=False)}
     results = []
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
     try:
         for spectrum in read_observations(Path(inputs["mzml"][run]), set(requested)):
-            row = requested[spectrum["scan"]]
-            results.append(owned_source(row, spectrum, translator, settings))
+            results.extend(
+                source_match_with_spectrum(row, spectrum, translator, settings) for row in requested[spectrum["scan"]]
+            )
     except (ValueError, OSError, KeyError) as error:
         # A failed or duplicate raw-owner scan invalidates the entire acquisition read.
         results = [
@@ -198,7 +226,7 @@ def observation(row: dict) -> screen.ScreenObservation:
 
 
 def theoretical_ions(sequence: str, mods: str, sites: str, charge: int) -> list[dict]:
-    """Keep package fragment identities and cleavage positions, not sorted-only masses."""
+    """Calculate fragment masses while retaining ion types and cleavage positions."""
     names = {screen.PACKAGE_FRAGMENT_TYPES[name].series_id: name for name in ("b", "y")}
     rows = screen._flat_fragments(sequence, mods, sites, charge).to_dict("records")
     return [
@@ -223,12 +251,10 @@ def annotated_owners(observed: np.ndarray, flat: pd.DataFrame, ppm: float) -> di
 
 
 @app.command()
-def prepare_local(root: Annotated[Path, typer.Option()], native_digest: Annotated[Path, typer.Option()]) -> None:
-    """Annotate aligned intervals with the actual package frozen digestion domain."""
+def prepare_local(root: Annotated[Path, typer.Option()]) -> None:
+    """Identify aligned reference intervals allowed by the configured digestion rules."""
     stage = setup(root)
     _, settings = inputs_and_settings(root)
-    native_definition = json.loads(native_digest.read_text())
-    screen.validate_native_digest(native_definition, settings)
     alternatives = pd.read_parquet(root / "alignments" / "alternatives.parquet")
     pairs = pd.read_parquet(root / "alignments" / "pairs.parquet", columns=["pair_id", "representative_sequence"])
     sequences = dict(zip(pairs["pair_id"], pairs["representative_sequence"], strict=True))
@@ -265,12 +291,8 @@ def prepare_local(root: Annotated[Path, typer.Option()], native_digest: Annotate
                 "Aligned alternative differs from its literal representative substring",
             )
             row["searchable_interval"] = (row["start0"], row["end0"]) in intervals and not (
-                set(row["sequence"]) - set(screen.PHYSICAL_AA_MASS)
+                set(row["sequence"]) - set(screen.RESIDUE_MASS_DA)
             )
-            row["native_digest_eligible"] = not (
-                set(row["sequence"]) - set(screen.PHYSICAL_AA_MASS)
-            ) and screen.native_digest_eligible(row["sequence"], settings, native_definition)
-            row["searchable_interval"] &= row["native_digest_eligible"]
             row["protein_nterm"] = row["start0"] == 0 or (row["start0"] == 1 and sequence.startswith("M"))
             row["digestion_reason"] = (
                 "allowed_frozen_digest_interval" if row["searchable_interval"] else "outside_frozen_digest_domain"
@@ -284,24 +306,12 @@ def prepare_local(root: Annotated[Path, typer.Option()], native_digest: Annotate
             "searchable_interval",
             "digestion_reason",
             "verified_omission",
-            "native_digest_eligible",
         ],
-    ).to_parquet(stage / "native_alternatives.parquet", index=False)
-    record(
-        stage / "NATIVE_LOCAL_INPUTS.json",
-        {
-            "complete": True,
-            "intervals": len(rows),
-            "searchable_intervals": sum(row["searchable_interval"] for row in rows),
-            "native_digest": native_definition,
-            "native_digest_input": str(native_digest),
-            "settings": asdict(settings),
-        },
-    )
+    ).to_parquet(stage / "aligned_alternatives.parquet", index=False)
 
 
-def _allowed_linked_forms(*, alternative: dict, native_digest: Path, settings: screen.ScreenSettings) -> tuple:
-    supported = not (set(alternative["sequence"]) - set(screen.PHYSICAL_AA_MASS))
+def _allowed_linked_forms(*, alternative: dict, settings: screen.ScreenSettings) -> tuple:
+    supported = not (set(alternative["sequence"]) - set(screen.RESIDUE_MASS_DA))
     forms = (
         list(
             screen.enumerate_reference_forms(
@@ -315,15 +325,7 @@ def _allowed_linked_forms(*, alternative: dict, native_digest: Path, settings: s
         if supported
         else []
     )
-    allowed = (
-        forms
-        if (
-            supported
-            and alternative["searchable_interval"]
-            and screen.native_digest_eligible(alternative["sequence"], settings, native_digest)
-        )
-        else []
-    )
+    allowed = forms if supported and alternative["searchable_interval"] else []
     return supported, forms, allowed
 
 
@@ -332,7 +334,7 @@ def _local_source_ions(  # noqa: PLR0913 -- explicit scientific inputs and stage
     source: list[dict],
     alternative: dict,
     mods: str,
-    obs: screen.ScreenObservation,
+    identified_spectrum: screen.ScreenObservation,
     settings: screen.ScreenSettings,
     sites: str,
 ) -> tuple:
@@ -340,11 +342,11 @@ def _local_source_ions(  # noqa: PLR0913 -- explicit scientific inputs and stage
     boundaries = list(alternative["distinguishing_member_boundaries0"])
     local_cuts = {cut for position in positions for cut in (int(position), int(position) + 1)}
     local_cuts.update(int(boundary) for boundary in boundaries)
-    peaks = np.asarray(obs.peak_mz)
-    intensity = np.asarray(obs.peak_intensity)
+    peaks = np.asarray(identified_spectrum.peak_mz)
+    intensity = np.asarray(identified_spectrum.peak_intensity)
     observed = np.sort(peaks[intensity > 0])
     local = []
-    flat = screen._flat_fragments(obs.sequence, mods, sites, obs.charge)
+    flat = screen._flat_fragments(identified_spectrum.sequence, mods, sites, identified_spectrum.charge)
     owned = annotated_owners(observed, flat, settings.fragment_ppm)
     source = [
         ion | {"observed_mz": peak}
@@ -364,7 +366,7 @@ def _assess_local_forms(  # noqa: PLR0913 -- explicit immutable inputs and stage
     bounds: tuple[tuple[float, float], ...],
     forms: list[screen.ReferenceForm],
     local: list[dict],
-    obs: screen.ScreenObservation,
+    identified_spectrum: screen.ScreenObservation,
     observed: np.ndarray,
     reference_forms: list[dict],
     relevant_forms: set[screen.ReferenceForm],
@@ -373,15 +375,15 @@ def _assess_local_forms(  # noqa: PLR0913 -- explicit immutable inputs and stage
 ) -> bool:
     for form in forms:
         mass = screen.form_neutral_mass(form, settings)
-        compatible = any(low <= mass / obs.charge + screen.MASS_PROTON <= high for low, high in bounds)
+        compatible = any(low <= mass / identified_spectrum.charge + screen.MASS_PROTON <= high for low, high in bounds)
         target_mods, target_sites, _ = screen._chemistry(
             form.sequence, form.mods, form.mod_sites, settings, protein_nterm=form.protein_nterm
         )
-        ions = theoretical_ions(form.sequence, target_mods, target_sites, obs.charge)
+        ions = theoretical_ions(form.sequence, target_mods, target_sites, identified_spectrum.charge)
         reference_cuts = set(alternative["distinguishing_reference_boundaries0"])
         reference_owners = annotated_owners(
             observed,
-            screen._flat_fragments(form.sequence, target_mods, target_sites, obs.charge),
+            screen._flat_fragments(form.sequence, target_mods, target_sites, identified_spectrum.charge),
             settings.fragment_ppm,
         )
         for ion in ions:
@@ -398,7 +400,12 @@ def _assess_local_forms(  # noqa: PLR0913 -- explicit immutable inputs and stage
             if (
                 all_constraints
                 and screen._fragment_differences(
-                    all_constraints, form.sequence, target_mods, target_sites, obs.charge, settings.fragment_ppm
+                    all_constraints,
+                    form.sequence,
+                    target_mods,
+                    target_sites,
+                    identified_spectrum.charge,
+                    settings.fragment_ppm,
                 )
                 is not None
             ):
@@ -410,7 +417,7 @@ def _assess_local_forms(  # noqa: PLR0913 -- explicit immutable inputs and stage
                     form.sequence,
                     target_mods,
                     target_sites,
-                    obs.charge,
+                    identified_spectrum.charge,
                     settings.fragment_ppm,
                 )
                 if differences is None:
@@ -439,18 +446,16 @@ def _assess_local_forms(  # noqa: PLR0913 -- explicit immutable inputs and stage
 
 
 def local_assessment(
-    obs: screen.ScreenObservation, alternative: dict, settings: screen.ScreenSettings, native_digest: dict
+    identified_spectrum: screen.ScreenObservation, alternative: dict, settings: screen.ScreenSettings
 ) -> tuple[dict, dict]:
-    """Require measured local discriminating ions against every mass-compatible form."""
-    supported, forms, allowed = _allowed_linked_forms(
-        alternative=alternative, native_digest=native_digest, settings=settings
-    )
-    compared = screen.screen_pairwise(obs, allowed, settings)
+    """Check whether measured local fragments exclude every mass-compatible reference form."""
+    supported, forms, allowed = _allowed_linked_forms(alternative=alternative, settings=settings)
+    compared = screen.screen_pairwise(identified_spectrum, allowed, settings)
     result = {key: alternative[key] for key in ("norm", "pair_id", "locus_id", "classification")}
     result.update(
-        observation_id=obs.observation_id,
-        run=obs.run,
-        scan=obs.scan,
+        observation_id=identified_spectrum.observation_id,
+        run=identified_spectrum.run,
+        scan=identified_spectrum.scan,
         status="insufficient",
         reason="",
         precursor_compatible=False,
@@ -462,20 +467,31 @@ def local_assessment(
         digestion_reason=alternative["digestion_reason"],
     )
     result.update(package_status=compared["status"], chemical_reference_compatible=False)
-    mods, sites, _ = screen._chemistry(obs.sequence, obs.mods, obs.mod_sites, settings, protein_nterm=obs.protein_nterm)
-    all_constraints = screen._constraints(obs, mods, sites, settings)
-    source = theoretical_ions(obs.sequence, mods, sites, obs.charge)
+    mods, sites, _ = screen._chemistry(
+        identified_spectrum.sequence,
+        identified_spectrum.mods,
+        identified_spectrum.mod_sites,
+        settings,
+        protein_nterm=identified_spectrum.protein_nterm,
+    )
+    all_constraints = screen._constraints(identified_spectrum, mods, sites, settings)
+    source = theoretical_ions(identified_spectrum.sequence, mods, sites, identified_spectrum.charge)
     (source, local, observed, local_cuts) = _local_source_ions(
-        source=source, alternative=alternative, mods=mods, obs=obs, settings=settings, sites=sites
+        source=source,
+        alternative=alternative,
+        mods=mods,
+        identified_spectrum=identified_spectrum,
+        settings=settings,
+        sites=sites,
     )
     reference_forms = []
-    bounds = screen._precursor_bounds(obs, settings)
+    bounds = screen._precursor_bounds(identified_spectrum, settings)
     allowed_set = set(allowed)
     precursor_forms = {
         form
         for form in allowed
         if any(
-            low <= screen.form_neutral_mass(form, settings) / obs.charge + screen.MASS_PROTON <= high
+            low <= screen.form_neutral_mass(form, settings) / identified_spectrum.charge + screen.MASS_PROTON <= high
             for low, high in bounds
         )
     }
@@ -489,7 +505,7 @@ def local_assessment(
         bounds=bounds,
         forms=forms,
         local=local,
-        obs=obs,
+        identified_spectrum=identified_spectrum,
         observed=observed,
         reference_forms=reference_forms,
         relevant_forms=relevant_forms,
@@ -523,9 +539,9 @@ def local_assessment(
         result.update(status="invalid", reason="unsupported_reference_residue", distinguishes_reference=False)
     example = {
         "norm": alternative["norm"],
-        "observation_id": obs.observation_id,
-        "run": obs.run,
-        "scan": obs.scan,
+        "observation_id": identified_spectrum.observation_id,
+        "run": identified_spectrum.run,
+        "scan": identified_spectrum.scan,
         "pair_id": alternative["pair_id"],
         "locus_id": alternative["locus_id"],
         "classification": alternative["classification"],
@@ -533,11 +549,11 @@ def local_assessment(
         "distinguishes_reference": result["distinguishes_reference"],
         "searchable_interval": bool(alternative["searchable_interval"]),
         "digestion_reason": alternative["digestion_reason"],
-        "peak_mz": np.asarray(obs.peak_mz).tolist(),
-        "peak_intensity": np.asarray(obs.peak_intensity).tolist(),
-        "precursor_mz": obs.precursor_mz,
-        "charge": obs.charge,
-        "source_sequence": obs.sequence,
+        "peak_mz": np.asarray(identified_spectrum.peak_mz).tolist(),
+        "peak_intensity": np.asarray(identified_spectrum.peak_intensity).tolist(),
+        "precursor_mz": identified_spectrum.precursor_mz,
+        "charge": identified_spectrum.charge,
+        "source_sequence": identified_spectrum.sequence,
         "source_mods": mods,
         "source_mod_sites": sites,
         "source_ions": source,
@@ -551,13 +567,10 @@ def local_assessment(
 
 @app.command()
 def owners(root: Annotated[Path, typer.Option()], block_size: int = 2048) -> None:
-    """Place every owner in one globally native-mass-contiguous computational block."""
+    """Group peptide matches by precursor mass for efficient spectrum comparisons."""
     stage = setup(root)
     inputs, _ = inputs_and_settings(root)
-    _require(
-        not block_size < 1 and (stage / "RAW_RECONCILIATION.json").is_file(),
-        "Positive block size and complete raw reconciliation are required",
-    )
+    _require(block_size > 0, "Observation block size must be positive")
     paths = [stage / "raw" / f"{run_index:03d}.parquet" for run_index in range(len(inputs["runs"]))]
     # Sort only compact metadata globally; stream each full acquisition exactly once.
     frames = []
@@ -570,17 +583,6 @@ def owners(root: Annotated[Path, typer.Option()], block_size: int = 2048) -> Non
         frames.append(frame)
     owners_ = pd.concat(frames, ignore_index=True)
     _require(not owners_["observation_id"].duplicated().any(), "Duplicate native observation ownership")
-    eligible = set(pd.read_parquet(root / "mapping" / "eligible.parquet", columns=["norm"])["norm"])
-    expected = pd.read_parquet(
-        root / "population" / "observations.parquet",
-        columns=["norm", "observation_id"],
-        filters=[("arm", "==", "AN+"), ("accepted", "==", True)],
-    )
-    expected = expected[expected["norm"].isin(eligible)]
-    _require(
-        set(owners_["observation_id"]) == set(expected["observation_id"]),
-        "Raw observations do not cover the full accepted eligible denominator",
-    )
     _require(
         bool(np.isfinite(owners_.loc[owners_["status"] == "ready", "neutral_mass"]).all()),
         "Ready owner has no finite native precursor mass",
@@ -633,12 +635,20 @@ def owners(root: Annotated[Path, typer.Option()], block_size: int = 2048) -> Non
     )
 
 
-def cohort_global_result(obs: screen.ScreenObservation, result: dict, settings: screen.ScreenSettings) -> dict:
-    """Project cohort chemistry and separate package evidence onto frozen report fields."""
+def cohort_global_result(
+    identified_spectrum: screen.ScreenObservation, result: dict, settings: screen.ScreenSettings
+) -> dict:
+    """Write each spectrum's reference matches and mass-equivalent sequence connections."""
     witnesses, chemical_witnesses = result["package_witnesses"], result["witnesses"]
     all_witnesses = witnesses + chemical_witnesses
     source_mods, source_sites = (
-        screen._chemistry(obs.sequence, obs.mods, obs.mod_sites, settings, protein_nterm=obs.protein_nterm)[:2]
+        screen._chemistry(
+            identified_spectrum.sequence,
+            identified_spectrum.mods,
+            identified_spectrum.mod_sites,
+            settings,
+            protein_nterm=identified_spectrum.protein_nterm,
+        )[:2]
         if all_witnesses
         else ("", "")
     )
@@ -653,15 +663,15 @@ def cohort_global_result(obs: screen.ScreenObservation, result: dict, settings: 
     for hit in all_witnesses:
         hit["modification_present"] = bool(hit["mods"] or source_mods)
         hit["modification_mediated"] = bool(
-            hit.get("source_seed", screen.normalize_peptide_sequence(obs.sequence))
-            != screen.normalize_peptide_sequence(obs.sequence)
+            hit.get("source_seed", screen.normalize_peptide_sequence(identified_spectrum.sequence))
+            != screen.normalize_peptide_sequence(identified_spectrum.sequence)
             or variable_sites(source_mods, source_sites) != variable_sites(hit["mods"], hit["mod_sites"])
         )
     return {
-        "norm": screen.normalize_peptide_sequence(obs.sequence),
-        "observation_id": obs.observation_id,
-        "run": obs.run,
-        "scan": obs.scan,
+        "norm": screen.normalize_peptide_sequence(identified_spectrum.sequence),
+        "observation_id": identified_spectrum.observation_id,
+        "run": identified_spectrum.run,
+        "scan": identified_spectrum.scan,
         "status": result["package_status"],
         "reason": result["reason"],
         "coverage": json.dumps(result["package_coverage"], sort_keys=True),
@@ -677,37 +687,16 @@ def cohort_global_result(obs: screen.ScreenObservation, result: dict, settings: 
     }
 
 
-def _owned_linked_alternatives(
-    *, reference_path: Path, settings: screen.ScreenSettings, sources: pd.DataFrame, stage: Path
-) -> tuple:
-    local_input_path = stage / "NATIVE_LOCAL_INPUTS.json"
-    local_inputs = json.loads((stage / "NATIVE_LOCAL_INPUTS.json").read_text())
-    reference_metadata = reinjection_index.reference_metadata(reference_path)
-    _require(
-        local_inputs["complete"]
-        and local_inputs["settings"] == asdict(settings)
-        and (
-            not any(
-                part["metadata"]["native_digest"] != local_inputs["native_digest"]
-                for part in reference_metadata["partitions"]
-            )
-        ),
-        "Local/reference native digest definitions differ",
-    )
-    alternatives_path = stage / "native_alternatives.parquet"
-    alternatives = pd.read_parquet(
-        stage / "native_alternatives.parquet", filters=[("norm", "in", sources["norm"].unique().tolist())]
-    )
-    by_norm = (
-        {norm: frame.to_dict("records") for norm, frame in alternatives.groupby("norm")} if len(alternatives) else {}
-    )
-    return (str(local_input_path), str(alternatives_path), by_norm, local_inputs)
+def _owned_linked_alternatives(sources: pd.DataFrame, stage: Path) -> tuple[Path, dict]:
+    alternatives_path = stage / "aligned_alternatives.parquet"
+    alternatives = pd.read_parquet(alternatives_path, filters=[("norm", "in", sources["norm"].unique().tolist())])
+    by_norm = {norm: frame.to_dict("records") for norm, frame in alternatives.groupby("norm")}
+    return alternatives_path, by_norm
 
 
 def _mass_owned_sources(*, shard: int, stage: Path) -> tuple:
     owner_path = stage / "MASS_OWNER_INPUTS.json"
     owner_inputs = json.loads((stage / "MASS_OWNER_INPUTS.json").read_text())
-    _require(bool(owner_inputs["complete"]), "Mass owner partitioning is incomplete")
     source_path = owner_inputs["blocks"][shard]["input"]
     sources = pd.read_parquet(source_path)
     sources["_native_mass"] = (sources["precursor_mz"] - screen.MASS_PROTON) * sources["charge"]
@@ -717,28 +706,25 @@ def _mass_owned_sources(*, shard: int, stage: Path) -> tuple:
 
 @app.command()
 def assess(root: Annotated[Path, typer.Option()], shard: Annotated[int, typer.Option()]) -> None:
-    """Finish global and linked-locus comparisons for one balanced observation partition."""
+    """Compare one batch of measured spectra with the reference and aligned regions."""
     stage = setup(root)
-    _inputs, settings = inputs_and_settings(root)
-    scientific_definitions = screen.current_scientific_definitions()
-    numerical_reference_definition = reference_definition(settings)
-    reference_path = stage / "catalog_reference.json"
+    inputs, settings = inputs_and_settings(root)
+    reference_path = Path(inputs["reference_index"])
     owner_path, source_path, sources = _mass_owned_sources(shard=shard, stage=stage)
-    (local_input_path, alternatives_path, by_norm, local_inputs) = _owned_linked_alternatives(
-        reference_path=reference_path, settings=settings, sources=sources, stage=stage
-    )
+    alternatives_path, by_norm = _owned_linked_alternatives(sources, stage)
     results, local_results = [], []
     directory = stage / "catalog_assess"
     directory.mkdir(exist_ok=True)
     started = time.monotonic()
     ready = [observation(row) for row in sources.to_dict("records") if row["status"] == "ready"]
-    examples = (directory / f"{shard:03d}_examples.jsonl").open("w")
-    try:
-        assessed, counters = reinjection_index.screen_complete_cohort(ready, reference_path, settings)
-        _require(len(assessed) == len(ready), "Cohort did not return every owned observation")
+    with (
+        (directory / f"{shard:03d}_examples.jsonl").open("w") as examples,
+        screen.ReferenceIndex(reference_path) as reference,
+    ):
+        assessed, counters = reinjection_cohort.screen_cohort(ready, reference, settings)
         global_results = {
-            obs.observation_id: cohort_global_result(obs, result, settings)
-            for obs, result in zip(ready, assessed, strict=True)
+            identified_spectrum.observation_id: cohort_global_result(identified_spectrum, result, settings)
+            for identified_spectrum, result in zip(ready, assessed, strict=True)
         }
         for row in sources.to_dict("records"):
             if row["status"] != "ready":
@@ -758,11 +744,11 @@ def assess(root: Annotated[Path, typer.Option()], shard: Annotated[int, typer.Op
                     }
                 )
                 continue
-            obs = observation(row)
-            result = global_results[obs.observation_id]
+            identified_spectrum = observation(row)
+            result = global_results[identified_spectrum.observation_id]
             results.append(result)
             for alternative in by_norm.get(row["norm"], []):
-                local, example = local_assessment(obs, alternative, settings, local_inputs["native_digest"])
+                local, example = local_assessment(identified_spectrum, alternative, settings)
                 local_results.append(local)
                 if not alternative["verified_omission"] or not local["distinguishes_reference"]:
                     continue
@@ -772,10 +758,12 @@ def assess(root: Annotated[Path, typer.Option()], shard: Annotated[int, typer.Op
                 example["global_status"] = result["chemical_status"]
                 example["chemical_reference_compatible"] = result["chemical_reference_compatible"]
                 examples.write(json.dumps(example, sort_keys=True) + "\n")
-            logger.info("Assessed {}: {} in {:.2f}s", obs.observation_id, result["status"], time.monotonic() - started)
-    finally:
-        examples.close()
-        reinjection_index.finalize_reference(reference_path)
+            logger.info(
+                "Assessed {}: {} in {:.2f}s",
+                identified_spectrum.observation_id,
+                result["status"],
+                time.monotonic() - started,
+            )
     pd.DataFrame(
         results,
         columns=[
@@ -829,22 +817,17 @@ def assess(root: Annotated[Path, typer.Option()], shard: Annotated[int, typer.Op
             "elapsed_seconds": time.monotonic() - started,
             "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
             "settings": asdict(settings),
-            "reference_definition": numerical_reference_definition,
-            "scientific_definitions": scientific_definitions,
-            "catalogs_required": True,
             "reference": str(reference_path),
             "owner_partition": owner_path,
             "owner_input": source_path,
             "resource_counters": counters,
-            "reference_failures": [],
-            "local_inputs": local_input_path,
-            "alternatives": alternatives_path,
+            "alternatives": str(alternatives_path),
         },
     )
 
 
 def _merge_examples(paths: list[Path], output: Path) -> None:
-    """Stream every observation/locus candidate without pre-aggregation diversity pruning."""
+    """Combine every qualifying spectrum/alignment example before choosing figure examples."""
     with output.open("wb") as destination:
         for path in paths:
             with path.open("rb") as source:
@@ -853,49 +836,24 @@ def _merge_examples(paths: list[Path], output: Path) -> None:
 
 @app.command()
 def merge(root: Annotated[Path, typer.Option()]) -> None:
-    """Publish complete observation states and unpruned, streamed local example candidates."""
+    """Combine spectrum comparisons and local fragment results without dropping examples."""
     stage = setup(root)
     inputs, settings = inputs_and_settings(root)
-    scientific_definitions = screen.current_scientific_definitions()
-    eligible = set(pd.read_parquet(root / "mapping" / "eligible.parquet")["norm"])
-    expected = pd.read_parquet(
-        root / "population" / "observations.parquet",
-        columns=["norm", "observation_id", "run"],
-        filters=[("arm", "==", "AN+"), ("accepted", "==", True)],
-    )
-    expected = expected[expected["norm"].isin(eligible)]
+    expected = accepted_appended_observations(root, columns=["norm", "observation_id", "run"])
     chunks, locals_ = [], []
     owner_path = stage / "MASS_OWNER_INPUTS.json"
     owner_inputs = json.loads((stage / "MASS_OWNER_INPUTS.json").read_text())
-    reference_path = stage / "catalog_reference.json"
-    reinjection_index.reference_metadata(reference_path)
-    _require(bool(owner_inputs["complete"]), "Mass owner inputs are incomplete")
+    reference_path = Path(inputs["reference_index"])
     for shard in range(owner_inputs["shards"]):
         directory = stage / "catalog_assess"
-        completed = json.loads((directory / f"{shard:03d}.json").read_text())
-        _require(bool(completed["complete"]), "Unfinished spectral observation partition")
-        _require(
-            completed["settings"] == asdict(settings) and completed["scientific_definitions"] == scientific_definitions,
-            "Spectral observation partition scientific definitions or settings differ",
-        )
-        _require(completed["catalogs_required"] is True, "Spectral partition requires complete catalogs")
-        _require(
-            completed["observations"] == owner_inputs["owner_counts"][shard],
-            "Spectral partition lost owned observation states",
-        )
         chunks.append(pd.read_parquet(directory / f"{shard:03d}.parquet"))
         locals_.append(pd.read_parquet(directory / f"{shard:03d}_local.parquet"))
     observations = pd.concat(chunks, ignore_index=True)
-    _require(
-        not observations["observation_id"].duplicated().any()
-        and set(observations["observation_id"]) == set(expected["observation_id"]),
-        "Spectral assessment observation ownership is incomplete or duplicated",
-    )
-    _require(set(observations["norm"]) == eligible, "Eligible peptides lack supporting spectral observation states")
     ownership = ["norm", "observation_id", "run"]
     _require(
-        set(map(tuple, observations[ownership].to_numpy())) == set(map(tuple, expected[ownership].to_numpy())),
-        "Spectral observation peptide/run ownership changed",
+        not observations["observation_id"].duplicated().any()
+        and set(map(tuple, observations[ownership].to_numpy())) == set(map(tuple, expected[ownership].to_numpy())),
+        "Spectral comparisons lost or changed accepted peptide/spectrum assignments",
     )
     observations.sort_values(["norm", "observation_id"]).to_parquet(stage / "observations.parquet", index=False)
     local = pd.concat(locals_, ignore_index=True)
@@ -909,18 +867,19 @@ def merge(root: Annotated[Path, typer.Option()]) -> None:
         {
             "complete": True,
             "observations": len(observations),
-            "eligible_peptides": len(eligible),
+            "appended_peptides": int(expected["norm"].nunique()),
+            "query_population": "Accepted AN+ PSMs with primary or alternative AlphaNovo ownership",
+            "scientific_coverage_complete": bool(
+                observations.status.isin(["complete_hit", "complete_no_hit"]).all()
+                and observations.chemical_domain_exhausted.eq(other=True).all()
+            ),
             "states": observations["status"].value_counts().to_dict(),
             "local_states": local["status"].value_counts().to_dict(),
             "settings": asdict(settings),
-            "scientific_definitions": scientific_definitions,
-            "catalogs_required": True,
-            "catalog_reference": str(reference_path),
+            "reference_index": str(reference_path),
             "owner_partition": str(owner_path),
-            "catalog_policy": "Every reference partition requires a completed covering peptide catalog with frozen scientific definitions; missing catalogs never permit fallback absence.",
             "reference": inputs["references"]["baseline"],
-            "reference_partition": json.loads((stage / "PARTITION.json").read_text()),
-            "coverage": "all AN+ accepted observations of every eligible norm; no constraint borrowing; all reference partitions",
+            "coverage": "all accepted AlphaNovo-owned source hypotheses; primary or alternative ownership; no constraint borrowing; all reference partitions",
             "absence_policy": "Only complete_no_hit means exhausted allowed reference domain; invalid/incomplete remain separate.",
             "modification_flags": {
                 "modified_form_explanation": "Any modification in accepted source or compatible reference form.",
@@ -928,7 +887,7 @@ def merge(root: Annotated[Path, typer.Option()]) -> None:
                 "unmodified_equivalence": "A compatible witness with neither source nor reference modifications; shared fixed-CAM equivalence is retained separately as modified_form_explanation.",
             },
             "rewrite_domain": "Current package CompositionReachability, depth-free; precursor and all observed source fragment constraints.",
-            "reference_domain": "Frozen Trypsin/P, two missed cleavages, initiator-M clipping, every frozen modification placement; unsupported residue intervals excluded as outside frozen alphabet.",
+            "reference_domain": "Configured Trypsin/P, length and missed-cleavage limits, initiator-M clipping and every enabled modification placement; no bare-mass gate; physical precursor windows are applied after modification expansion; unsupported residue intervals are outside the configured alphabet.",
             "chemical_domain": "Every frozen reference peptidoform passing package precursor/isotope and all owned source-fragment constraints, without the package backbone-rewrite nominal/graph restriction; complete finite domain.",
             "chemical_domain_exhausted_observations": int(observations["chemical_domain_exhausted"].sum()),
             "chemical_states": observations["chemical_status"].value_counts().to_dict(),

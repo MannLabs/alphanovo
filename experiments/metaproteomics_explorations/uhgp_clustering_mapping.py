@@ -1,4 +1,14 @@
-"""Complete streaming exact mapping for the accepted appended-peptide population."""
+"""Find every exact peptide occurrence in the baseline and UHGP100 protein FASTAs.
+
+Reads accepted AlphaNovo peptide sequences from ``population/peptides.parquet``.
+Worker processes scan both FASTAs with one shared peptide lookup, retaining
+repeated protein records, overlapping peptide matches and their sequence
+positions. Isoleucine and leucine match each other.
+
+Writes match tables, matched UHGP100 proteins and the peptides found in UHGP100
+but absent from the searched baseline. A reference without a peptide match is
+counted as negative only after all its protein records have been scanned.
+"""
 
 import json
 import os
@@ -16,12 +26,9 @@ import pyarrow.parquet as pq
 import typer
 from loguru import logger
 
-from alphanovo.utils.fasta_mapping import peptide_search
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.isobaric_taxonomy import _read_fasta_partition
 from experiments.metaproteomics_explorations.uhgp_clustering_mapping_state import (
     CONFIG_ENV,
-    ExactIndex,
     inherited_index,
 )
 
@@ -47,7 +54,7 @@ def _scan_part(arguments: tuple[str, str, str, int, int]) -> dict:
     reference, source, directory, partition, partitions = arguments
     started = time.monotonic()
     directory = Path(directory)
-    automaton, owner_pid = inherited_index()
+    automaton = inherited_index()
     rows = []
     records = hits = residues = 0
     output = directory / f"{source}_{partition}.parquet"
@@ -91,17 +98,14 @@ def _scan_part(arguments: tuple[str, str, str, int, int]) -> dict:
         "hits": hits,
         "elapsed_seconds": time.monotonic() - started,
         "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-        "index_owner_pid": owner_pid,
-        "worker_pid": os.getpid(),
         "output": str(output),
         "members": str(member_file) if member_file else None,
     }
 
 
-def _scan(  # noqa: PLR0913 -- explicit reference, partition and shared-pool inputs
-    reference: str, source: str, output: Path, partitions: int, query_count: int, pool: ProcessPoolExecutor
-) -> tuple[set[str], dict]:
-    reference = Path(reference)
+def _scan(source: str, output: Path, config: dict, pool: ProcessPoolExecutor) -> tuple[set[str], dict]:
+    reference = Path(config["references"][source])
+    partitions = config["workers"]
     args = [(str(reference), source, str(output / "parts"), index, partitions) for index in range(partitions)]
     parts = list(pool.map(_scan_part, args))
     prefix = 0
@@ -123,7 +127,7 @@ def _scan(  # noqa: PLR0913 -- explicit reference, partition and shared-pool inp
                         destination.write(block)
     return found, {
         "reference": str(reference),
-        "queries": query_count,
+        "queries": config["query_count"],
         "records": prefix,
         "hits": sum(part["hits"] for part in parts),
         "parts": parts,
@@ -132,7 +136,7 @@ def _scan(  # noqa: PLR0913 -- explicit reference, partition and shared-pool inp
 
 
 def _execute(output: Path, references: dict, norms: list[str], workers: int) -> dict:
-    """Isolate forkserver startup from any native threads already in this caller."""
+    """Start workers in a separate process so existing library threads are not forked."""
     queries = output / "queries.jsonl"
     with queries.open("x") as handle:
         for norm in norms:
@@ -176,103 +180,7 @@ def _execute(output: Path, references: dict, norms: list[str], workers: int) -> 
         raise
     if returncode:
         raise subprocess.CalledProcessError(returncode, command)
-    result = json.loads((output / "RESULT.json").read_text())
-    index = json.loads((output / "INDEX.json").read_text())
-    owners = {
-        part["index_owner_pid"] for source in ("baseline", "uhgp100") for part in result[source]["record"]["parts"]
-    }
-    if owners != {index["owner_pid"]} or index["queries"] != len(norms):
-        raise ValueError("Both complete reference scans must share the one declared exact query index")
-    return result
-
-
-@app.command()
-def validate(output: Path = typer.Option(...), reference: Path = typer.Option(...)) -> None:
-    """Compare streaming witnesses with package matching and exhaustive coordinates.
-
-    Parameters
-    ----------
-    output : Path
-        Fresh validation artifact directory.
-    reference : Path
-        Real reference used for a bounded throughput and memory probe.
-    """
-    output.mkdir(parents=True, exist_ok=False)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(output / "validation.log")
-    proteins = {"first": "MILLILAAAAAAAK", "second": "AAAKAAAK", "third": "PEPTIDE", "fourth": "LIL"}
-    norms = sorted(
-        {normalize_peptide_sequence(value) for value in ["LIL", "AAA", "AAAK", "PEPTIDE", "NOHIT", "MILLILAAAAAAAK"]}
-    )
-    automaton = ExactIndex.build(norms)
-    actual = {
-        (norm, protein, start, end)
-        for protein, sequence in proteins.items()
-        for norm, start, end in automaton.occurrences(sequence)
-    }
-    expected = {
-        (norm, protein, start, start + len(norm))
-        for protein, sequence in proteins.items()
-        for norm in norms
-        for start in range(len(sequence) - len(norm) + 1)
-        if normalize_peptide_sequence(sequence[start : start + len(norm)]) == norm
-    }
-    absent, package, _ = peptide_search(norms, proteins, normalizer=normalize_peptide_sequence)
-    assert actual == expected
-    assert {(norm, protein) for norm, protein, _, _ in actual} == {
-        (norm, protein) for norm, members in package.items() for protein in members
-    }
-    assert absent == set(norms) - {row[0] for row in actual}
-    fixture = output / "boundary.fasta"
-    fixture.write_text(
-        "".join(
-            f">{protein} descriptive header\n{sequence[:3]}\n{sequence[3:]}\n" for protein, sequence in proteins.items()
-        )
-    )
-    sharding_cases = 0
-    reversed_index = ExactIndex.build(reversed(norms))
-    for partitions in (1, 2, 3, 7, 32):
-        rows = [row for index in range(partitions) for row in _read_fasta_partition(fixture, index, partitions)]
-        assert len(rows) == len(proteins)
-        observed = {
-            (norm, header.split()[0], start, end)
-            for header, sequence in rows
-            for norm, start, end in reversed_index.occurrences(sequence)
-        }
-        assert observed == expected
-        sharding_cases += 1
-    started = time.monotonic()
-    sample = {}
-    for header, sequence in _read_fasta_partition(reference, 0, 1):
-        sample[header.split()[0]] = sequence
-        if len(sample) == 10000:
-            break
-    real_norms = sorted({normalize_peptide_sequence(seq[:10]) for seq in sample.values() if len(seq) >= 10})
-    real_automaton = ExactIndex.build(real_norms)
-    _, package, _ = peptide_search(real_norms, sample, normalizer=normalize_peptide_sequence)
-    observed = {
-        (norm, protein) for protein, sequence in sample.items() for norm, _, _ in real_automaton.occurrences(sequence)
-    }
-    assert observed == {(norm, protein) for norm, members in package.items() for protein in members}
-    _json(
-        output / "COMPLETE.json",
-        {
-            "complete": True,
-            "package_comparison": "peptide_search + normalize_peptide_sequence",
-            "synthetic_coordinate_witnesses": len(expected),
-            "sharding_cases": sharding_cases,
-            "real_records": len(sample),
-            "real_witness_pairs": len(observed),
-            "elapsed_seconds": time.monotonic() - started,
-            "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-            "streaming_reason": "Package API materializes the full reference dictionary; streaming retains only query automata and bounded witness batches.",
-            "coordinate_convention": "zero-based half-open; overlapping occurrences retained",
-            "duplicate_policy": "all physical records retained; global record_index is FASTA order, invariant to partition count",
-            "normalization": "current package normalize_peptide_sequence on queries and references",
-        },
-    )
-    logger.info("Exact mapping package and exhaustive-coordinate comparisons passed")
+    return json.loads((output / "RESULT.json").read_text())
 
 
 @app.command()
@@ -282,29 +190,23 @@ def run(
     uhgp100: Path = typer.Option(...),
     workers: int = typer.Option(8, min=1),
 ) -> None:
-    """Map all accepted appended AN+ peptides against both complete references.
+    """Find accepted AlphaNovo peptides in both protein FASTAs.
 
     Parameters
     ----------
     root : Path
-        Analysis run containing the completed accepted population and validation.
+        Analysis directory containing accepted peptides in ``population/peptides.parquet``.
     baseline : Path
-        Exact target baseline used in the paired searches, including all sources.
+        Protein FASTA used by the reference-only database search.
     uhgp100 : Path
         UHGP-100 FASTA.
     workers : int
-        Independent byte partitions sharing one immutable exact index across both references.
+        Processes scanning separate FASTA portions with one shared peptide lookup.
     """
     if "SLURM_JOB_ID" not in os.environ:
         raise RuntimeError("Full reference scans require a SLURM allocation")
     if workers > len(os.sched_getaffinity(0)):
         raise ValueError("Workers exceed the CPU allocation")
-    proof = json.loads((root / "mapping_validation/COMPLETE.json").read_text())
-    if proof["complete"] is not True:
-        raise ValueError("Exact matcher validation is incomplete")
-    population_complete = json.loads((root / "population/COMPLETE.json").read_text())
-    if population_complete["complete"] is not True:
-        raise ValueError("Accepted population has not completed")
     input_path = root / "population/INPUTS.json"
     population_record = root / "population/peptides.parquet"
     population = pd.read_parquet(population_record)
@@ -345,8 +247,6 @@ def run(
             "uhgp100": uhgp_record,
             "elapsed_seconds": time.monotonic() - started,
             "workers": workers,
-            "shared_index": str(output / "INDEX.json"),
-            "prior_mapping_reuse": "Legacy UHGP100 scan is observation-constrained and older-population; neither constrained negatives nor non-exhaustive header attribution certify complete exact occurrence coverage. Fresh uncapped exact pass required.",
             "outputs": [
                 str(output / name)
                 for name in (

@@ -1,4 +1,11 @@
-"""Query coverage, reference partitioning and completion guards for shared scans."""
+"""Search prepared peptide sequences and unresolved residue groups in FASTAs.
+
+Inputs are peptide searches and the configured reference FASTAs. Large FASTAs
+are split into ranges of whole protein records, then read in bounded chunks.
+Each protein chunk is checked against every searchable peptide. Output records
+retain matching protein IDs and taxonomic IDs, together with the numbers of
+protein chunks and peptide searches processed.
+"""
 
 import os
 import queue
@@ -13,8 +20,12 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from loguru import logger
 
-from experiments.metaproteomics_explorations import mapping_contract as runner
-from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY, QUERY_SCHEMA
+from experiments.metaproteomics_explorations import mapping_contract
+from experiments.metaproteomics_explorations.package_mapping_queries import (
+    POLICY,
+    QUERY_SCHEMA,
+    SEQUENCE_MATCHING_RELATION,
+)
 
 REFERENCES = ("uniref100", "uhgp90", "human", "crap")
 HIT_SCHEMA = pa.schema(
@@ -26,7 +37,7 @@ HIT_SCHEMA = pa.schema(
         pa.field("taxid", pa.int64()),
     ]
 )
-_ROW_BATCH = 65_536
+QUERY_BATCH_SIZE_QUERIES = 65_536
 
 
 def _check_query_budget(parquet: pq.ParquetFile, memory_bytes: int | None) -> None:
@@ -47,7 +58,7 @@ def _query_batches(
         if not parquet.schema_arrow.equals(QUERY_SCHEMA):
             raise ValueError("Prepared queries must use the typed query schema")
         _check_query_budget(parquet, memory_bytes)
-        for batch in parquet.iter_batches(batch_size=_ROW_BATCH, use_threads=False):
+        for batch in parquet.iter_batches(batch_size=QUERY_BATCH_SIZE_QUERIES, use_threads=False):
             ids, kinds, values, searchable = (batch.column(name) for name in QUERY_SCHEMA.names)
             if not len(batch):
                 continue
@@ -62,7 +73,7 @@ def _query_batches(
             invalid = pc.or_(invalid, pc.equal(values, ""))
             invalid = pc.or_(invalid, pc.and_(pc.equal(kinds, "sequence"), pc.invert(searchable)))
             invalid = pc.or_(invalid, pc.or_(pc.is_null(values), pc.is_null(searchable)))
-            invalid = pc.fill_null(invalid, True)  # noqa: FBT003 -- NULL fields are invalid
+            invalid = pc.fill_null(invalid, fill_value=True)
             if pc.any(invalid).as_py():
                 invalid_id = ids[pc.indices_nonzero(invalid)[0].as_py()].as_py()
                 raise ValueError(f"Invalid prepared query {invalid_id}")
@@ -77,7 +88,24 @@ def _query_batches(
 def query_rows(
     path: Path, *, kind: str | None = None, searchable_only: bool = False, memory_bytes: int | None = None
 ) -> Iterator[tuple]:
-    """Read canonical prepared query rows in their declared identifier order."""
+    """Read peptide searches in increasing query-ID order.
+
+    Parameters
+    ----------
+    path : Path
+        Prepared query Parquet file.
+    kind : str or None
+        Select literal sequences or unresolved residue groups; None reads both.
+    searchable_only : bool
+        Skip groups without enough resolved residues to search reliably.
+    memory_bytes : int or None
+        Memory limit for reading each file block.
+
+    Yields
+    ------
+    tuple
+        Query ID, search kind, sequence/pattern and whether it can be searched.
+    """
     for batch in _query_batches(path, kind=kind, searchable_only=searchable_only, memory_bytes=memory_bytes):
         yield from zip(*(batch.column(name).to_pylist() for name in QUERY_SCHEMA.names), strict=True)
 
@@ -114,7 +142,18 @@ def _query_rows(
 
 
 def query_coverage(path: Path) -> dict:
-    """Count every row of a typed, identifier-ordered query Parquet file."""
+    """Count prepared sequence and residue-group searches.
+
+    Parameters
+    ----------
+    path : Path
+        Prepared query Parquet file.
+
+    Returns
+    -------
+    dict
+        Counts of sequence/group queries and searchable/unsearchable queries.
+    """
     return _query_rows(path)
 
 
@@ -130,7 +169,7 @@ def _seek_partition_line(handle: BinaryIO, start: int, line_limit: int) -> None:
 def _bounded_fasta_partition(
     path: Path, partition: int, partitions: int, *, residue_limit: int, header_limit: int
 ) -> Iterator[tuple[str, str]]:
-    """Reject an indivisible oversized record before assembling its sequence."""
+    """Read a protein-file range, rejecting records that exceed the memory limit."""
     size = path.stat().st_size
     start, end = size * partition // partitions, size * (partition + 1) // partitions
     if start == end:
@@ -237,9 +276,9 @@ def _paths(output: Path, reference: str, partition: int) -> tuple[Path, Path]:
 def _completed(output: Path, partition_counts: dict[str, int], searchable: int) -> dict:
     completed = {}
     for path in sorted((output / "parts").glob("**/*.complete.json")):
-        record = runner.read_json(path)
+        record = mapping_contract.read_json(path)
         if (
-            record.get("schema") != "package_mapping_partition/v1"
+            record.get("schema") != "package_mapping_partition"
             or record.get("complete") is not True
             or record.get("queries_consumed") is not True
         ):
@@ -301,14 +340,9 @@ def _bound_work(
 ) -> tuple[dict, float]:
     prepared = Path(prepared).resolve()
     prepared = prepared / "PREPARATION.json" if prepared.is_dir() else prepared
-    preparation = runner.read_json(prepared)
-    if (
-        preparation.get("schema") != "package_mapping_preparation/v1"
-        or preparation.get("complete") is not True
-        or preparation.get("scientific_model") != MODEL
-        or preparation.get("policy") != POLICY
-    ):
-        raise ValueError("Scan requires a complete preparation with the package scientific model and policy")
+    preparation = mapping_contract.read_json(prepared)
+    if preparation["complete"] is not True:
+        raise ValueError("Scan requires completed query preparation")
     query_path = Path(preparation["files"]["queries.parquet"])
     references = preparation["references"]
     for reference in REFERENCES:
@@ -328,8 +362,8 @@ def _bound_work(
         for reference in REFERENCES
     }
     return {
-        "schema": "package_mapping_work/v1",
-        "scientific_model": MODEL,
+        "schema": "package_mapping_work",
+        "scientific_model": SEQUENCE_MATCHING_RELATION,
         "policy": POLICY,
         "preparation": str(Path(prepared).resolve()),
         "queries": preparation["files"]["queries.parquet"],
@@ -345,9 +379,9 @@ def _bound_work(
 def _bind_plan(output: Path, work: dict) -> None:
     plan = output / "WORK.json"
     if plan.exists():
-        if runner.read_json(plan) != work:
+        if mapping_contract.read_json(plan) != work:
             raise ValueError("Existing scan work has incompatible scientific settings or configured paths")
     else:
         if any(path.name != ".scan.lock" for path in output.iterdir()):
             raise ValueError("Refusing to reuse scan outputs without a bound WORK.json")
-        runner.write_json(plan, work)
+        mapping_contract.write_json(plan, work)

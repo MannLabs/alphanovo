@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from alphanovo.cli import extend_fasta
 from experiments.metaproteomics_explorations import figure5_clustering as clustering
 from experiments.metaproteomics_explorations import figure5_screening as discovery
 from experiments.metaproteomics_explorations import uhgp_clustering_population as population
@@ -14,58 +15,58 @@ from experiments.metaproteomics_explorations import uhgp_clustering_report as cl
 from experiments.metaproteomics_explorations import uhgp_clustering_spectra as clustering_spectra
 
 
-def _owner_frame(path, run, rows):
-    frame = pd.DataFrame(rows, columns=["observation_id", "candidate_id", "sequence", "normalized_sequence"])
-    frame.to_parquet(path, index=False)
-    return {"run": run, "observations": str(path)}
-
-
-def _statuses(path, rows):
-    pd.DataFrame(rows, columns=["observation_id", "candidate_id", "status"]).to_parquet(path, index=False)
-    return {"statuses": str(path)}
-
-
-def test_retention_requires_every_discovery_owner_and_excludes_heldout_evidence(tmp_path):
-    runs = [
-        _owner_frame(
-            tmp_path / "discovery.parquet",
-            "discovery",
-            [
-                ("d1", "shared", "PEPTLDEK", "PEPTIDEK"),
-                ("d2", "shared", "PEPTIDEK", "PEPTIDEK"),
-                ("d3", "hit", "ACDEFGK", "ACDEFGK"),
-                ("d4", "hit", "ACDEFGK", "ACDEFGK"),
-                ("d5", "invalid", "MACKRKR", "MACKRKR"),
-            ],
-        ),
-        _owner_frame(tmp_path / "heldout.parquet", "heldout", [("h1", "shared", "PEPTIDEK", "PEPTIDEK")]),
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_path, reverse):
+    records = [
+        ("shared", "ACDEFGHLMNPQRST", "ACDEFGHLMNPQRST", "ACDEFGHLMNPQRST"),
+        ("shared", "ACDEFGHIMNPQRST", "ACDEFGHIMNPQRST", "ACDEFGHIMNPQRST"),
+        ("bag_hit", "ACDEFGHIMNPQRSN", "ACDEFGHIMNPQRSN", "ACDEF[GHIMNP]QRSN"),
+        ("bag_hit", "ACDEFGHIMNPQRSN", "ACDEFGHIMNPQRSN", "ACDEFGHIMNPQRSN"),
+        ("deamidated", "PEPTDDEK", "PEPTDDEK", "PEPTDDEK"),
+        ("cam", "PEPCIDE", "PEP[Carbamidomethyl@C]IDE", "PEPCIDE"),
+        ("novel", "VVVVVVVK", "VVVVVVVK", "VVVVVVVK"),
     ]
-    screens = {
-        "discovery": _statuses(
-            tmp_path / "discovery-status.parquet",
-            [
-                ("d1", "shared", "complete_no_hit"),
-                ("d2", "shared", "complete_no_hit"),
-                ("d3", "hit", "complete_no_hit"),
-                ("d4", "hit", "complete_hit"),
-                ("d5", "invalid", "invalid"),
-            ],
-        ),
-        "heldout": _statuses(tmp_path / "heldout-status.parquet", [("h1", "shared", "complete_hit")]),
+    if reverse:
+        records.reverse()
+    runs, predictions = [], {}
+    for run, values in [
+        ("discovery", records),
+        ("heldout", [("shared", "ACDEFGHIMNPQRST", "ACDEFGHIMNPQRST", "ACDEF[GHIMNP]QRST")]),
+    ]:
+        frame = pd.DataFrame(values, columns=["candidate_id", "sequence", "modified", "bags"])
+        frame["normalized_sequence"] = frame["sequence"].str.replace("L", "I")
+        frame[extend_fasta.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = frame["sequence"]
+        frame[extend_fasta.PREDICTION_COLUMN_PEPTIDE_MODIFIED] = frame["modified"]
+        frame[extend_fasta.PREDICTION_COLUMN_BAGS] = frame["bags"]
+        frame[extend_fasta.PREDICTION_COLUMN_SCORE] = 0.95
+        observations = tmp_path / f"{run}.parquet"
+        frame.to_parquet(observations, index=False)
+        runs.append({"run": run, "observations": str(observations)})
+        predictions[run] = tmp_path / f"{run}.csv"
+        frame.to_csv(predictions[run], index=False)
+    fasta = {
+        "shared_bag": "ACDEFPNMIHGQRST",
+        "bag_hit": "ACDEFPNMIHGQRSN",
+        "deamidated": "PEPTNNEK",
+        "cam": "PEPCGIDE",
     }
-    selected = discovery.population_candidates(runs, screens, {"discovery"}).set_index("candidate_id")
+    options = extend_fasta.FilterOptions(score_min=0.9)
+    selected, stats = discovery.population_candidates(runs, predictions, {"discovery"}, fasta, options)
+    selected = selected.set_index("candidate_id")
+    assert stats.rows_total == len(records) == selected.observation_count.sum()
+    assert (stats.match_exact, stats.match_bag, stats.match_mass_equiv, stats.appended) == (0, 1, 2, 2)
+    assert stats.appended == selected.retained.sum()
     assert selected.loc["shared", "retained"]
     assert selected.loc["shared", "observation_count"] == 2
-    assert json.loads(selected.loc["shared", "literal_sequences"]) == ["PEPTIDEK", "PEPTLDEK"]
-    assert not selected.loc["hit", "retained"]
-    assert not selected.loc["invalid", "retained"]
-    pooled = discovery.population_candidates(runs, screens, {"discovery", "heldout"}).set_index("candidate_id")
+    assert json.loads(selected.loc["shared", "literal_sequences"]) == ["ACDEFGHIMNPQRST", "ACDEFGHLMNPQRST"]
+    assert selected.loc["novel", "retained"]
+    assert not selected.loc[["bag_hit", "deamidated", "cam"], "retained"].any()
+    pooled, pooled_stats = discovery.population_candidates(runs, predictions, {"discovery", "heldout"}, fasta, options)
+    pooled = pooled.set_index("candidate_id")
+    assert pooled_stats.rows_total == len(records) + 1 == pooled.observation_count.sum()
+    assert pooled_stats.appended == pooled.retained.sum() == 1
     assert not pooled.loc["shared", "retained"]
-    states = pd.read_parquet(screens["discovery"]["statuses"])
-    states.loc[0, "status"] = "incomplete"
-    partial = _statuses(tmp_path / "partial.parquet", states.to_dict("records"))
-    with pytest.raises(ValueError, match="Incomplete"):
-        discovery.population_candidates(runs, {**screens, "discovery": partial}, {"discovery"})
+    assert pooled.loc["shared", "observation_count"] == 3
 
 
 def _pooled_row(arm="augmented", *, probability="0.99"):
@@ -125,8 +126,8 @@ def test_fresh_pooled_projection_keeps_qualifying_native_owners(tmp_path, case):
     peptides = pd.read_parquet(output / "peptides.parquet")
     assert counts == {"AN+": int(not empty), "AN-": int(not empty)}
     assert totals == {"union_norms": int(not empty), "appended_norms": int(not empty)}
-    assert pq.read_schema(output / "observations.parquet") == population.OBS_SCHEMA
-    assert pq.read_schema(output / "assignments.parquet") == population.ASSIGN_SCHEMA
+    assert pq.read_schema(output / "observations.parquet") == population.OBSERVATION_SCHEMA
+    assert pq.read_schema(output / "assignments.parquet") == population.ASSIGNMENT_SCHEMA
     assert pq.read_schema(output / "peptides.parquet") == population.PEPTIDE_SCHEMA
     if empty:
         assert observations.empty
@@ -224,3 +225,42 @@ def test_publication_example_uses_complete_peptide_evidence_after_shard_merge(
     assert (
         clustering_report.select_validation_example(clustering_report._read_examples(merged), peptides) == examples[1]
     )
+
+
+@pytest.mark.parametrize(
+    ("run", "expected"),
+    [
+        (None, {"primary", "alternative", "other_hypothesis"}),
+        ("run1", {"primary", "alternative", "other_hypothesis"}),
+        ("run2", set()),
+    ],
+)
+def test_reference_backcheck_covers_all_accepted_appended_hypotheses(tmp_path, run, expected):
+    population = tmp_path / "population"
+    population.mkdir()
+    common = {
+        "run": "run1",
+        "scan": 1,
+        "arm": "AN+",
+        "accepted": True,
+        "appended_assignment": True,
+        "primary_appended_assignment": False,
+    }
+    rows = [
+        common | {"observation_id": "primary", "norm": "PEPTIDEK", "primary_appended_assignment": True},
+        common | {"observation_id": "alternative", "norm": "ACDEFGK", "scan": 2},
+        common | {"observation_id": "other_hypothesis", "norm": "EDITPEPK"},
+        common | {"observation_id": "reference_only", "norm": "PEPTIDEK", "appended_assignment": False},
+        common | {"observation_id": "unaccepted", "norm": "ACDEFGK", "accepted": False},
+        common | {"observation_id": "standard", "norm": "ACDEFGK", "arm": "AN-"},
+    ]
+    pd.DataFrame(rows).to_parquet(population / "observations.parquet", index=False)
+
+    actual = clustering_spectra.accepted_appended_observations(tmp_path, run=run)
+    assert set(actual.observation_id) == expected
+    projected = clustering_spectra.accepted_appended_observations(tmp_path, columns=["observation_id"], run=run)
+    assert list(projected) == ["observation_id"]
+    assert set(projected.observation_id) == expected
+    if expected:
+        assert actual.loc[actual.norm.eq("ACDEFGK"), "observation_id"].tolist() == ["alternative"]
+        assert actual.loc[actual.scan.eq(1), "observation_id"].tolist() == ["primary", "other_hypothesis"]

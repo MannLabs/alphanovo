@@ -1,4 +1,12 @@
-"""Native reference digestion with intact, non-protein-terminal AlphaNovo inputs."""
+"""Read the complete AlphaNovo peptide forms actually offered by MSFragger.
+
+Appended entries represent whole peptides rather than proteins to digest. The
+shared search adapter therefore preserves internal cleavage sites and leading
+methionines while withholding protein-terminal modifications. This module reads
+its exported sequences, modification positions and masses and associates each
+form with its complete appended peptide. Those forms define eligible AlphaNovo
+assignments and the candidates used for held-out recovery comparisons.
+"""
 
 import json
 from collections.abc import Iterator
@@ -6,29 +14,13 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
-import typer
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations.validation import require as _require
 from scripts.dda_search import peptide_inputs
 
-app = typer.Typer(add_completion=False)
 BOUNDARY = peptide_inputs.BOUNDARY
-NATIVE_ADAPTER = peptide_inputs.ADAPTER_SOURCE
-NATIVE_DIGEST_EXPORTER = Path(__file__).with_name("NativeSearchSpace.java")
-REFERENCE_COMPONENT = Path("provenance/intact_search/REFERENCE_COMPONENT.json")
-POLICY = {
-    "search_type": "DDA/FragPipe",
-    "digestion": "native reference digestion unchanged; intact AlphaNovo targets and decoys ignore internal cleavage sites and missed-cleavage limits; both use native length and bare-residue mass bounds before water and modifications",
-    "artificial_n_boundary": "XK: nonsearchable unknown residue followed by an enzymatic K boundary",
-    "artificial_c_boundary": "AlphaNovo entry end bounds the intact peptide, not a biological protein terminus",
-    "candidate_terminal_chemistry": "no protein-N-terminal acetylation or initiator-methionine clipping",
-    "decoys": "Philosopher on unencoded additions, then identical XK encoding on targets and decoys",
-    "reference": "reuse the existing common reference target and target-decoy components unchanged",
-    "deduplication": "native engine peptide/form deduplication with exact intact parent occurrences retained",
-    "counting": "accepted observations first; reference/shared precedence, AN-only, explicit unresolved; AlphaNovo support requires an offered intact form, never a substring accession",
-}
 PRODUCT_SCHEMA = pa.schema(
     [
         ("candidate_id", pa.string()),
@@ -49,19 +41,19 @@ PRODUCT_SCHEMA = pa.schema(
 
 
 def searchable_product_forms(product: dict, settings: screen.ScreenSettings) -> Iterator[screen.ReferenceForm]:
-    """Yield native-engine-permitted forms without granting artificial terminal chemistry.
+    """Yield the modified forms offered for one complete appended AlphaNovo peptide.
 
     Parameters
     ----------
     product : dict
-        Bound native searchable-product row with one-based oxidation-site lists.
+        Search-export record containing the peptide and one-based oxidation positions.
     settings : ScreenSettings
-        Frozen package chemistry used for final spectrum verification.
+        Configured chemistry used for the spectrum comparisons.
 
     Yields
     ------
     ReferenceForm
-        Parent-linked forms actually enumerated by the search engine.
+        Complete appended peptide forms actually enumerated by MSFragger.
     """
     if not product["searchable"]:
         return
@@ -81,7 +73,7 @@ def searchable_product_forms(product: dict, settings: screen.ScreenSettings) -> 
         form = screen.ReferenceForm(
             product["candidate_id"],
             product["sequence"],
-            ";".join(screen.OXIDATION for _ in sites),
+            ";".join(screen.OXIDATION_MODIFICATION for _ in sites),
             ";".join(str(site) for site in sites),
             int(product["parent_start0"]),
             int(product["parent_end0"]),
@@ -163,7 +155,3 @@ def _native_products(path: Path, candidates: pd.DataFrame) -> tuple[list[dict], 
         "target_parent_products": len(rows),
         "count_scope": "addition-only native index; not additive with reference unique peptide/form counts",
     }
-
-
-if __name__ == "__main__":
-    app()

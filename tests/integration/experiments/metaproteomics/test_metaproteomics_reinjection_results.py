@@ -14,7 +14,6 @@ from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations.reinjection_results import (
     QUERY_SCHEMA,
     FormIndex,
-    _cache_binding,
     candidate_recovery,
     combine_states,
     comparison_counts,
@@ -36,7 +35,10 @@ def intact_product():
         masses = [
             screen.form_neutral_mass(
                 screen.ReferenceForm(
-                    protein, sequence, ";".join(screen.OXIDATION for _ in sites), ";".join(str(site) for site in sites)
+                    protein,
+                    sequence,
+                    ";".join(screen.OXIDATION_MODIFICATION for _ in sites),
+                    ";".join(str(site) for site in sites),
                 )
             )
             for sites in oxidation_sites
@@ -68,7 +70,7 @@ def form_index(tmp_path):
         path = tmp_path / f"forms_{len(opened)}.parquet"
         descriptor = results._write_pool_relation(
             results._form_rows(forms, settings),
-            results.FORM_SCHEMA,
+            results.PEPTIDE_FORM_SCHEMA,
             "neutral_mass",
             path,
             memory_bytes=64 * 1024**2,
@@ -276,6 +278,7 @@ def test_gain_same_spectrum_and_elsewhere_are_distinct_nontransitive_flags():
         ]
     )
     frame["recovery_state"] = "complete_no_hit"
+    frame["appended_assignment"] = frame.arm.eq("augmented")
     frame.loc[frame.normalized_sequence.eq("C"), "recovery_state"] = "invalid"
     result = comparison_counts(frame, "A")
     assert result["gains_with_compatible_an_minus"] == 2
@@ -327,35 +330,39 @@ def test_form_index_preserves_direct_witnesses_at_precursor_boundaries(tmp_path,
             limited.close()
         owner_rows = [
             {
-                "owner_key": results._owner_key("exact"),
+                "owner_key": 0 if reference == "AN-:0" else 1,
                 "reference_id": reference,
                 "run": run,
                 "scan": scan,
                 "observation_id": owner,
             }
             for reference, run, scan, owner in (
-                ("exact", "run", 1, "same"),
-                ("exact", "elsewhere", 2, "other"),
+                ("AN-:0", "run", 1, "same"),
+                ("AN-:0", "elsewhere", 2, "other"),
                 ("foreign", "foreign_run", 3, "not_an_owner"),
             )
         ]
         descriptor = results._write_pool_relation(
-            owner_rows, results.MINUS_OWNER_SCHEMA, "owner_key", tmp_path / "owners.parquet", memory_bytes=64 * 1024**2
+            owner_rows,
+            results.REFERENCE_ONLY_MATCH_SCHEMA,
+            "owner_key",
+            tmp_path / "owners.parquet",
+            memory_bytes=64 * 1024**2,
         )
         owners = results._open_pool_file(descriptor, 64 * 1024**2)
         try:
-            assert set(results._minus_form_owners(owners, "exact", 64 * 1024**2)) == {
+            assert set(results._minus_form_owners(owners, "AN-:0", 64 * 1024**2)) == {
                 ("run", 1, "same"),
                 ("elsewhere", 2, "other"),
             }
             with pytest.raises(MemoryError, match="alternative owners"):
-                results._minus_form_owners(owners, "exact", descriptor["cache_reservation"])
+                results._minus_form_owners(owners, "AN-:0", descriptor["cache_reservation"])
         finally:
             owners.close()
 
 
 def test_form_index_preserves_modification_bridge_outside_rewrite_graph(form_index):
-    source = screen.ReferenceForm("source", "SAAAAAAK", screen.ACETYL, "0", protein_nterm=True)
+    source = screen.ReferenceForm("source", "SAAAAAAK", screen.ACETYLATION_MODIFICATION, "0", protein_nterm=True)
     peaks = np.unique(np.concatenate(list(screen._fragments(source.sequence, source.mods, source.mod_sites).values())))
     observation = screen.ScreenObservation(
         "owned",
@@ -445,6 +452,11 @@ def assessed_partition_fixture(tmp_path, block_size):
                 }
             )
     assessed = pd.DataFrame(rows)
+    reference_only = assessed.iloc[:1].copy()
+    reference_only["observation_id"] = "A:reference:0"
+    reference_only["appended_assignment"] = False
+    reference_only["reference_state"] = "not_assessed"
+    assessed = pd.concat([assessed, reference_only], ignore_index=True)
     original = assessed.drop(
         columns=[
             "reference_state",
@@ -475,6 +487,9 @@ def test_assessment_blocks_preserve_observation_specific_explanations_and_gain_c
         original.iloc[::-1], [(number, table.iloc[::-1]) for number, table in reversed(parts)], ownership, blocks
     )
     by_owner = result.set_index("observation_id")
+    pd.testing.assert_frame_equal(
+        result[list(original.columns)].reset_index(drop=True), original.iloc[::-1].reset_index(drop=True)
+    )
     for fold in ("A", "B"):
         assert [by_owner.loc[f"{fold}:run:{i}", "reference_state"] for i in range(4)] == [
             "complete_hit",
@@ -486,16 +501,31 @@ def test_assessment_blocks_preserve_observation_specific_explanations_and_gain_c
         assert by_owner.loc[f"{fold}:run:2", "elsewhere_alternative"]
     assert conventional_summary(result, "A")["gains"] == 2
     assert conventional_summary(result, "A")["losses"] == 0
-    assert by_owner.loc["A:standard:0", "reference_state"] == "incomplete"
+    assert by_owner.loc["A:standard:0", "reference_state"] == "not_assessed"
+    assert by_owner.loc["A:reference:0", "reference_state"] == "not_assessed"
+    assert by_owner.loc["A:reference:0", "comparison_state"] == "complete_hit"
 
 
 @pytest.mark.parametrize(
-    "corruption", ["missing_partition", "duplicate_partition", "missing_owner", "duplicate_owner", "changed_fold"]
+    "corruption",
+    [
+        "missing_partition",
+        "duplicate_partition",
+        "missing_owner",
+        "duplicate_owner",
+        "skipped_appended_reference",
+        "assessed_reference_only",
+    ],
 )
 def test_assessment_merge_cannot_complete_with_partial_or_cross_fold_evidence(tmp_path, corruption):
     original, parts, ownership, blocks = assessed_partition_fixture(tmp_path, 4)
     nonempty = next(i for i, (_, table) in enumerate(parts) if not table.empty)
     number, table = parts[nonempty]
+    if corruption == "skipped_appended_reference":
+        table.loc[table.appended_assignment, "reference_state"] = "not_assessed"
+    elif corruption == "assessed_reference_only":
+        number, table = next((number, table) for number, table in parts if (~table.appended_assignment).any())
+        table.loc[~table.appended_assignment, "reference_state"] = "complete_no_hit"
     if corruption == "missing_partition":
         parts.pop()
     elif corruption == "duplicate_partition":
@@ -504,8 +534,6 @@ def test_assessment_merge_cannot_complete_with_partial_or_cross_fold_evidence(tm
         parts[nonempty] = (number, table.iloc[1:])
     elif corruption == "duplicate_owner":
         parts[nonempty] = (number, pd.concat([table, table.iloc[:1]], ignore_index=True))
-    else:
-        table.loc[table.index[0], "fold"] = "wrong-fold"
     with pytest.raises(ValueError):
         merge_assessment_rows(original, parts, ownership, blocks)
 
@@ -524,12 +552,7 @@ def test_assessment_cache_uses_accepted_psms_not_discovery_eligibility(tmp_path)
     path = tmp_path / "accepted.parquet"
     observations.to_parquet(path, row_group_size=2, index=False)
     scans = results._cache_scans(path, "r")
-    sources = {"runs": [{"run": "r", "mzml": "source.mzML"}]}
-    binding = _cache_binding(sources, "accepted.json", observations, "r")
-    assert results._cache_scan_binding(sources, "accepted.json", scans, "r") == binding
     assert scans == {1, 4}
-    assert binding["observations"] == 2
-    assert binding["scans"] == [1, 4]
 
 
 def test_mass_blocks_are_global_contiguous_and_ties_have_stable_owners(tmp_path):

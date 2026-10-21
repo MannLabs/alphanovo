@@ -9,13 +9,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
-_TAXID_TOKEN = re.compile(r"(?<!\S)TaxID=(\S*)")
-_LINEAGE_CACHE_SIZE = 65_536
+TAXONOMY_RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
+_TAXONOMY_ID_PATTERN = re.compile(r"(?<!\S)TaxID=(\S*)")
+_LINEAGE_CACHE_SIZE_TAXA = 65_536
 
 
 @dataclass
-class _Taxonomy:
+class Taxonomy:
     parent: dict[int, int]
     rank: dict[int, str]
     name: dict[int, str]
@@ -40,7 +40,7 @@ class _Taxonomy:
         return None
 
 
-def _load_taxonomy(nodes: Path, names: Path) -> _Taxonomy:
+def load_taxonomy(nodes: Path, names: Path) -> Taxonomy:
     """Keep parent links and only the scientific names used in the seven rank columns."""
     parent: dict[int, int] = {}
     rank: dict[int, str] = {}
@@ -58,7 +58,7 @@ def _load_taxonomy(nodes: Path, names: Path) -> _Taxonomy:
                 raise ValueError(msg)
             parent[taxid] = parent_taxid
             output_rank = "domain" if ncbi_rank == "superkingdom" else ncbi_rank
-            if output_rank in RANKS:
+            if output_rank in TAXONOMY_RANKS:
                 rank[taxid] = output_rank
     scientific_names: dict[int, str] = {}
     with names.open("r", encoding="utf-8") as handle:
@@ -76,12 +76,12 @@ def _load_taxonomy(nodes: Path, names: Path) -> _Taxonomy:
                     msg = f"Missing or conflicting scientific name at {names}:{line_number}"
                     raise ValueError(msg)
                 scientific_names[taxid] = name
-    return _Taxonomy(parent, rank, scientific_names)
+    return Taxonomy(parent, rank, scientific_names)
 
 
-def _uniref_taxid(header: str) -> int:
+def uniref_taxonomy_id(header: str) -> int:
     """Require one positive integer cluster TaxID token on every matching entry."""
-    tokens = _TAXID_TOKEN.findall(header)
+    tokens = _TAXONOMY_ID_PATTERN.findall(header)
     if len(tokens) != 1 or not tokens[0].isascii() or not tokens[0].isdigit() or int(tokens[0]) <= 0:
         msg = f"Matching UniRef header must contain exactly one positive integer TaxID: {header!r}"
         raise ValueError(msg)

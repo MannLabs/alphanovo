@@ -31,7 +31,7 @@ from alphanovo.utils.figures.colors import BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.metaproteomics_explorations.figure5_composition import COHORT_GROUPS
 from experiments.metaproteomics_explorations.manuscript import (
-    BODY_PT,
+    BODY_FONT_SIZE_PT,
     DOUBLE_COLUMN_MM,
     MAX_FIGURE_HEIGHT_MM,
     manuscript_style,
@@ -48,7 +48,7 @@ SOURCE_GROUPS = (
     ("eukaryota", "Other eukaryotes"),
     ("unresolved", "Unresolved"),
 )
-SVG = "{http://www.w3.org/2000/svg}"
+SVG_NAMESPACE_TAG = "{http://www.w3.org/2000/svg}"
 
 
 TREE_RANKS = ["phylum", "genus", "species"]
@@ -102,10 +102,10 @@ TREE_FIT_TOLERANCE = 0.002
 TREE_FIT_FILL = 0.985
 
 
-TREE_GAP_DEG = 22.0
+TREE_GAP_DEGREES = 22.0
 
 
-TREE_RANK_LABEL_DEG = 90.0
+TREE_RANK_LABEL_DEGREES = 90.0
 
 
 _QUALITATIVE_COLORS = BasePalettes.get("qualitative", n=9)
@@ -144,7 +144,7 @@ def _text_extent_mm(text: str, point_size: float, linespacing: float) -> tuple[f
     return (box.width / dpi / inches_per_mm, box.height / dpi / inches_per_mm)
 
 
-OVERVIEW_FOOTER_PAD_MM = BODY_PT * 25.4 / 72.0 / 5
+OVERVIEW_FOOTER_PAD_MM = BODY_FONT_SIZE_PT * 25.4 / 72.0 / 5
 
 
 SCHEMATIC_STAGES = ("Donor", "Stool", "Digest", "LC-MS/MS")
@@ -160,7 +160,7 @@ SCHEMATIC_VARIANT_ALPHA = 0.1
 FOOD_DISPLAY_LIMIT = 12
 
 
-def _fmt(n: float) -> str:
+def _format_count(n: float) -> str:
     if n >= 1000000.0:
         return f"{n / 1000000.0:.1f}M"
     if n >= 1000.0:
@@ -345,9 +345,9 @@ def _tree_leaf_label(leaf: TaxonNode, *, counts_first: bool = False) -> str:
 def _place_tree(root: TaxonNode, geometry: TreeGeometry) -> float:
     """Assign equal leaf slots, descendant angular bounds and rank radii."""
     leaves = _tree_leaves(root)
-    slot_deg = (360.0 - TREE_GAP_DEG) / len(leaves)
+    slot_deg = (360.0 - TREE_GAP_DEGREES) / len(leaves)
     slot = np.deg2rad(slot_deg)
-    first = 90.0 - TREE_GAP_DEG / 2.0
+    first = 90.0 - TREE_GAP_DEGREES / 2.0
     for index, leaf in enumerate(leaves):
         leaf.theta = np.deg2rad(first - (index + 0.5) * slot_deg)
         leaf.theta_min = leaf.theta - slot / 2.0
@@ -528,7 +528,7 @@ def _annotate_tree_ranks(ax: mpl.axes.Axes, geometry: TreeGeometry, label_pt: fl
     """Name each rank boundary in the 12 o'clock wedge, which carries no sectors."""
     for rank in TREE_RANKS:
         ax.text(
-            np.deg2rad(TREE_RANK_LABEL_DEG),
+            np.deg2rad(TREE_RANK_LABEL_DEGREES),
             geometry.rings[rank],
             rank.capitalize(),
             ha="center",
@@ -637,7 +637,7 @@ def _taxonomy_group_handles(root: TaxonNode) -> list[Patch]:
             Patch(
                 facecolor=colors[node.name],
                 edgecolor="none",
-                label=f"{group} · {_display_taxon(node.name)}  {_fmt(node.n_peptides)}",
+                label=f"{group} · {_display_taxon(node.name)}  {_format_count(node.n_peptides)}",
             )
         )
     handles.append(Patch(facecolor=TREE_POOLED_FILL, edgecolor="none", label="pooled remainder"))
@@ -833,7 +833,7 @@ def _draw_composition_distance(ax: mpl.axes.Axes, pairs: pd.DataFrame) -> None:
     ax.yaxis.set_major_locator(mticker.MultipleLocator(0.2))
     ax.yaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.1f}"))
     ax.set_xlabel("")
-    ax.set_ylabel("Bray\u2013Curtis distance", fontsize=PT, labelpad=2)
+    ax.set_ylabel("Bray\u2013Curtis distance", fontsize=BODY_FONT_SIZE_PT, labelpad=2)
     ax.set_xticks(range(len(group_order)), ["Tech.", "Workflow", "Intra", "Inter"])
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
@@ -945,13 +945,20 @@ def _workflow(fig: plt.Figure, panel: tuple, runs: dict[str, int]) -> None:
     positions = np.linspace(5.8, width - 4.1, len(SCHEMATIC_STAGES))
     labels = (*SCHEMATIC_STAGES[:-1], "LC-MS/\nMS")
     for x, name in zip(positions, labels, strict=True):
-        ax.text(x, height - 4.4, name, ha="center", va="top", fontsize=PT, linespacing=1.05, color=INK)
+        ax.text(x, height - 4.4, name, ha="center", va="top", fontsize=BODY_FONT_SIZE_PT, linespacing=1.05, color=INK)
     radius, branch_offset = 0.75, 1.35
     pitch = (height - 12.6) / len(COHORT_GROUPS)
     for row, (_, label) in enumerate(COHORT_GROUPS):
         branch = SCHEMATIC_BRANCH[label]
         centre = height - (13.9 + row * pitch)
-        ax.text(0.35, height - 9.8 - row * pitch, f"{label} · n = {runs[label]}", va="top", fontsize=PT, color=INK)
+        ax.text(
+            0.35,
+            height - 9.8 - row * pitch,
+            f"{label} · n = {runs[label]}",
+            va="top",
+            fontsize=BODY_FONT_SIZE_PT,
+            color=INK,
+        )
         pad = 0.25
         ax.add_patch(
             FancyBboxPatch(
@@ -982,7 +989,7 @@ def _workflow(fig: plt.Figure, panel: tuple, runs: dict[str, int]) -> None:
                         )
             for offset in offsets:
                 icon(ax, x, centre + offset, radius, radius)
-    ax.text(0.35, 0.3, "n = acquisitions", va="bottom", fontsize=PT, color=INK)
+    ax.text(0.35, 0.3, "n = acquisitions", va="bottom", fontsize=BODY_FONT_SIZE_PT, color=INK)
 
 
 def _composition(fig: plt.Figure, panel: tuple, pairs: pd.DataFrame, coverage: pd.Series) -> None:
@@ -999,7 +1006,7 @@ def _composition(fig: plt.Figure, panel: tuple, pairs: pd.DataFrame, coverage: p
         "Normalized within genus-assigned PSMs\n"
         f"Coverage: {100 * coverage.min():.1f}\u2013{coverage.max():.1%} of all accepted PSMs",
         va="bottom",
-        fontsize=PT,
+        fontsize=BODY_FONT_SIZE_PT,
         linespacing=1.05,
         color=INK,
     )
@@ -1031,7 +1038,6 @@ def _species_row_label(name: str) -> str:
     return f"{initial} {_display_taxon(epithet)}"
 
 
-PT = plot_settings.font_sizes["small"]
 BLUE = ASSIGNMENT_ALPHANOVO_FILL
 GREY = ASSIGNMENT_BASIS_FILL
 INK = TREE_INK
@@ -1059,7 +1065,7 @@ def _title(fig: plt.Figure, panel: tuple, text: str) -> None:
         return
     x, top, _, _ = panel
     width, height = fig.get_size_inches() * 25.4
-    fig.text((x + 3) / width, 1 - (top + 0.35) / height, text, va="top", fontsize=PT, color=INK)
+    fig.text((x + 3) / width, 1 - (top + 0.35) / height, text, va="top", fontsize=BODY_FONT_SIZE_PT, color=INK)
 
 
 def _heldout(fig: plt.Figure, panel: tuple, yields: dict) -> None:
@@ -1071,10 +1077,17 @@ def _heldout(fig: plt.Figure, panel: tuple, yields: dict) -> None:
     inset, row_height = (8.5, (height - 4) / 13)
     span = (width - 0.7 - inset) / 3
     for column, (fold, injections) in enumerate((("A", "1/4/7/10"), ("B", "2/5/8/11"), ("C", "3/6/9/12"))):
-        ax.text(inset + (column + 0.5) * span, 0, fold + "\n" + injections, ha="center", va="top", fontsize=PT)
+        ax.text(
+            inset + (column + 0.5) * span,
+            0,
+            fold + "\n" + injections,
+            ha="center",
+            va="top",
+            fontsize=BODY_FONT_SIZE_PT,
+        )
     for row, fold in enumerate("ABC"):
         y = 5 + row * row_height
-        ax.text(0, y + row_height / 2, f"Split {fold}", va="center", fontsize=PT)
+        ax.text(0, y + row_height / 2, f"Split {fold}", va="center", fontsize=BODY_FONT_SIZE_PT)
         for column in range(3):
             ax.add_patch(
                 Rectangle(
@@ -1093,34 +1106,49 @@ def _heldout(fig: plt.Figure, panel: tuple, yields: dict) -> None:
                 "S" if row == column else "R",
                 ha="center",
                 va="center",
-                fontsize=PT,
+                fontsize=BODY_FONT_SIZE_PT,
             )
     note = "R: Reference building (8 injections)\nS: Search (4 injections)"
     note_top = 5 + 3 * row_height + 0.5
-    line_height = _text_extent_mm("Hg", PT, 1)[1]
-    ax.text(0, note_top, note, va="top", fontsize=PT)
-    bar_top = note_top + _text_extent_mm(note, PT, 1)[1] + 2 * line_height
+    line_height = _text_extent_mm("Hg", BODY_FONT_SIZE_PT, 1)[1]
+    ax.text(0, note_top, note, va="top", fontsize=BODY_FONT_SIZE_PT)
+    bar_top = note_top + _text_extent_mm(note, BODY_FONT_SIZE_PT, 1)[1] + 2 * line_height
     bar_bottom = height - 4 - 3 * line_height
     bar_pitch = (bar_bottom - bar_top) / 3
     maximum = max(100, *(row["yield_percent"] or 0 for row in yields["per_fold"]))
     for number, row in enumerate(sorted(yields["per_fold"], key=lambda value: value["fold"])):
         y = bar_top + (number + 0.5) * bar_pitch
-        ax.text(0, y, f"Split {row['fold']}", va="center", fontsize=PT)
+        ax.text(0, y, f"Split {row['fold']}", va="center", fontsize=BODY_FONT_SIZE_PT)
         value = row["yield_percent"]
         if value is None:
-            ax.text(inset, y, "Undefined (denominator 0)", va="center", fontsize=PT)
+            ax.text(inset, y, "Undefined (denominator 0)", va="center", fontsize=BODY_FONT_SIZE_PT)
         else:
             length = value / maximum * (width - 0.7 - inset)
             ax.barh(y, length, left=inset, height=bar_pitch * 0.55, color=BLUE)
-            ax.text(inset + length / 2, y, f"{value:.1f}%", va="center", ha="center", color="white", fontsize=PT)
+            ax.text(
+                inset + length / 2,
+                y,
+                f"{value:.1f}%",
+                va="center",
+                ha="center",
+                color="white",
+                fontsize=BODY_FONT_SIZE_PT,
+            )
     line = inset + 100 / maximum * (width - 0.7 - inset)
     ax.plot([line, line], [bar_top, bar_bottom], color=INK, linestyle="--", linewidth=plot_settings.linewidths["small"])
-    ax.text((width - 0.7) / 2, height - 4, "AN-only group yield / all-12 (%)", ha="center", va="bottom", fontsize=PT)
+    ax.text(
+        (width - 0.7) / 2,
+        height - 4,
+        "AN-only group yield / all-12 (%)",
+        ha="center",
+        va="bottom",
+        fontsize=BODY_FONT_SIZE_PT,
+    )
 
 
 def _assignment_row_geometry(height: float) -> tuple[float, float]:
     row_height = (height - 4) / 2
-    label_height = _text_extent_mm("Hg", PT, 1)[1]
+    label_height = _text_extent_mm("Hg", BODY_FONT_SIZE_PT, 1)[1]
     clearance = label_height / 4
     gaps = (0.28 * row_height - label_height - 1.2, 0.32 * row_height - 2.4, 0.4 * row_height - label_height - 1.6)
     if not math.isfinite(row_height) or min(gaps) < clearance:
@@ -1137,7 +1165,7 @@ def _assignment_scale(ax: plt.Axes, geometry: tuple[float, float, float], maximu
         (inset + span / 2, units, "center"),
         (inset + span, str(maximum), "right"),
     ):
-        ax.text(x, tick_top, text, va="top", ha=anchor, fontsize=PT)
+        ax.text(x, tick_top, text, va="top", ha=anchor, fontsize=BODY_FONT_SIZE_PT)
 
 
 def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
@@ -1171,12 +1199,17 @@ def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
         change = (
             None if rows["AN\u2212"]["total"] == 0 else 100 * (rows["AN+"]["total"] / rows["AN\u2212"]["total"] - 1)
         )
-        ax.text(0, top, heading, va="top", fontsize=PT)
+        ax.text(0, top, heading, va="top", fontsize=BODY_FONT_SIZE_PT)
         ax.text(
-            width - 0.7, top, "Undefined" if change is None else f"{change:+.1f}%", ha="right", va="top", fontsize=PT
+            width - 0.7,
+            top,
+            "Undefined" if change is None else f"{change:+.1f}%",
+            ha="right",
+            va="top",
+            fontsize=BODY_FONT_SIZE_PT,
         )
         for y, label in ((top + row_height * 0.28, "AN\u2212"), (top + row_height * 0.6, "AN+")):
-            ax.text(0, y, label, va="center", fontsize=PT)
+            ax.text(0, y, label, va="center", fontsize=BODY_FONT_SIZE_PT)
             offset = 0
             for category in columns:
                 count = rows[label][category]
@@ -1205,7 +1238,7 @@ def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
                         f"{count / unit:.2f}{('M' if unit == 1000000.0 else 'k')}",
                         ha="center",
                         va="center",
-                        fontsize=PT,
+                        fontsize=BODY_FONT_SIZE_PT,
                         color="white" if fill == BLUE else INK,
                     )
                 offset += length
@@ -1219,15 +1252,15 @@ def _percentages(fig: plt.Figure, panel: tuple, rows: list[dict], title: str, de
     ax.set(xlim=(0, width - 0.7), ylim=(height - 4, 0))
     ax.set_axis_off()
     pitch = (height - 7) / len(rows)
-    gap = _text_extent_mm("Hg", PT, 1)[1]
-    start = max(_text_extent_mm(row["display"], PT, 1)[0] for row in rows) + gap
-    span = width - 0.7 - start - _text_extent_mm("100.0%", PT, 1)[0] - gap
+    gap = _text_extent_mm("Hg", BODY_FONT_SIZE_PT, 1)[1]
+    start = max(_text_extent_mm(row["display"], BODY_FONT_SIZE_PT, 1)[0] for row in rows) + gap
+    span = width - 0.7 - start - _text_extent_mm("100.0%", BODY_FONT_SIZE_PT, 1)[0] - gap
     if span <= 0:
         raise ValueError("Percentage labels leave no room for bars in the preserved panel")
     for number, row in enumerate(rows):
         y = pitch * (number + 0.35)
         value = 100 * row["count"] / denominator if denominator else 0
-        ax.text(0, y, row["display"], va="center", fontsize=PT)
+        ax.text(0, y, row["display"], va="center", fontsize=BODY_FONT_SIZE_PT)
         ax.barh(y, span * value / 100, left=start, height=min(1.6, pitch * 0.7), color=row["color"])
         ax.text(
             width - 0.7,
@@ -1235,9 +1268,9 @@ def _percentages(fig: plt.Figure, panel: tuple, rows: list[dict], title: str, de
             f"{value:.1f}%" if value >= 0.1 or value == 0 else f"{value:.3f}%",
             ha="right",
             va="center",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
         )
-    ax.text(0, height - 4, f"N = {denominator:,} UniRef hits", va="bottom", fontsize=PT)
+    ax.text(0, height - 4, f"N = {denominator:,} UniRef hits", va="bottom", fontsize=BODY_FONT_SIZE_PT)
 
 
 def _foods(fig: plt.Figure, panel: tuple, rows: list[dict]) -> None:
@@ -1245,10 +1278,10 @@ def _foods(fig: plt.Figure, panel: tuple, rows: list[dict]) -> None:
     _, _, width, height = panel
     _title(fig, panel, "Food-associated AlphaNovo hits")
     selected = sorted(rows, key=lambda row: (-row["appended_peptides"], row["food_name"]))[:FOOD_DISPLAY_LIMIT]
-    gap = _text_extent_mm("Hg", PT, 1)[1]
-    start = max(_text_extent_mm(row["food_name"], PT, 1)[0] for row in selected) + gap
+    gap = _text_extent_mm("Hg", BODY_FONT_SIZE_PT, 1)[1]
+    start = max(_text_extent_mm(row["food_name"], BODY_FONT_SIZE_PT, 1)[0] for row in selected) + gap
     maximum = max(1, *(row["appended_peptides"] for row in selected))
-    count_width = _text_extent_mm(f"{maximum:,}", PT, 1)[0]
+    count_width = _text_extent_mm(f"{maximum:,}", BODY_FONT_SIZE_PT, 1)[0]
     span, rise = width - 0.7, height - 5
     ax = _axes(fig, (0.35, 3.5, span, rise - 3.5), panel)
     ax.set(xlim=(0, span), ylim=(rise - 3.5, 0))
@@ -1259,10 +1292,10 @@ def _foods(fig: plt.Figure, panel: tuple, rows: list[dict]) -> None:
     pitch = (rise - 3.5) / len(selected)
     for index, row in enumerate(selected):
         y = (index + 0.5) * pitch
-        ax.text(0, y, row["food_name"], va="center", fontsize=PT)
+        ax.text(0, y, row["food_name"], va="center", fontsize=BODY_FONT_SIZE_PT)
         count = row["appended_peptides"]
         ax.barh(y, bar_span * count / maximum, left=start, height=min(1.5, pitch * 0.7), color=BLUE)
-        ax.text(span, y, f"{count:,}", ha="right", va="center", fontsize=PT)
+        ax.text(span, y, f"{count:,}", ha="right", va="center", fontsize=BODY_FONT_SIZE_PT)
     x, top, _, _ = panel
     figure_width, figure_height = fig.get_size_inches() * 25.4
     fig.text(
@@ -1270,7 +1303,7 @@ def _foods(fig: plt.Figure, panel: tuple, rows: list[dict]) -> None:
         (figure_height - top - 2.7) / figure_height,
         f"Top {len(selected)} named species",
         va="top",
-        fontsize=PT,
+        fontsize=BODY_FONT_SIZE_PT,
         color=INK,
     )
     fig.text(
@@ -1278,7 +1311,7 @@ def _foods(fig: plt.Figure, panel: tuple, rows: list[dict]) -> None:
         (figure_height - top - height + 0.35) / figure_height,
         "Distinct peptides appended by AlphaNovo",
         va="bottom",
-        fontsize=PT,
+        fontsize=BODY_FONT_SIZE_PT,
         color=INK,
     )
 
@@ -1288,7 +1321,9 @@ def _taxonomy(fig: plt.Figure, panel: tuple, micro: pd.DataFrame) -> None:
     _title(fig, panel, "Common NCBI taxonomy")
     ax = _axes(fig, (0.35, 6.3, width - 0.7, height - 10), panel, polar=True)
     root = _build_taxonomy_tree(micro)
-    _draw_taxonomy_tree(ax, root, micro, label_pt=PT, hub_text=f"Phylum identified\n{root.n_peptides:,} peptides")
+    _draw_taxonomy_tree(
+        ax, root, micro, label_pt=BODY_FONT_SIZE_PT, hub_text=f"Phylum identified\n{root.n_peptides:,} peptides"
+    )
     _add_tree_phylum_key(fig, panel, root)
     x, top, _, _ = panel
     figure_width, figure_height = fig.get_size_inches() * 25.4
@@ -1298,7 +1333,7 @@ def _taxonomy(fig: plt.Figure, panel: tuple, micro: pd.DataFrame) -> None:
         "Rim distinct peptide counts within AN+: reference-only | AlphaNovo-appended",
         ha="center",
         va="bottom",
-        fontsize=PT,
+        fontsize=BODY_FONT_SIZE_PT,
         color=INK,
     )
 
@@ -1451,8 +1486,8 @@ def _letter_layer(fig: plt.Figure, positions: dict[str, tuple], stem: Path, *, b
 
 def _group_letters(path: Path) -> None:
     tree = etree.parse(str(path))
-    layer = etree.Element(SVG + "g", id="assembly-lettering")
-    for node in list(tree.getroot().iter(SVG + "g")):
+    layer = etree.Element(SVG_NAMESPACE_TAG + "g", id="assembly-lettering")
+    for node in list(tree.getroot().iter(SVG_NAMESPACE_TAG + "g")):
         if (node.get("id") or "").startswith("assembly-letter:"):
             node.getparent().remove(node)
             layer.append(node)
@@ -1555,7 +1590,13 @@ def _legend(micro: pd.DataFrame, output: Path, svg_renderer: Path) -> dict:
         *_workflow_handles(),
     ]
     legend = fig.legend(
-        handles=handles, loc="upper center", ncol=1, frameon=False, fontsize=PT, borderpad=0, borderaxespad=0
+        handles=handles,
+        loc="upper center",
+        ncol=1,
+        frameon=False,
+        fontsize=BODY_FONT_SIZE_PT,
+        borderpad=0,
+        borderaxespad=0,
     )
     fig.canvas.draw()
     box = legend.get_window_extent(fig.canvas.get_renderer())

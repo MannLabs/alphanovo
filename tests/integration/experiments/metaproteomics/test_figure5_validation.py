@@ -1,7 +1,6 @@
 """Held-out recovery preserves the scientific discovery/acquisition split."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
@@ -12,7 +11,6 @@ import pytest
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from experiments.metaproteomics_explorations import figure5_search_results as native_reports
 from experiments.metaproteomics_explorations import figure5_validation as validation
-from experiments.metaproteomics_explorations import reinjection_index as index_io
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations import reinjection_search_space as search_space
 
@@ -22,39 +20,14 @@ def _write_json(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value))
 
 
-def _validation_reference(root: Path) -> tuple[Path, screen.ScreenSettings]:
-    reference = root / "reference.faa"
-    reference.write_text(">reference\nPEPTIDEK\n")
-    index_root = root / "index"
-    partition_dir = index_root / "partitioning"
-    partition_dir.mkdir(parents=True)
-    index_io.prepare_partitions(reference, partition_dir, 1)
-    partitioning = partition_dir / "PARTITIONS.json"
-    settings = screen.ScreenSettings()
-    digest = json.loads((Path(__file__).parent / "test_data/msfragger_native_digest.json").read_text())
-    digest.update(mass_lower=settings.min_mass, mass_upper=settings.max_mass)
-    digest_path = root / "native_digest.json"
-    _write_json(digest_path, digest)
-    shard = index_root / "partitions/0"
-    shard.mkdir(parents=True)
-    database = shard / "reference.json"
-    coverage = index_io.build_partition(partitioning, 0, database, settings, native_digest=digest_path)
-    _write_json(
-        shard / "COMPLETE.json",
-        {
-            "binding": {"partitioning": str(partitioning), "settings": asdict(settings), "shard": 0},
-            "outputs": {"index": str(database)},
-            "coverage": coverage,
-        },
-    )
-    return index_io.merge_partitions(partitioning, index_root, settings), settings
-
-
 def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dict:
     """Build native reports; ``all`` makes every accepted table empty."""
     root.mkdir(parents=True, exist_ok=True)
     run_root, output = root / "native", root / "validation"
-    reference_index, settings = _validation_reference(root)
+    reference = root / "reference.faa"
+    reference.write_text(">reference\nPEPTIDEK\n")
+    _write_json(run_root / "validation/reference/screen_reference.json", {"inputs": [str(reference)]})
+    settings = screen.ScreenSettings()
     runs = [
         {"run": f"run{number}", "group": "Technical", "mzml": str(root / f"run{number}.mzML")} for number in range(12)
     ]
@@ -84,7 +57,7 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
         )
         retention_path = root / f"retention_{fold}.parquet"
         retention.to_parquet(retention_path, index=False)
-        populations[fold] = {"retention": str(retention_path), "reference": str(reference_index)}
+        populations[fold] = {"retention": str(retention_path)}
         for arm in ("standard", "augmented"):
             name = f"crossfit_{fold}_{arm}"
             searches.append({"name": name, "run_stems": heldout, "settings": {"msfragger.chemistry": "fixed"}})
@@ -155,13 +128,13 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
             }
             accepted = [] if empty_search in ("all", name) else [row]
             accepted_path = report_dir / "accepted.parquet"
-            pq.write_table(pa.Table.from_pylist(accepted, schema=native_reports.OBS_SCHEMA), accepted_path)
+            pq.write_table(pa.Table.from_pylist(accepted, schema=native_reports.OBSERVATION_SCHEMA), accepted_path)
             observations.extend(accepted)
             receipt = report_dir / "COMPLETE.json"
             _write_json(
                 receipt,
                 {
-                    "schema": native_reports.REPORT_SCHEMA,
+                    "schema": native_reports.REPORT_FORMAT,
                     "status": "complete",
                     "policy": native_reports.POLICY,
                     "search_name": name,
@@ -185,11 +158,11 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
     summary_path = run_root / "reporting/summary/COMPLETE.json"
     source = summary_path.parent / "observations.parquet"
     source.parent.mkdir(parents=True)
-    pq.write_table(pa.Table.from_pylist(observations, schema=native_reports.OBS_SCHEMA), source)
+    pq.write_table(pa.Table.from_pylist(observations, schema=native_reports.OBSERVATION_SCHEMA), source)
     _write_json(
         summary_path,
         {
-            "schema": native_reports.RESULTS_SCHEMA,
+            "schema": native_reports.RESULTS_FORMAT,
             "status": "complete",
             "scope": "all",
             "policy": native_reports.POLICY,
@@ -237,61 +210,13 @@ def test_prepare_validation_inputs_preserves_frozen_population_and_heldout_owner
         assert row.run not in workspace["folds"][row.fold]["discovery"]
 
 
-@pytest.mark.parametrize(
-    ("case", "message"),
-    [
-        ("foreign_receipt", "another search workspace"),
-        ("summary_preparation", "another preparation or search scope"),
-        ("receipt_preparation", "ownership, preparation or scientific policy"),
-        ("receipt_search", "ownership, preparation or scientific policy"),
-        ("receipt_runs", "ownership, preparation or scientific policy"),
-        ("declared_count", "accepted PSM counts differ"),
-        ("accepted_count", "accepted PSM counts differ"),
-        ("summary_count", "accepted PSM counts differ"),
-        ("wrong_run", "another acquisition cohort"),
-    ],
-)
-def test_prepare_validation_inputs_rejects_foreign_owners_and_count_mismatches(validation_workspace, case, message):
+def test_prepare_validation_inputs_rejects_an_observation_from_another_fold(validation_workspace):
     workspace = validation_workspace
-    name = "crossfit_A_augmented"
-    receipt_path = Path(workspace["receipts"][name])
-    receipt = json.loads(receipt_path.read_text())
-    summary_path = workspace["run_root"] / "reporting/summary/COMPLETE.json"
-    summary = json.loads(summary_path.read_text())
-    if case == "foreign_receipt":
-        foreign = workspace["run_root"] / "foreign/COMPLETE.json"
-        _write_json(foreign, receipt)
-        summary["inputs"]["search_reports"][name] = str(foreign)
-    elif case == "summary_preparation":
-        summary["inputs"]["prepared"] = str(workspace["run_root"] / "foreign/PREPARED.json")
-    elif case == "receipt_preparation":
-        receipt["inputs"]["prepared"] = str(workspace["run_root"] / "foreign/PREPARED.json")
-    elif case == "receipt_search":
-        receipt["inputs"]["search_complete"] = str(
-            workspace["run_root"] / "searches/crossfit_B_augmented/COMPLETE.json"
-        )
-    elif case == "receipt_runs":
-        receipt["run_stems"] = workspace["folds"]["B"]["heldout"]
-    elif case == "declared_count":
-        receipt["counts"]["accepted_psms"] = 2
-    elif case == "accepted_count":
-        accepted_path = Path(receipt["outputs"]["accepted"])
-        pq.write_table(pq.read_table(accepted_path).slice(0, 0), accepted_path)
-    else:
-        observations = pq.read_table(workspace["source"]).to_pandas()
-        if case == "summary_count":
-            observations = observations.loc[~observations.search_name.eq(name)]
-        else:
-            observations.loc[observations.search_name.eq(name), "run"] = workspace["folds"]["B"]["heldout"][0]
-        pq.write_table(
-            pa.Table.from_pandas(observations, schema=native_reports.OBS_SCHEMA, preserve_index=False),
-            workspace["source"],
-        )
-    _write_json(receipt_path, receipt)
-    _write_json(summary_path, summary)
-    with pytest.raises(ValueError, match=message):
+    observations = pd.read_parquet(workspace["source"])
+    observations.loc[observations.search_name.eq("crossfit_A_augmented"), "run"] = workspace["folds"]["B"]["heldout"][0]
+    observations.to_parquet(workspace["source"], index=False)
+    with pytest.raises(ValueError, match="another acquisition cohort"):
         validation.prepare_validation_inputs(workspace["run_root"], workspace["output"])
-    assert not (workspace["output"] / "results/accepted/COMPLETE.json").exists()
 
 
 def test_preflight_preserves_disjoint_eight_four_folds(tmp_path):

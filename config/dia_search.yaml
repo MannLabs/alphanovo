@@ -72,6 +72,11 @@ inference:
 speclib:
   appended_forms: null
 
+filter:
+  use_anchor_bags: true
+  mass_equiv_max_substitutions: 2
+  remove_precursor_penalty: false
+
 diann:
   qvalue: 0.01
   mass_acc: 0

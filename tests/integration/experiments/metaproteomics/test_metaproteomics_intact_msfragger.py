@@ -3,20 +3,20 @@
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from lxml import etree
+from pyprojroot import find_root
 from pyteomics import mass
 
 from experiments.metaproteomics_explorations import figure5_search_results as results
 from experiments.metaproteomics_explorations.reinjection_screen import ScreenSettings
 from experiments.metaproteomics_explorations.reinjection_search_space import BOUNDARY
-from scripts.dda_search import peptide_inputs
+from scripts.dda_search import peptide_inputs, protein_assignments
 
-FIXTURES = Path(__file__).with_name("test_data")
+FIXTURES = find_root("pyproject.toml", start=Path(__file__).resolve().parent) / "tests/test_data"
 AN_ID = "a|alphanovo_1|alphanovo_1"
 
 
@@ -214,33 +214,23 @@ def _search(runtime, parameters: Path, spectra: Path, *, partial: int) -> subpro
     command = [str(java), "-Xmx4G", "-jar", str(adapter), str(parameters), str(spectra)]
     if partial:
         command.extend(("--partial", str(partial)))
-    environment = os.environ | {
-        "ALPHANOVO_DDA_PYTHON": sys.executable,
-        "PYTHONPATH": str(Path(peptide_inputs.__file__).resolve().parents[2]),
-    }
     result = subprocess.run(  # noqa: S603
-        command, cwd=parameters.parent, env=environment, check=False, capture_output=True, text=True, timeout=120
+        command, cwd=parameters.parent, check=False, capture_output=True, text=True, timeout=120
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    protein_assignments.normalize_native_outputs(
+        parameters, adapter, java.parent.parent, parameters.parent, raw_files=[spectra]
+    )
     return result
 
 
 @pytest.mark.parametrize("partial", [0, 1])
-def test_actual_search_reads_and_reuses_source_specific_index(tmp_path, native_runtime, partial):
+def test_actual_search_identifies_whole_an_sequence(tmp_path, native_runtime, partial):
     sequence = "MMPEPTIDERKAAAARAAAAK"
     parameters = _inputs(tmp_path, [("reference", "QLNLELGVPK"), (AN_ID, sequence)])
     spectra = tmp_path / "toy.mgf"
     _mgf(spectra, [sequence])
     _search(native_runtime, parameters, spectra, partial=partial)
-    proofs = [
-        json.loads(Path(item).read_text())
-        for item in peptide_inputs.collect_index_proofs(
-            tmp_path, parameters=parameters, database=str((tmp_path / "database.fasta").resolve()), parts=1
-        )
-    ]
-    assert proofs
-    assert all(proof["status"] == "complete" and proof["engine_index_reused"] for proof in proofs)
-    assert {str(path.resolve()) for path in tmp_path.rglob("*.pepindex")} == {proof["cache"] for proof in proofs}
     hits = [hit for path in tmp_path.rglob("*.pepXML") for hit in etree.parse(path).findall(".//{*}search_hit")]
     assert any(hit.attrib["peptide"] == sequence and hit.attrib["protein"] == AN_ID for hit in hits)
 

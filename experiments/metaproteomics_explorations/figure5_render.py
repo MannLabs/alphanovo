@@ -16,10 +16,10 @@ import typer
 from loguru import logger
 from PIL import Image
 
+from alphanovo.utils import relations
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from experiments.metaproteomics_explorations import figure5_plotting as plotting
 from experiments.metaproteomics_explorations import figure5_validation_plotting as validation
-from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations import package_mapping_figures as figure_data
 from experiments.metaproteomics_explorations.figure5_composition import genus_psm_braycurtis
 from experiments.metaproteomics_explorations.manuscript import manuscript_style
@@ -81,12 +81,12 @@ def _write(path: Path, value: dict) -> None:
     with TemporaryDirectory(prefix=".figure5-record-", dir=path.parent) as directory:
         temporary = Path(directory) / path.name
         temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False, default=_json_value) + "\n")
-        file_relations._publish(temporary, path, exclusive=True)
+        relations._publish(temporary, path, exclusive=True)
 
 
 def _report_receipt(value: dict) -> None:
     if (
-        value["schema"] != "figure5_intact_results/v1"
+        value["schema"] != "figure5_intact_results"
         or value["status"] != "complete"
         or value["scope"] not in {"all", "pooled"}
     ):
@@ -104,7 +104,7 @@ def _scientific_inputs(inputs: RenderInputs, tables: dict, endpoints: dict) -> t
     if report["scope"] != "all":
         raise ValueError("Combined Figure 5 artwork requires the complete pooled and reinjection aggregate")
     if (
-        taxonomy["schema"] != "figure5_intact_taxonomy/v1"
+        taxonomy["schema"] != "figure5_intact_taxonomy"
         or taxonomy["status"] != "complete"
         or taxonomy["complete"] is not True
         or taxonomy["execution_complete"] is not True
@@ -161,7 +161,9 @@ def _main_layout(drawers: dict, output: Path, layout: dict) -> dict:
     fig = plotting._figure(width, height)
     fig.set_label("canonical-assembly")
     for x, y, title in layout["titles_mm"].values():
-        fig.text(x / width, 1 - y / height, title, va="baseline", fontsize=plotting.PT, color=plotting.INK)
+        fig.text(
+            x / width, 1 - y / height, title, va="baseline", fontsize=plotting.BODY_FONT_SIZE_PT, color=plotting.INK
+        )
     for name in MAIN_ORDER:
         drawers[name](fig, tuple(layout["placements_mm"][name]))
     lettering = plotting._letter_layer(fig, layout["letters_mm"], output / "assembly/fig5_letters")

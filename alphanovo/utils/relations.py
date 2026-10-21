@@ -1,15 +1,24 @@
-"""Native Arrow table operations and publication of completed artifacts.
+"""Read, sort, join and write the experiment's typed data files.
 
-Projected sort inputs and join lookup tables must fit the configured working
-memory. Joins stream their left input and output through Arrow Acero.
+Inputs are Parquet paths or Arrow batches, with column types carried by a
+schema. The helpers select columns, sort by caller-chosen keys, optionally retain
+one record per key, and join tables with Arrow's table operators. Sort inputs
+and the right join table must fit the configured working memory; joins stream
+the left table and their output. Numeric lookup sidecars locate keys in sorted
+Parquet files.
+
+Outputs are streamed Arrow batches, completed Parquet files, or JSON completion
+records. Writers finish temporary files before replacing the destination, so
+partial output does not replace an existing file. ``Relation`` describes a sorted
+table's files, schema, keys and record count. The caller defines what each record
+represents, which scientific matches are valid and when a stage has complete
+coverage; this module only supplies table and file operations.
 """
 
 import json
-import os
 import shutil
 import tempfile
 from collections.abc import Iterable, Iterator
-from contextlib import suppress
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
@@ -24,7 +33,20 @@ from pyarrow import acero
 
 @dataclass(frozen=True)
 class Relation:
-    """A typed relation sorted by explicit keys."""
+    """Describe a sorted table stored in one or more typed Parquet files.
+
+    Attributes
+    ----------
+    paths : tuple[Path, ...]
+        Parquet files containing the table.
+    schema : pyarrow.Schema
+        Names and types of its columns.
+    keys : tuple[str, ...]
+        Columns defining the ascending sort order.
+    rows : int
+        Number of table records. Their scientific unit depends on the schema,
+        for example a peptide-to-protein match or a reference peptide occurrence.
+    """
 
     paths: tuple[Path, ...]
     schema: pa.Schema
@@ -69,73 +91,28 @@ def scan_rows(
     columns: Iterable[str] | None = None,
     schema: pa.Schema | None = None,
 ) -> Iterator[dict]:
-    """Stream Python rows where scalar processing is required."""
+    """Yield table records as dictionaries for caller-defined scalar processing."""
     for batch in scan_batches(paths, columns=columns, schema=schema):
         yield from batch.to_pylist()
 
 
-def _sync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _restore_publication(output: Path, published: os.stat_result, backup: Path) -> None:
-    try:
-        actual = output.stat()
-    except FileNotFoundError:
-        return
-    if (actual.st_dev, actual.st_ino) != (published.st_dev, published.st_ino):
-        return
-    if backup.exists():
-        os.replace(backup, output)
-    else:
-        output.unlink()
-    _sync_directory(output.parent)
-
-
 def _publish(source: Path, output: Path, *, exclusive: bool = False) -> None:
-    """Publish completed bytes, restoring a replaced artifact if durability fails."""
+    """Copy a new file exclusively or atomically replace an existing output."""
     output.parent.mkdir(parents=True, exist_ok=True)
+    if exclusive:
+        with source.open("rb") as reader, output.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+        return
     with tempfile.TemporaryDirectory(prefix=".metaproteomics-publish-", dir=output.parent) as directory:
-        backup = Path(directory) / "previous"
-        published = None
-        try:
-            with source.open("rb") as reader:
-                os.fsync(reader.fileno())
-                incoming = os.fstat(reader.fileno())
-            staged = source
-            if source.stat().st_dev != output.parent.stat().st_dev:
-                # Partial copies and the previous generation remain private until
-                # the completed replacement is durable in its destination directory.
-                staged = Path(directory) / "completed"
-                with source.open("rb") as reader, staged.open("xb") as writer:
-                    shutil.copyfileobj(reader, writer, length=8 * 1024 * 1024)
-                    writer.flush()
-                    os.fsync(writer.fileno())
-                    incoming = os.fstat(writer.fileno())
-            if exclusive:
-                output.hardlink_to(staged)
-            else:
-                with suppress(FileNotFoundError):
-                    backup.hardlink_to(output)
-                os.replace(staged, output)
-            published = incoming
-            if exclusive and staged == source:
-                source.unlink()
-            _sync_directory(output.parent)
-        except BaseException:
-            if published is not None:
-                _restore_publication(output, published, backup)
-            raise
+        staged = Path(directory) / output.name
+        shutil.move(str(source), staged)
+        staged.replace(output)
 
 
 def write_batches(
     output: Path, schema: pa.Schema, batches: Iterable[pa.RecordBatch | pa.Table], *, buffer_bytes: int = 8 * 1024**2
 ) -> int:
-    """Publish one typed Parquet file, including a correctly typed empty file."""
+    """Write Arrow batches to one Parquet file, preserving column types when empty."""
     output = Path(output)
     if buffer_bytes < 1:
         raise ValueError("Writer buffer must be positive")
@@ -170,7 +147,7 @@ def write_batches(
 
 
 def write_rows(output: Path, schema: pa.Schema | None, rows: Iterable[dict], batch_size: int = 65536) -> int:
-    """Publish scalar rows in bounded batches."""
+    """Write caller-defined table records to Parquet in bounded batches."""
     if batch_size < 1:
         raise ValueError("Batch size must be positive")
 
@@ -184,15 +161,15 @@ def write_rows(output: Path, schema: pa.Schema | None, rows: Iterable[dict], bat
 def _collect(batches: Iterable[pa.RecordBatch | pa.Table], schema: pa.Schema, memory_bytes: int) -> pa.Table:
     if memory_bytes < 1:
         raise ValueError("Native table memory must be positive")
-    tables, required = [], 0
+    tables, reserved_bytes = [], 0
     for batch in batches:
         table = batch if isinstance(batch, pa.Table) else pa.Table.from_batches([batch])
         table = table.select(schema.names).cast(schema)
         # Reserve space for native hash tables, sort indices and output buffers.
-        required += 4 * (table.nbytes + 16 * len(table))
-        if required > memory_bytes:
+        reserved_bytes += 4 * (table.nbytes + 16 * len(table))
+        if reserved_bytes > memory_bytes:
             raise MemoryError(
-                f"Native Arrow operation needs more working memory: {required:,} bytes reserved, "
+                f"Native Arrow operation needs more working memory: {reserved_bytes:,} bytes reserved, "
                 f"{memory_bytes:,} configured. Increase the stage memory allocation."
             )
         tables.append(table)
@@ -202,7 +179,7 @@ def _collect(batches: Iterable[pa.RecordBatch | pa.Table], schema: pa.Schema, me
 def read_table(
     paths: Path | str | Iterable[Path] | Relation, *, schema: pa.Schema | None = None, memory_bytes: int
 ) -> pa.Table:
-    """Read a projected table with headroom for native sort or hash operations."""
+    """Read selected columns while reserving memory for Arrow sorting and joins."""
     paths = _paths(paths)
     schema = pq.read_schema(paths[0]) if schema is None else schema
     return _collect(scan_batches(paths, schema=schema), schema, memory_bytes)
@@ -218,10 +195,10 @@ def sort_relation(  # noqa: PLR0913 -- explicit native operator settings
     unique: bool = False,
     threads: int = 1,
 ) -> Relation:
-    """Sort projected inputs natively, rejecting insufficient working memory.
+    """Sort selected columns with Arrow within the configured memory budget.
 
-    Unique keys retain the first complete input row, including null payloads.
-    The input and native working storage must fit the supplied memory allocation.
+    Unique keys retain the first matching table record, including missing values
+    in other columns. Input data and sorting buffers must fit the memory budget.
     """
     keys = tuple(keys)
     if memory_bytes < 1 or threads < 1 or not keys or any(key not in schema.names for key in keys):
@@ -250,7 +227,7 @@ def sort_files(  # noqa: PLR0913 -- explicit native operator settings
     unique: bool = False,
     threads: int = 1,
 ) -> Relation:
-    """Project Parquet inputs and sort them with native Arrow operators."""
+    """Read selected Parquet columns and sort them with Arrow."""
     paths = _paths(paths)
     if schema is None:
         if not paths:
@@ -277,11 +254,11 @@ def join(  # noqa: PLR0913 -- explicit scientific inputs and projection
     how: str = "inner",
     memory_bytes: int,
 ) -> Iterator[pa.RecordBatch]:
-    """Stream a native Arrow hash join; output ordering is unspecified.
+    """Match tables on their key columns with Arrow; output order may change.
 
-    The right lookup table must fit the configured working memory. The left
-    population and join output are streamed, including oversized equal-key groups.
-    Null keys remain unmatched, following Arrow's join semantics.
+    The right lookup table must fit the memory budget. The left table and matched
+    records are read in batches, even when many records share a key. Missing key
+    values do not match each other.
     """
     modes = {"inner": "inner", "left": "left outer", "left_semi": "left semi"}
     if how not in modes:
@@ -328,7 +305,7 @@ def atomic_complete(root: Path, manifest: dict, *, exclusive: bool = False) -> N
 
 
 def build_lookup(path: Path, key: str, index_root: Path) -> dict:
-    """Build mmap numeric keys and row-group offsets for a sorted Parquet file."""
+    """Index numeric keys so callers can locate matching Parquet record groups."""
     path, index_root = Path(path), Path(index_root)
     index_root.mkdir(parents=True, exist_ok=True)
     with pq.ParquetFile(path) as reader:

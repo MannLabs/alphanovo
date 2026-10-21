@@ -24,21 +24,35 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(
     membership100, membership90 = tmp_path / "uhgp100.tsv", tmp_path / "uhgp90.tsv"
     membership100.write_text("u1\tu1\nu1\ta\nu1\ta\nu2\tu2\nu2\tb\nu3\tc\nu3\tc\n")
     membership90.write_text("r1\tu1\nr2\ta\nr3\ta\nr3\ta\nr4\tu2\nr5\tc\n")
-    audits = [{"membership_path": str(path)} for path in (membership90, membership100)]
-    count = links._join_membership_tables(
-        audits=audits, eligible=eligible, hits=hits, output=tmp_path, memory_bytes=1024**2
+    fasta90, mapped_members = tmp_path / "uhgp90.fasta", tmp_path / "mapped_members.fasta"
+    fasta90.write_text("".join(f">r{number}\nPEPTIDEK\n" for number in range(1, 6)))
+    mapped_members.write_text("".join(f">u{number}\nPEPTIDEK\n" for number in range(1, 5)))
+    output = tmp_path / "extracted"
+    links.extract_links(
+        membership90=membership90,
+        membership100=membership100,
+        eligible=eligible,
+        hits=hits,
+        fasta90=fasta90,
+        mapped_members=mapped_members,
+        baseline=fasta90,
+        output=output,
+        threads=1,
+        memory_gb=1,
     )
-    assert count["queries"] == 4
-    coverage = pd.read_parquet(tmp_path / "coverage.parquet").set_index("member_id")
+    assert len(pd.read_parquet(output / "queries.parquet")) == 4
+    coverage = pd.read_parquet(output / "coverage.parquet").set_index("member_id")
     assert coverage.loc["u1", "status"] == "complete"
     assert coverage.loc["u1", "original_members"] == 2
     assert coverage.loc["u1", "representative_links"] == 3
     assert coverage.loc["u2", "status"] == "incomplete_original_member_join"
     assert coverage.loc["u3", "status"] == "missing_uhgp100_self_membership"
     assert coverage.loc["u4", "status"] == "missing_uhgp100_membership"
-    conflicts = pd.read_parquet(tmp_path / "conflicts.parquet")
+    conflicts = pd.read_parquet(output / "conflicts.parquet")
     assert conflicts.to_dict("records") == [{"original_member_id": "a", "representative_count": 2}]
-    assert len(pd.read_parquet(tmp_path / "links.parquet")) == 5
+    assert len(pd.read_parquet(output / "links.parquet")) == 5
+    assert (output / "representatives.fasta").read_text() == fasta90.read_text()
+    assert (output / "members.fasta").read_text() == mapped_members.read_text()
 
 
 def test_empty_membership_queries_export_typed_empty_tables(tmp_path: Path) -> None:
@@ -48,7 +62,8 @@ def test_empty_membership_queries_export_typed_empty_tables(tmp_path: Path) -> N
     membership = tmp_path / "membership.tsv"
     membership.write_text("u1\tu1\n")
     count = links._join_membership_tables(
-        audits=[{"membership_path": str(membership)}] * 2,
+        membership90=membership,
+        membership100=membership,
         eligible=eligible,
         hits=hits,
         output=tmp_path,

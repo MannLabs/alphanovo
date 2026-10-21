@@ -1,4 +1,16 @@
-"""Native batching around AlphaBase's unchanged typed-fragment annotator."""
+"""Check candidate peptides against observed fragments from one source spectrum.
+
+The caller supplies AlphaBase's theoretical fragment-mass matrix, the matrix
+interval belonging to each candidate peptide, and observed source constraints
+grouped by ion type and charge. For each candidate, this module passes each
+group to AlphaBase's annotator with the supplied mass tolerance and rejects the
+candidate if any required observed fragment remains unmatched.
+
+The output is one boolean per candidate in the supplied order. Only the given
+fragment constraints are checked; chemistry, precursor compatibility and allowed
+sequence substitutions remain the caller's responsibility. Empty constraints
+accept every candidate, so the caller must require observed evidence when needed.
+"""
 
 import numba
 import numpy as np
@@ -7,67 +19,72 @@ from alphabase.spectral_library.annotate import annotate_spectrum
 
 
 @numba.njit(nogil=True)
-def compatible_fragment_rows(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
-    masses: np.ndarray,
-    starts: np.ndarray,
-    stops: np.ndarray,
+def compatible_fragment_candidates(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
+    fragment_mass_matrix: np.ndarray,
+    candidate_starts: np.ndarray,
+    candidate_stops: np.ndarray,
     observed_mz: np.ndarray,
-    columns: np.ndarray,
-    offsets: np.ndarray,
-    ppm: float,
+    fragment_columns: np.ndarray,
+    observed_group_offsets: np.ndarray,
+    mass_error_ppm: float,
 ) -> np.ndarray:
-    """Verify each owner-addressed theoretical spectrum with package annotation.
+    """Return which candidates explain every supplied typed fragment constraint.
 
     Parameters
     ----------
-    masses : numpy.ndarray
+    fragment_mass_matrix : numpy.ndarray
         AlphaBase dense theoretical fragment matrix, without precision changes.
-    starts, stops : numpy.ndarray
-        Half-open row ranges for each candidate in its current dataframe order.
+    candidate_starts, candidate_stops : numpy.ndarray
+        Half-open matrix-row ranges, one per candidate in its current dataframe
+        order. Each matrix row contains the theoretical ions at a cleavage site.
     observed_mz : numpy.ndarray
-        Source-owned observed constraints, concatenated by ion type/charge.
-    columns : numpy.ndarray
+        Observed fragment m/z constraints from one source spectrum, concatenated
+        by ion type and charge.
+    fragment_columns : numpy.ndarray
         Corresponding dense matrix column for each group.
-    offsets : numpy.ndarray
+    observed_group_offsets : numpy.ndarray
         Half-open group boundaries into observed_mz, including final boundary.
-    ppm : float
+    mass_error_ppm : float
         Passed unchanged to the package annotator.
 
     Returns
     -------
     numpy.ndarray
-        Boolean complete fragment-compatibility decision per candidate. This
-        function supplies no precursor, chemical, or rewrite-reachability proof.
+        Boolean per candidate, true when every supplied constraint is matched by
+        a theoretical ion of the same type and charge within ``mass_error_ppm``. This
+        function supplies no precursor, chemical, or substitution-chain proof.
     """
-    compatible = np.ones(len(starts), dtype=np.bool_)
-    maximum = 0
-    for candidate in range(len(starts)):
-        maximum = max(maximum, stops[candidate] - starts[candidate])
+    compatible = np.ones(len(candidate_starts), dtype=np.bool_)
+    max_fragment_count = 0
+    for candidate_index in range(len(candidate_starts)):
+        max_fragment_count = max(
+            max_fragment_count, candidate_stops[candidate_index] - candidate_starts[candidate_index]
+        )
     # Metadata is immaterial to this boolean result; zero is a valid type,
     # while the dependency's sentinel is reserved for unmatched peaks.
-    metadata = np.zeros(maximum, dtype=np.uint8)
-    for candidate in range(len(starts)):
-        start, stop = starts[candidate], stops[candidate]
-        for group in range(len(columns)):
-            theoretical = masses[start:stop, columns[group]]
+    metadata = np.zeros(max_fragment_count, dtype=np.uint8)
+    for candidate_index in range(len(candidate_starts)):
+        start, stop = candidate_starts[candidate_index], candidate_stops[candidate_index]
+        for group_index in range(len(fragment_columns)):
+            theoretical = fragment_mass_matrix[start:stop, fragment_columns[group_index]]
             for value in theoretical:
                 if value <= 0:
                     theoretical = theoretical[theoretical > 0]
                     break
             annotation = annotate_spectrum(
-                observed_mz[offsets[group] : offsets[group + 1]],
+                observed_mz[observed_group_offsets[group_index] : observed_group_offsets[group_index + 1]],
                 theoretical,
                 metadata[: len(theoretical)],
                 metadata[: len(theoretical)],
                 metadata[: len(theoretical)],
                 metadata[: len(theoretical)],
                 metadata[: len(theoretical)],
-                mass_error_ppm=ppm,
+                mass_error_ppm=mass_error_ppm,
             )
             for ion_type in annotation[0]:
                 if ion_type == UNANNOTATED_TYPE:
-                    compatible[candidate] = False
+                    compatible[candidate_index] = False
                     break
-            if not compatible[candidate]:
+            if not compatible[candidate_index]:
                 break
     return compatible

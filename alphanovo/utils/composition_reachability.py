@@ -1,7 +1,27 @@
-"""Exact, depth-free reachability for the package's sequence rewrite relation.
+"""Decide whether allowed residue substitutions can connect two peptides.
 
-Adjacent permutations in ``build_swap_table`` make the count-vector quotient
-exact, not a mass-only approximation. Positive nominal mass bounds its graph.
+Inputs are a source and target residue sequence, normalized so I and L are
+equivalent. The search applies rules from ``mass_equivalent.build_swap_table``
+without limiting the number of substitutions. For example, N can become GG;
+optional D-to-N and E-to-Q rules apply only in that direction.
+
+Instead of enumerating peptide strings, the search stores how many of each
+residue a peptide contains. This preserves the exact answer to the substitution
+question: the rule table permits every adjacent residue exchange, so residues
+can always be moved together before a substitution and reordered afterward.
+Each string-level substitution therefore has a corresponding count change, and
+each permitted count change can be carried out on an actual string. Residue
+order can be ignored for this question alone. Equal total mass is insufficient:
+the counts must still be connected by a chain of allowed rules.
+
+The search works forward from the source and backward from the target. Rules
+preserve the sum of rounded residue masses, or decrease it for the directional
+reversions. Since every residue has positive mass, only finitely many count
+combinations fit within the source's mass bound. The output distinguishes a
+proven connection, a proven absence of a connection, and a search interrupted
+by its deadline. A connection does not establish spectrum compatibility: the
+caller must check the final peptide's chemistry, precursor mass, length and
+observed fragment evidence.
 """
 
 import math
@@ -16,7 +36,23 @@ from alphanovo.utils.peptides import normalize_peptide_sequence
 
 @dataclass(frozen=True)
 class ReachabilityResult:
-    """A complete decision or an explicitly interrupted graph traversal."""
+    """Report whether the source can reach the target through allowed rules.
+
+    Attributes
+    ----------
+    status : str
+        ``complete_hit`` proves a connection; ``complete_no_hit`` proves none
+        exists in the allowed rule system; ``incomplete`` means the deadline
+        stopped the search and no negative conclusion is justified.
+    visited_states : int
+        Number of recorded residue-count states across both search directions.
+        A meeting state can be counted in both directions.
+    rules : tuple[tuple[str, str], ...]
+        Substitutions connecting the compositions for a hit. Residue-reordering
+        steps are omitted, so anagrams can return a hit with no listed rules.
+    reason : str
+        Explanation for rejection or interruption; empty for a hit.
+    """
 
     status: str
     visited_states: int
@@ -25,18 +61,23 @@ class ReachabilityResult:
 
 
 class CompositionReachability:
-    """Search the current package rewrite graph without a substitution cap.
+    """Find chains of allowed substitutions using residue counts as states.
 
     Parameters
     ----------
     allow_deamidation : bool
         Permit the package's directional D/E to N/Q transformations. Callers
         must additionally validate the corresponding final chemical forms.
+
+    Notes
+    -----
+    Construction verifies that the rule table permits all adjacent exchanges
+    and respects the nominal-mass bound needed by the count-based search.
     """
 
     def __init__(self, *, allow_deamidation: bool = False):
         self.alphabet = tuple(sorted(set(AA_MASS) - {"L"}))
-        self.nominal = tuple(round(AA_MASS[aa]) for aa in self.alphabet)
+        self.nominal_residue_masses = tuple(round(AA_MASS[aa]) for aa in self.alphabet)
         table = build_swap_table()
         for a in self.alphabet:
             for b in self.alphabet:
@@ -51,15 +92,17 @@ class CompositionReachability:
                 left, right = self.composition(original), self.composition(replacement)
                 if left == right:
                     continue
-                before, after = self.nominal_mass(left), self.nominal_mass(right)
-                if after > before or (not directional and after != before):
+                original_nominal_mass, replacement_nominal_mass = self.nominal_mass(left), self.nominal_mass(right)
+                if replacement_nominal_mass > original_nominal_mass or (
+                    not directional and replacement_nominal_mass != original_nominal_mass
+                ):
                     raise ValueError("Package rules do not preserve the positive nominal-mass bound")
                 rules.setdefault((left, right), (original, replacement))
         self.rules = tuple((left, right, label) for (left, right), label in sorted(rules.items()))
         self.allow_deamidation = allow_deamidation
 
     def composition(self, sequence: str) -> tuple[int, ...]:
-        """Return a validated I/L-normalized residue-count vector."""
+        """Count each residue in alphabet order after validating and normalizing."""
         normalized = normalize_peptide_sequence(sequence)
         if not normalized or set(normalized) - set(self.alphabet):
             raise ValueError("Rewrite inputs must be nonempty standard-amino-acid sequences")
@@ -67,18 +110,18 @@ class CompositionReachability:
         return tuple(counts[aa] for aa in self.alphabet)
 
     def nominal_mass(self, state: tuple[int, ...]) -> int:
-        """Return the positive integer graph invariant (or directed bound)."""
-        return sum(n * mass for n, mass in zip(state, self.nominal, strict=True))
+        """Sum rounded residue masses to bound search states, not chemical mass."""
+        return sum(n * mass for n, mass in zip(state, self.nominal_residue_masses, strict=True))
 
     def _neighbors(
-        self, state: tuple[int, ...], seen: dict, bound: int, *, reverse: bool
+        self, state: tuple[int, ...], visited_compositions: dict, max_nominal_mass: int, *, reverse: bool
     ) -> Iterator[tuple[tuple[int, ...], tuple[str, str]]]:
         for left, right, label in self.rules:
             consumed, produced = (right, left) if reverse else (left, right)
             if any(n < needed for n, needed in zip(state, consumed, strict=True)):
                 continue
             neighbor = tuple(n - a + b for n, a, b in zip(state, consumed, produced, strict=True))
-            if neighbor not in seen and self.nominal_mass(neighbor) <= bound:
+            if neighbor not in visited_compositions and self.nominal_mass(neighbor) <= max_nominal_mass:
                 yield neighbor, label
 
     @staticmethod
@@ -90,7 +133,7 @@ class CompositionReachability:
         return rules
 
     def compare(self, source: str, target: str, *, deadline: float | None = None) -> ReachabilityResult:
-        """Decide directed rewrite reachability by bidirectional exhaustive BFS.
+        """Search from both peptides for a connecting chain of allowed rules.
 
         Parameters
         ----------
@@ -100,36 +143,55 @@ class CompositionReachability:
         deadline : float | None
             Absolute ``time.monotonic()`` deadline. Interrupted traversals are
             incomplete, never negative. None imposes no runtime limit.
+
+        Returns
+        -------
+        ReachabilityResult
+            A hit with connecting composition changes, a proven no-hit, or an
+            incomplete search. A no-hit follows either from incompatible nominal
+            masses or from exhausting a search frontier without a connection.
         """
         if deadline is not None and not math.isfinite(deadline):
             raise ValueError("Deadline must be finite")
-        start, finish = self.composition(source), self.composition(target)
-        bound = self.nominal_mass(start)
-        if self.nominal_mass(finish) > bound or (not self.allow_deamidation and self.nominal_mass(finish) != bound):
+        source_counts, target_counts = self.composition(source), self.composition(target)
+        max_nominal_mass = self.nominal_mass(source_counts)
+        if self.nominal_mass(target_counts) > max_nominal_mass or (
+            not self.allow_deamidation and self.nominal_mass(target_counts) != max_nominal_mass
+        ):
             return ReachabilityResult("complete_no_hit", 0, reason="nominal_mass_invariant")
-        if start == finish:
+        if source_counts == target_counts:
             return ReachabilityResult("complete_hit", 1)
-        forward, backward = {start: None}, {finish: None}
-        front, back = {start}, {finish}
-        while front and back:
-            reverse = len(back) < len(front)
-            current = back if reverse else front
-            own, other = (backward, forward) if reverse else (forward, backward)
-            following = set()
+        forward_predecessors, backward_predecessors = {source_counts: None}, {target_counts: None}
+        forward_frontier, backward_frontier = {source_counts}, {target_counts}
+        while forward_frontier and backward_frontier:
+            reverse = len(backward_frontier) < len(forward_frontier)
+            current = backward_frontier if reverse else forward_frontier
+            current_predecessors, opposite_predecessors = (
+                (backward_predecessors, forward_predecessors)
+                if reverse
+                else (forward_predecessors, backward_predecessors)
+            )
+            next_frontier = set()
             for state in sorted(current):
                 if deadline is not None and time.monotonic() >= deadline:
-                    return ReachabilityResult("incomplete", len(forward) + len(backward), reason="deadline")
-                for neighbor, label in self._neighbors(state, own, bound, reverse=reverse):
-                    own[neighbor] = (state, label)
-                    if neighbor in other:
-                        prefix = self._trace_rules(neighbor, forward)
-                        suffix = self._trace_rules(neighbor, backward)
+                    return ReachabilityResult(
+                        "incomplete", len(forward_predecessors) + len(backward_predecessors), reason="deadline"
+                    )
+                for neighbor, label in self._neighbors(state, current_predecessors, max_nominal_mass, reverse=reverse):
+                    current_predecessors[neighbor] = (state, label)
+                    if neighbor in opposite_predecessors:
+                        source_rules = self._trace_rules(neighbor, forward_predecessors)
+                        target_rules = self._trace_rules(neighbor, backward_predecessors)
                         return ReachabilityResult(
-                            "complete_hit", len(forward) + len(backward), tuple(reversed(prefix)) + tuple(suffix)
+                            "complete_hit",
+                            len(forward_predecessors) + len(backward_predecessors),
+                            tuple(reversed(source_rules)) + tuple(target_rules),
                         )
-                    following.add(neighbor)
+                    next_frontier.add(neighbor)
             if reverse:
-                back = following
+                backward_frontier = next_frontier
             else:
-                front = following
-        return ReachabilityResult("complete_no_hit", len(forward) + len(backward), reason="component_exhausted")
+                forward_frontier = next_frontier
+        return ReachabilityResult(
+            "complete_no_hit", len(forward_predecessors) + len(backward_predecessors), reason="component_exhausted"
+        )

@@ -1,4 +1,9 @@
-"""Native-scan-owned raw evidence for the technical-reinjection experiment."""
+"""Read the measured spectra assigned to selected peptide matches.
+
+The mzML scan number identifies the spectrum independently of file position.
+The reader returns its precursor, charge and original peak arrays, checking that
+each requested scan is present once and contains valid MS2 measurements.
+"""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,14 +15,14 @@ from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 
 
 def read_observations(mzml_path: Path, scans: set[int]) -> Iterator[dict]:
-    """Stream requested observations without mixing evidence between scans.
+    """Read requested MS2 spectra by scan number without changing their peak arrays.
 
     Parameters
     ----------
     mzml_path : Path
-        Configured acquisition path.
+        Path to the measured mzML acquisition file.
     scans : set of int
-        Native scan numbers, not zero-based spectrum or MS2 ordinals.
+        Scan numbers recorded in mzML spectrum identifiers, not file positions.
 
     Yields
     ------
@@ -30,31 +35,26 @@ def read_observations(mzml_path: Path, scans: set[int]) -> Iterator[dict]:
     ------
     ValueError
         A selected scan is absent, repeated, not MS2, or has invalid evidence.
-
-    Notes
-    -----
-    The iterator must be exhausted before publishing completion. It scans the
-    complete acquisition to detect repeated owners even after all requested
-    scans have been emitted. Parser or metadata failures propagate; partial
-    output must never be interpreted as a complete negative screen.
     """
     if any(type(scan) is not int or scan < 1 for scan in scans):
         raise ValueError("Requested native scan numbers must be positive integers")
     if not scans:
         return
+
     seen: set[int] = set()
     with mzml.MzML(str(mzml_path), use_index=False, iterative=True, decode_binary=False) as spectra:
         for ordinal, spectrum in enumerate(spectra):
             native_id = spectrum["id"]
-            scan = MzMLParser._parse_scan_number(native_id, ordinal)
-            if native_id != str(scan) and f"scan={scan}" not in native_id.split():
-                raise ValueError(f"Requested scan {scan} has no native scan number in {mzml_path}: {native_id}")
+            scan = MzMLParser._parse_scan_number(native_id, -1)
+            if scan < 1:
+                raise ValueError(f"Missing native scan number in {mzml_path}: {native_id}")
             if scan not in scans:
                 continue
             if scan in seen:
                 raise ValueError(f"Repeated native scan {scan} in {mzml_path}")
             if spectrum["ms level"] != 2:
                 raise ValueError(f"Requested scan {scan} is not MS2 in {mzml_path}")
+
             precursor = MzMLParser._extract_precursor_info(spectrum, ordinal)
             peak_mz = spectrum["m/z array"].decode()
             intensity = spectrum["intensity array"].decode()
@@ -70,6 +70,7 @@ def read_observations(mzml_path: Path, scans: set[int]) -> Iterator[dict]:
                 or precursor["charge"] <= 0
             ):
                 raise ValueError(f"Invalid raw spectrum evidence for scan {scan} in {mzml_path}")
+
             seen.add(scan)
             yield {
                 "scan": scan,
@@ -80,5 +81,6 @@ def read_observations(mzml_path: Path, scans: set[int]) -> Iterator[dict]:
                 "peak_mz": peak_mz,
                 "peak_intensity": intensity,
             }
+
     if missing := scans - seen:
         raise ValueError(f"Missing {len(missing)} requested scans in {mzml_path}: {sorted(missing)[:20]}")

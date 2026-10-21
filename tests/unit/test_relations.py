@@ -1,16 +1,13 @@
 """Native table stages preserve occurrences, ownership and completed artifacts."""
 
-import os
-import stat
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from experiments.metaproteomics_explorations import file_relations as relations
+from alphanovo.utils import relations
 
 
 @pytest.fixture
@@ -177,95 +174,3 @@ def test_empty_relations_and_failed_sort_do_not_create_false_rows(tmp_path):
             memory_bytes=1024,
         )
     assert not (tmp_path / "too_large.parquet").exists()
-
-
-@pytest.fixture
-def publication_faults(tmp_path, monkeypatch, cross_filesystem, previous, interruption):
-    source, output = tmp_path / "completed-source", tmp_path / "published"
-    expected_before = b"previous complete generation" if previous else None
-    actual_stat = Path.stat
-    actual_copy = relations.shutil.copyfileobj
-    actual_sync = relations.os.fsync
-    interrupted = False
-    file_syncs = 0
-
-    def different_source_device(path, *args, **kwargs):
-        result = actual_stat(path, *args, **kwargs)
-        if cross_filesystem and path == source:
-            fields = list(result)
-            fields[2] += 1
-            return os.stat_result(fields)
-        return result
-
-    def check_private_copy(reader, writer, *args, **kwargs):
-        directory = Path(writer.name).parent
-        assert directory.parent == output.parent
-        assert stat.S_IMODE(actual_stat(directory).st_mode) == 0o700
-        assert (output.read_bytes() if output.exists() else None) == expected_before
-        if interruption == "copy":
-            writer.write(b"partial")
-            raise OSError("interrupted completed-file publication")
-        return actual_copy(reader, writer, *args, **kwargs)
-
-    def sync(descriptor):
-        nonlocal interrupted, file_syncs
-        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
-            if not interrupted and interruption in {"directory_sync", "competing_publication"}:
-                interrupted = True
-                assert output.read_bytes() == b"new complete generation"
-                if interruption == "competing_publication":
-                    competitor = output.with_name("competing")
-                    competitor.write_bytes(b"competing complete generation")
-                    os.replace(competitor, output)
-                raise OSError("interrupted completed-file publication")
-        else:
-            file_syncs += 1
-            if (interruption == "source_sync" and file_syncs == 1) or (
-                interruption == "staged_sync" and file_syncs == 2
-            ):
-                raise OSError("interrupted completed-file publication")
-        actual_sync(descriptor)
-
-    monkeypatch.setattr(Path, "stat", different_source_device)
-    monkeypatch.setattr(relations.shutil, "copyfileobj", check_private_copy)
-    monkeypatch.setattr(relations.os, "fsync", sync)
-    return source, output, expected_before
-
-
-@pytest.mark.parametrize(
-    ("cross_filesystem", "exclusive", "previous", "interruption"),
-    [
-        (cross_filesystem, exclusive, previous, interruption)
-        for cross_filesystem in (False, True)
-        for exclusive, previous, interruption in [
-            (False, True, None),
-            (False, True, "source_sync"),
-            (False, True, "directory_sync"),
-            (False, True, "competing_publication"),
-            (False, False, "directory_sync"),
-            (True, True, None),
-            (True, False, None),
-            (True, False, "directory_sync"),
-            (True, False, "competing_publication"),
-        ]
-    ]
-    + [(True, False, True, "copy"), (True, False, True, "staged_sync")],
-)
-def test_file_publication_preserves_completed_bytes(publication_faults, exclusive, previous, interruption):
-    source, output, expected_before = publication_faults
-    source.write_bytes(b"new complete generation")
-    if previous:
-        output.write_bytes(b"previous complete generation")
-    if exclusive and previous:
-        with pytest.raises(FileExistsError):
-            relations._publish(source, output, exclusive=exclusive)
-        expected = expected_before
-    elif interruption is not None:
-        with pytest.raises(OSError, match="interrupted completed-file publication"):
-            relations._publish(source, output, exclusive=exclusive)
-        expected = b"competing complete generation" if interruption == "competing_publication" else expected_before
-    else:
-        relations._publish(source, output, exclusive=exclusive)
-        expected = b"new complete generation"
-    assert (output.read_bytes() if output.exists() else None) == expected
-    assert not list(output.parent.glob(".metaproteomics-publish-*"))

@@ -11,7 +11,9 @@ from lxml import etree
 
 from scripts.dda_search import protein_assignments
 from tests import test_dda_source_assignments_native as assignment_tests
-from tests import test_metaproteomics_intact_msfragger as native_tests
+from tests.integration.experiments.metaproteomics import (
+    test_metaproteomics_intact_msfragger as native_tests,
+)
 
 native_runtime = native_tests.native_runtime
 
@@ -40,7 +42,7 @@ def _raw_outputs(directory: Path, cases: list[dict]) -> Path:
 def _native_parents(cases: list[dict]) -> list[tuple[str, str]]:
     parents = {}
     for case in cases:
-        sequence = protein_assignments._pin_form(case["pin"]["Peptide"])[0]
+        sequence = protein_assignments._pin_peptide_form(case["pin"]["Peptide"])[0]
         for protein in case["pin"]["Proteins"].strip(";").split(";"):
             parents[protein] = json.loads(sequence)[0]
         query = etree.fromstring(case["pepxml_query"].encode())
@@ -55,19 +57,17 @@ def test_authentic_isobaric_choices_keep_both_populations(tmp_path, native_runti
     raw = _raw_outputs(tmp_path, authentic_cases)
     before = assignment_tests._scoring_snapshot(raw)
     java, _, adapter = native_runtime
-    proof = protein_assignments.normalize_native_outputs(
+    result = protein_assignments.normalize_native_outputs(
         parameters, adapter, java.parent.parent, tmp_path, raw_files=[raw]
     )
-    record = proof["files"][0]
-    assert proof["requests"]["pin_rows"] == proof["requests"]["pepxml_hits"] == 5
+    record = result["files"][0]
+    assert result["requests"]["pin_rows"] == result["requests"]["pepxml_hits"] == 5
     assert record["pin"]["counts"]["pepxml_joined_rows"] == record["pepxml"]["counts"]["pin_joined_hits"] == 4
     assert record["pin"]["counts"]["pepxml_unjoined_rows"] == record["pepxml"]["counts"]["pin_unjoined_hits"] == 1
     assert assignment_tests._scoring_snapshot(raw) == before
     assert "NGAGEGK" in assignment_tests._pin(raw.with_suffix(".pin"))[5]["Peptide"]
     assert assignment_tests._hits(raw.with_suffix(".pepXML"))[5].attrib["peptide"] == "GGANEGK"
     assert assignment_tests._pin(raw.with_suffix(".pin"))[6]["Label"] == "-1"
-    assert proof["rows_dropped"] == 0
-    assert protein_assignments.validate_assignment_certificate(tmp_path, parameters, [raw]) == proof
 
 
 def test_multiple_xml_ranks_are_collected_without_detaching_siblings(tmp_path, authentic_cases):
@@ -79,8 +79,8 @@ def test_multiple_xml_ranks_are_collected_without_detaching_siblings(tmp_path, a
     cases[0]["pepxml_query"] = etree.tostring(query, encoding="unicode")
     raw = _raw_outputs(tmp_path, cases)
     record = {"run": raw.stem, "pin": raw.with_suffix(".pin"), "pepxml": raw.with_suffix(".pepXML")}
-    with closing(protein_assignments._owner_files(tmp_path / "ownership")) as population:
-        counts = protein_assignments._requests(population, [record])
+    with closing(protein_assignments._assignment_files(tmp_path / "ownership")) as population:
+        counts = protein_assignments._collect_requests(population, [record])
         ranks = {row["rank"] for row in protein_assignments.relations.scan_rows(population.row_owners)}
     assert counts["pin_rows"] == 1
     assert counts["pepxml_hits"] == 2
@@ -98,11 +98,10 @@ def test_missing_native_pin_identity_cannot_become_an_independent_unjoined_row(t
         writer.writerow(row[name] for name in columns[:-1])
     record = {"run": raw.stem, "pin": pin, "pepxml": raw.with_suffix(".pepXML")}
     with (
-        closing(protein_assignments._owner_files(tmp_path / "ownership")) as population,
+        closing(protein_assignments._assignment_files(tmp_path / "ownership")) as population,
         pytest.raises(ValueError, match="identity fields must be non-NULL strings"),
     ):
-        protein_assignments._requests(population, [record])
-    assert not (tmp_path / "NATIVE_ASSIGNMENTS.json").exists()
+        protein_assignments._collect_requests(population, [record])
 
 
 def test_unmatched_xml_rank_is_preserved_and_normalized(tmp_path, native_runtime, authentic_cases):
@@ -116,12 +115,12 @@ def test_unmatched_xml_rank_is_preserved_and_normalized(tmp_path, native_runtime
     raw = _raw_outputs(tmp_path, cases)
     expected_scores = deepcopy(hit.attrib), [dict(score.attrib) for score in hit.findall("{*}search_score")]
     java, _, adapter = native_runtime
-    proof = protein_assignments.normalize_native_outputs(
+    result = protein_assignments.normalize_native_outputs(
         parameters, adapter, java.parent.parent, tmp_path, raw_files=[raw]
     )
-    assert proof["requests"]["pin_rows"] == 5
-    assert proof["requests"]["pepxml_hits"] == 6
-    record = proof["files"][0]
+    assert result["requests"]["pin_rows"] == 5
+    assert result["requests"]["pepxml_hits"] == 6
+    record = result["files"][0]
     assert record["pin"]["counts"]["pepxml_unjoined_rows"] == 1
     assert record["pepxml"]["counts"]["pin_unjoined_hits"] == 2
     root = etree.parse(raw.with_suffix(".pepXML"))
@@ -131,24 +130,3 @@ def test_unmatched_xml_rank_is_preserved_and_normalized(tmp_path, native_runtime
     assert rank_two.attrib["peptide"] == expected_scores[0]["peptide"]
     assert rank_two.attrib["calc_neutral_pep_mass"] == expected_scores[0]["calc_neutral_pep_mass"]
     assert [dict(score.attrib) for score in rank_two.findall("{*}search_score")] == expected_scores[1]
-    assert proof["rows_dropped"] == 0
-
-
-@pytest.mark.parametrize("fault", ["pin_total", "xml_total", "negative", "false_shared_hits", "noninteger"])
-def test_invalid_join_accounting_is_rejected(fault):
-    record = {
-        "pin": {"counts": {"rows": 5, "pepxml_joined_rows": 4, "pepxml_unjoined_rows": 1}},
-        "pepxml": {"counts": {"hits": 6, "pin_joined_hits": 4, "pin_unjoined_hits": 2}},
-    }
-    if fault == "pin_total":
-        record["pin"]["counts"]["pepxml_unjoined_rows"] = 0
-    elif fault == "xml_total":
-        record["pepxml"]["counts"]["pin_unjoined_hits"] = 0
-    elif fault == "negative":
-        record["pin"]["counts"]["pepxml_joined_rows"] = -1
-    elif fault == "false_shared_hits":
-        record["pepxml"]["counts"].update(pin_joined_hits=5, pin_unjoined_hits=1)
-    else:
-        record["pin"]["counts"]["rows"] = 5.0
-    with pytest.raises(ValueError):
-        protein_assignments.validate_native_join_counts(record)

@@ -1,53 +1,58 @@
 # Run from the repository root with:
-# uv run python -m experiments.metaproteomics_explorations.figure5_workflow run --config path/to/figure5.yaml
-# Cohort CSV columns: sample,group,injection,prediction_csv,mzml.
-# Groups: Technical, Workflow, Intra, Inter. Only Technical rows have injection 1..12.
-cohort: ???
-output_root: ???
+# uv run python -m experiments.metaproteomics_explorations.figure5_workflow run --config experiments/metaproteomics_explorations/figure5.yaml
+cohort: figure5_cohort.csv
+output_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
 scratch_root: /scratch/figure5-${oc.env:USER}
 
+discovery:
+  score_min: 0.9
+  use_anchor_bags: true
+  use_mass_equiv: true
+  mass_equiv_max_substitutions: 2
+  require_full_coverage: false
+  remove_precursor_penalty: false
+
 references:
-  microbial: ???
-  human: ???
-  contaminant: ???
-  uhgp100: ???
-  uniref100: ???
+  microbial: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference/microbial.faa
+  human: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference/human.faa
+  contaminant: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference/contaminant.faa
+  uhgp100: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/databases/uhgp-100.faa
+  uniref100: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations/expanded_reference_benchmark/catalogs/uniref100/uniref100.fasta
 taxonomy:
-  nodes: ???
-  names: ???
-  merged: ???
-  deleted: ???
+  nodes: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference_extra/isobaric_taxonomy/ncbi_taxonomy/nodes.dmp
+  names: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference_extra/isobaric_taxonomy/ncbi_taxonomy/names.dmp
+  merged: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference_extra/isobaric_taxonomy/ncbi_taxonomy/merged.dmp
+  deleted: /fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root/reference_extra/isobaric_taxonomy/ncbi_taxonomy/delnodes.dmp
 linkage:
-  uhgp90: ???
-  uhgp100: ???
-food_catalogue: ???
+  uhgp90: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/linkage/uhgp-90.tsv
+  uhgp100: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/linkage/uhgp-100.tsv
+food_catalogue: figure5_food_catalogue.json
 
 search:
-  workflow: ???
-  parameters: ???
+  workflow: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
+  database_slices: 8
   experiment: figure5
 tools:
-  fragpipe: ???
-  tools_folder: ???
-  msfragger: ???
-  java_home: ???
-  philosopher: ???
-  svg_renderer: ???
+  fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
+  tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
+  msfragger: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools/MSFragger-4.1.jar
+  java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
+  philosopher: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools/Philosopher/philosopher-v5.1.1
+  svg_renderer: /fs/home/hartout/.pixi/envs/yazi/bin/rsvg-convert
 
-# These limits apply to the whole stage, including native inventory workers.
-# Select values matching the allocation and input sizes before submission.
 resources:
-  cpus: ???
-  memory_gb: ???
-  workers: ???
-  ram_gb: ???
-  timeout_minutes: ???
-  inventory_workers: ???
-  inventory_heap_gb: ???
+  cpus: 128
+  memory_gb: 800
+  workers: 32
+  ram_gb: 400
+  timeout_minutes: 1440
+  inventory_workers: 32
+  inventory_heap_gb: 8
   native_threads: 1
-  reference_partitions: ???
-  owner_block_size: ???
+  reference_partitions: 32
+  owner_block_size: 64
 
 slurm:
   partition: p.hpcl94c
+  threads_per_core: 2
   account: null

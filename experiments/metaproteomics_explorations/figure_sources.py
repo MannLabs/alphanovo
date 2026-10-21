@@ -4,7 +4,7 @@ Taxonomy describes sequence ancestry, not dietary origin or species-level FDR.
 """
 
 from experiments.metaproteomics_explorations.isobaric_taxonomy import (
-    _Taxonomy,
+    Taxonomy,
 )
 
 # Precedence matters: host, plants and fungi are also eukaryotes.
@@ -19,7 +19,7 @@ _ROOTS = (
 )
 
 
-def _source_group(taxid: int, taxonomy: _Taxonomy) -> str:
+def _source_group(taxid: int, taxonomy: Taxonomy) -> str:
     lineage = taxonomy.lineage(taxid)
     if lineage is not None:
         for root, group in _ROOTS:

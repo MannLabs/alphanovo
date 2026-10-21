@@ -12,8 +12,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from experiments.metaproteomics_explorations import file_relations as files
-from experiments.metaproteomics_explorations.isobaric_taxonomy import _common_ancestor, _Taxonomy
+from alphanovo.utils import relations
+from experiments.metaproteomics_explorations.isobaric_taxonomy import Taxonomy, _common_ancestor
 from experiments.metaproteomics_explorations.mapping_contract import _taxonomy_sources
 
 RAW_SCHEMA = pa.schema([("raw_taxid", pa.int64())])
@@ -21,7 +21,7 @@ RANK_SCHEMA = pa.schema([("raw_taxid", pa.int64()), ("rank", pa.int64()), ("huma
 
 
 class _Lineages:
-    def __init__(self, taxonomy: _Taxonomy, budget: int) -> None:
+    def __init__(self, taxonomy: Taxonomy, budget: int) -> None:
         self.taxonomy = taxonomy
         self.budget = budget
         self.size = 0
@@ -46,19 +46,19 @@ class _Lineages:
 
 
 class TaxonomySummary:
-    """Map raw TaxIDs to lineage ranks without retaining hit populations in RAM.
+    """Assign matched proteins to taxonomic groups without keeping all matches in memory.
 
     Parameters
     ----------
     preparation : dict
-        Frozen nodes, scientific names, merged TaxIDs and deleted TaxIDs.
+        Paths to taxonomic relationships, scientific names, and merged or deleted identifiers.
     taxa_paths : list of pathlib.Path
-        Exhaustive typed evidence files containing a non-null int64 ``taxid``.
+        Match files with an integer taxonomic identifier in the ``taxid`` column.
     directory : pathlib.Path
         Parent of private temporary processing storage.
     memory_bytes : int
-        Bounds sort runs and additional lineage caching. The existing taxonomy
-        metadata representation is loaded once, as in the scalar oracle.
+        Memory limit for sorting and caching taxonomic ancestry. The taxonomy
+        itself is loaded once.
 
     Notes
     -----
@@ -133,7 +133,7 @@ class TaxonomySummary:
         return (current, path) if path is not None else (0, None)
 
     def _raw_batches(self, taxa_paths: list[Path]) -> Iterator[pa.RecordBatch]:
-        for batch in files.scan_batches(taxa_paths, columns=["taxid"]):
+        for batch in relations.scan_batches(taxa_paths, columns=["taxid"]):
             values = batch.column(0)
             if values.type != pa.int64() or values.null_count:
                 raise ValueError("Taxonomy evidence requires non-null int64 raw TaxIDs")
@@ -143,7 +143,7 @@ class TaxonomySummary:
         pending, size = [], 0
         budget = self.memory_bytes // 8
         self.valid_count = 0
-        for batch in files.scan_batches(path):
+        for batch in relations.scan_batches(path):
             for value in batch.column(0).to_numpy(zero_copy_only=True):
                 raw = int(value)
                 taxid, lineage = self._resolved(raw, aliases, deleted)
@@ -170,7 +170,7 @@ class TaxonomySummary:
 
     def _numbered_batches(self, ordered: Path, canonical: np.memmap) -> Iterator[pa.RecordBatch]:
         offset = 0
-        for batch in files.scan_batches(ordered):
+        for batch in relations.scan_batches(ordered):
             valid = pc.is_valid(batch.column("path")).to_numpy(zero_copy_only=False)
             count = int(valid.sum())
             ranks = np.full(len(batch), -1, dtype=np.int64)
@@ -191,7 +191,7 @@ class TaxonomySummary:
             raise ValueError("Taxonomy rank construction lost valid raw TaxIDs")
 
     def _build(self, taxa_paths: list[Path], aliases: dict[int, int], deleted: set[int]) -> None:
-        raw = files.sort_relation(
+        raw = relations.sort_relation(
             self._raw_batches(taxa_paths),
             RAW_SCHEMA,
             ("raw_taxid",),
@@ -200,21 +200,21 @@ class TaxonomySummary:
             unique=True,
         )
         resolved = self.work / "resolved.parquet"
-        files.write_batches(resolved, self.path_schema, self._resolved_batches(raw.paths[0], aliases, deleted))
+        relations.write_batches(resolved, self.path_schema, self._resolved_batches(raw.paths[0], aliases, deleted))
         ordered = self.work / "ordered.parquet"
-        files.sort_files(resolved, ordered, ("path", "raw_taxid"), memory_bytes=self.memory_bytes)
+        relations.sort_files(resolved, ordered, ("path", "raw_taxid"), memory_bytes=self.memory_bytes)
         canonical_path = self.work / "canonical.npy"
         canonical = np.lib.format.open_memmap(
             canonical_path, mode="w+", dtype=f"V{self.path_width}", shape=(self.valid_count,)
         )
         try:
             numbered = self.work / "numbered.parquet"
-            files.write_batches(numbered, RANK_SCHEMA, self._numbered_batches(ordered, canonical))
+            relations.write_batches(numbered, RANK_SCHEMA, self._numbered_batches(ordered, canonical))
             canonical.flush()
         finally:
             canonical._mmap.close()
         ranks = self.work / "ranks.parquet"
-        files.sort_files(numbered, ranks, ("raw_taxid",), memory_bytes=self.memory_bytes)
+        relations.sort_files(numbered, ranks, ("raw_taxid",), memory_bytes=self.memory_bytes)
         rank_path, key_path, human_path = self.work / "ranks.npy", self.work / "keys.npy", self.work / "human.npy"
         mappings = []
         try:
@@ -223,7 +223,7 @@ class TaxonomySummary:
                 for path, dtype in ((key_path, np.int64), (rank_path, np.int64), (human_path, np.bool_))
             )
             offset = 0
-            for batch in files.scan_batches(ranks):
+            for batch in relations.scan_batches(ranks):
                 for index, name in enumerate(RANK_SCHEMA.names):
                     mappings[index][offset : offset + len(batch)] = batch.column(name).to_numpy(
                         zero_copy_only=name != "human_hit"

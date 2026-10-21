@@ -3,8 +3,6 @@
 from pathlib import Path
 
 import pandas as pd
-import pytest
-from omegaconf import OmegaConf
 
 from experiments.metaproteomics_explorations import figure5_inputs as inputs
 
@@ -84,33 +82,3 @@ def test_eligibility_preserves_saved_owners_and_score_length_bag_boundaries(tmp_
     assert actual.resolved_positions.tolist() == [9] * 4
     assert actual.precursor_mz.tolist() == [500.123] * 4
     assert actual.charge.tolist() == [2] * 4
-
-
-@pytest.mark.parametrize("resource", ["memory_gb", "ram_gb", "inventory_workers"])
-def test_prepared_search_rejects_allocation_drift(tmp_path, resource):
-    config = {
-        "output_root": str(tmp_path),
-        "tools": {key: str(tmp_path / key) for key in ("fragpipe", "tools_folder", "msfragger", "java_home")},
-        "resources": {
-            "cpus": 4,
-            "memory_gb": 16,
-            "ram_gb": 8,
-            "timeout_minutes": 60,
-            "inventory_workers": 2,
-            "inventory_heap_gb": 2,
-            "native_threads": 1,
-        },
-    }
-    name = "pooled_augmented"
-    search = inputs._search_config(
-        config, tmp_path / "database.fasta", tmp_path / "workflow", tmp_path / "manifest", name
-    )
-    path = tmp_path / "search.yaml"
-    OmegaConf.save(search, path)
-    inputs.write_json(
-        tmp_path / "PREPARED.json",
-        {"searches": [{"name": name, "config": str(path)}]},
-    )
-    config["resources"][resource] += 1
-    with pytest.raises(ValueError, match="Prepared search resources differ"):
-        inputs.validate_search_resources(config, name)

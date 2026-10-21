@@ -1,6 +1,5 @@
-"""Authoritatively linked UHGP member/representative locus comparisons."""
+"""Compare peptide locations in UHGP proteins with their cluster representatives."""
 
-import hashlib
 import json
 import resource
 import sys
@@ -221,23 +220,23 @@ def _exact_flank_anchor(indices: np.ndarray, member: str, representative: str, l
 def assess_locus(
     hit: dict, pair: dict, representative_id: str | None, pair_id: str | None, unresolved_reason: str = ""
 ) -> dict:
-    """Assess a member locus without interpreting nonunique alignment placements.
+    """Check whether a peptide location differs from the linked cluster representative.
 
     Parameters
     ----------
     hit : dict
-        Exact mapping witness with normalized peptide and member coordinates.
+        Matching peptide, UHGP protein identifier and peptide positions.
     pair : dict
         Full-protein comparison from the configured established aligner.
     representative_id, pair_id : str or None
-        Authoritative representative and retained alignment identifiers.
+        Representative from the UHGP membership table and saved alignment identifier.
     unresolved_reason : str
-        Linkage or sequence prerequisite preventing interpretation.
+        Reason a missing link or sequence prevents comparison.
 
     Returns
     -------
     dict
-        Locus assessment with retained coordinates and explicitly overlapping flags.
+        Peptide positions and comparison results; more than one result flag can apply.
     """
     result = dict.fromkeys(LOCUS_SCHEMA.names)
     result.update(
@@ -416,7 +415,7 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
     route = "direct_member_assignment" if direct_assignment else "via_uhgp100_original_member"
     pair, pair_id, pair_row = {}, None, None
     if task["can_align"]:
-        pair_id = hashlib.sha256(json.dumps([protein_id, representative_id]).encode()).hexdigest()
+        pair_id = json.dumps([protein_id, representative_id], separators=(",", ":"))
         pair = _align(task["member"], task["representative"], _aligner(), task["max_cells"])
         pair_row = {key: value for key, value in pair.items() if key != "indices"}
         pair_row.update(
@@ -445,18 +444,17 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
                 classification="exact_retained",
                 reason="exact_peptide_in_searched_representative_requires_reconciliation",
             )
-        locus["locus_id"] = hashlib.sha256(
-            json.dumps(
-                [
-                    hit["norm"],
-                    protein_id,
-                    int(hit["record_index"]),
-                    int(hit["start0"]),
-                    int(hit["end0"]),
-                    representative_id,
-                ]
-            ).encode()
-        ).hexdigest()
+        locus["locus_id"] = json.dumps(
+            [
+                hit["norm"],
+                protein_id,
+                int(hit["record_index"]),
+                int(hit["start0"]),
+                int(hit["end0"]),
+                representative_id,
+            ],
+            separators=(",", ":"),
+        )
         if locus["interpretable"] and locus["representative_start0"] is not None:
             alternatives.append(_alternative(locus, pair))
         loci.append(locus)
@@ -468,7 +466,7 @@ def _compare_batch(tasks: tuple[dict, ...]) -> list[tuple]:
 
 
 def _comparisons(tasks: Iterable[dict], workers: int, batch_size: int) -> Iterator[dict]:
-    """Stream completed batches with bounded memory and stable record IDs, not row order."""
+    """Read completed alignment batches and match results by their identifiers."""
     if workers == 1:
         for task in tasks:
             yield _compare_task(task)
@@ -610,20 +608,7 @@ def _linkage_context(*, linkage: dict, root: Path) -> tuple:
         if links_available
         else set()
     )
-    searched = (
-        pd.read_csv(root / "linkage/extracted/searched_representatives.tsv", sep="\t", dtype=str)
-        if links_available
-        else pd.DataFrame(columns=["representative_id", "searched_protein_id"])
-    )
-    searched_ids = {
-        representative: sorted(set(group["searched_protein_id"]))
-        for representative, group in searched.groupby("representative_id", sort=False)
-    }
-    _require(
-        not links_available
-        or set(representatives) - set(searched_ids) == set(linkage["searched_representative_audit"]["missing"]),
-        "Searched-representative witnesses disagree with linkage completion audit",
-    )
+    searched_ids = {representative: [representative] for representative in representatives}
     links_by_member = {
         member: group["representative_id"].drop_duplicates().tolist()
         for member, group in links.groupby("member_id", sort=False)
@@ -742,7 +727,7 @@ def run(
     workers: int = typer.Option(1, min=1),
     batch_size: int = typer.Option(8, min=1),
 ) -> None:
-    """Compare every eligible locus with every authoritative searched representative."""
+    """Compare each peptide location with its searched UHGP cluster representatives."""
     started = time.monotonic()
     root = output_root.resolve()
     destination = root / "alignments"

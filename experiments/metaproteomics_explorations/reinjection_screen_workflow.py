@@ -1,4 +1,11 @@
-"""SLURM-ready fold orchestration around the validated complete screening APIs."""
+"""Read spectrum-comparison settings from the configured database search.
+
+The comparison supports tryptic digestion, fixed cysteine carbamidomethylation,
+methionine oxidation and protein-N-terminal acetylation. The reader checks that
+the search uses these rules, then returns its peptide-length, missed-cleavage and
+precursor/fragment tolerance settings. A shared table definition stores each
+identified peptide with its acquisition, scan and measured peaks.
+"""
 
 import pyarrow as pa
 
@@ -9,6 +16,19 @@ from experiments.metaproteomics_explorations.validation import require as _requi
 
 
 def settings(inputs: dict) -> ScreenSettings:
+    """Read digestion, modification and mass-tolerance settings for the comparison.
+
+    Parameters
+    ----------
+    inputs : dict
+        Search workflow values under ``settings.workflow``.
+
+    Returns
+    -------
+    ScreenSettings
+        Peptide lengths, missed cleavages and mass tolerances. Unsupported
+        digestion or modification rules raise an error.
+    """
     values = inputs["settings"]["workflow"]
     expected = {
         "msfragger.precursor_mass_units": "1",
@@ -30,11 +50,11 @@ def settings(inputs: dict) -> ScreenSettings:
     }
     _require(
         not any((values[key] != value for key, value in expected.items())),
-        "Frozen search chemistry or enzyme is unsupported by validated screen",
+        "Search digestion or fragment settings are unsupported by this comparison",
     )
     _require(
         float(values["msfragger.precursor_mass_lower"]) == -float(values["msfragger.precursor_mass_upper"]),
-        "Screen requires symmetric frozen precursor bounds",
+        "Spectrum comparison requires symmetric precursor tolerances",
     )
     fixed = {
         parts[1].strip(): float(parts[0])
@@ -50,7 +70,7 @@ def settings(inputs: dict) -> ScreenSettings:
     }
     _require(
         fixed == {"C (cysteine)": 57.02146} and variable == {(15.9949, "M", 3), (42.0106, "[^", 1)},
-        "Enabled search modifications differ from validated package chemistry",
+        "Search modifications are unsupported by this comparison",
     )
     return ScreenSettings(
         precursor_ppm=float(values["msfragger.precursor_mass_upper"]),

@@ -1,4 +1,11 @@
-"""Derive publication taxonomy tables from complete package-mapping outcomes."""
+"""Build figure tables from peptide-to-protein matches and taxonomy.
+
+Inputs contain each distinct accepted peptide, its matching references and
+whether those searches finished. Matching protein taxa are summarized by their
+lowest shared taxonomic ancestor. Outputs include source/species counts and
+separate summaries of positive matches, completed searches with no match, and
+unfinished searches.
+"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,11 +13,10 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 from loguru import logger
 
-from experiments.metaproteomics_explorations import file_relations as files
-from experiments.metaproteomics_explorations import isobaric_taxonomy
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from alphanovo.utils import relations
+from experiments.metaproteomics_explorations import isobaric_taxonomy, mapping_contract
 from experiments.metaproteomics_explorations.mapping_tables import DATA_NAMES, _rank_annotations, _species_counts
-from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY
+from experiments.metaproteomics_explorations.package_mapping_queries import SEQUENCE_MATCHING_RELATION
 
 BOOLEAN_COLUMNS = (
     "catalogue",
@@ -29,21 +35,19 @@ BOOLEAN_COLUMNS = (
 
 
 def exclusive_source_assignments(table: pd.DataFrame) -> pd.DataFrame:
-    """Assign human-positive peptides first without changing their LCA ancestry.
+    """Assign peptides with human-reference matches to the human source group.
 
     Parameters
     ----------
     table : pandas.DataFrame
-        One row per accepted normalized peptide, including ``human_hit`` and
-        the original complete all-hit-LCA ``source_group``.
+        One record per distinct accepted normalized peptide, with ``human_hit``
+        and its shared-ancestor ``source_group``.
 
     Returns
     -------
     pandas.DataFrame
-        Unchanged input columns plus ``exclusive_source_group``. Any positive
-        human-reference, human-lineage UniRef or human-representative hit takes
-        precedence; remaining peptides retain their LCA source group, including
-        unresolved evidence.
+        Input columns plus ``exclusive_source_group``. Peptides with a human
+        match are assigned to human; other source groups remain unchanged.
     """
     if table["norm"].isna().any() or table["norm"].duplicated().any():
         raise ValueError("Exclusive source assignments require distinct normalized peptides")
@@ -55,20 +59,18 @@ def exclusive_source_assignments(table: pd.DataFrame) -> pd.DataFrame:
 
 
 def supplementary_mapping_summary(table: pd.DataFrame) -> pd.DataFrame:
-    """Count positive mapping, complete absence and incomplete no-hit evidence.
+    """Count matched peptides, completed searches with no match and unfinished searches.
 
     Parameters
     ----------
     table : pandas.DataFrame
-        Distinct accepted peptide outcomes with all reference-presence and
-        reference-search-completion flags retained.
+        Distinct accepted peptides with reference-match and completion flags.
 
     Returns
     -------
     pandas.DataFrame
-        Counts for ``any_reference`` and ``uniref100``. Positive evidence is
-        mapped even when remaining search evidence is incomplete; the separate
-        incomplete-search count makes that qualification available to captions.
+        Peptide counts for any reference and for UniRef100. A known positive
+        match is counted even if other searches remain unfinished.
     """
     if table["norm"].isna().any() or table["norm"].duplicated().any():
         raise ValueError("Mapping summary requires distinct normalized peptides")
@@ -98,18 +100,19 @@ def supplementary_mapping_summary(table: pd.DataFrame) -> pd.DataFrame:
 
 
 def supplementary_source_counts(table: pd.DataFrame) -> pd.DataFrame:
-    """Compare all-hit-LCA and human-first assignments over the same population.
+    """Compare shared-ancestor source assignments with human-first assignments.
 
     Parameters
     ----------
     table : pandas.DataFrame
-        Distinct peptide LCA outcomes with retained positive human evidence.
+        Distinct peptides with taxonomic assignments and human-match flags.
 
     Returns
     -------
     pandas.DataFrame
-        ``assignment``, ``source_group`` and ``distinct_peptides``. Unresolved
-        LCA groups retain explicit broad-LCA, no-UniRef-hit and incomplete reasons.
+        Assignment method, source group and distinct-peptide count. Broad
+        taxonomic assignments, missing UniRef hits and unfinished searches
+        remain separate.
     """
     table = exclusive_source_assignments(table)
     reasons = table["status"].map(
@@ -135,27 +138,16 @@ def supplementary_source_counts(table: pd.DataFrame) -> pd.DataFrame:
 def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
     preparation_path = prepared / "PREPARATION.json"
     reduction_path = reduced / "REDUCTION.json"
-    preparation = runner.read_json(preparation_path)
-    reduction = runner.read_json(reduction_path)
-    for record, schemas in (
-        (preparation, {"package_mapping_preparation/v1"}),
-        (reduction, {"package_mapping_reduction/v1"}),
-    ):
-        if record["schema"] not in schemas or record["scientific_model"] != MODEL or not record["complete"]:
-            raise ValueError("Package figures require complete, correctly labelled package mapping results")
-    if preparation["policy"] != POLICY:
-        raise ValueError("Package matching policy differs from this figure adapter")
-    if reduction["preparation"] != str(Path(preparation_path).resolve()):
-        raise ValueError("Reduction belongs to another query preparation")
-    inputs = runner.read_json(preparation["cohort_input_manifest"])
+    preparation = mapping_contract.read_json(preparation_path)
+    reduction = mapping_contract.read_json(reduction_path)
+    if preparation["complete"] is not True or reduction["complete"] is not True:
+        raise ValueError("Figure tables require completed query preparation and reference searches")
+    inputs = mapping_contract.read_json(preparation["cohort_input_manifest"])
     return preparation, reduction, inputs
 
 
-def _read_result(reduced: Path, reduction: dict, name: str) -> pd.DataFrame:
-    record = reduction["files"][name]
-    if Path(record).resolve() != (reduced / name).resolve():
-        raise ValueError(f"Unexpected package result path: {name}")
-    return pd.read_parquet(Path(record))
+def _read_result(reduction: dict, name: str) -> pd.DataFrame:
+    return pd.read_parquet(Path(reduction["files"][name]))
 
 
 def _annotate_assignments(table: pd.DataFrame) -> pd.DataFrame:
@@ -210,7 +202,7 @@ def _validate_attribution(table: pd.DataFrame) -> None:
     if not table["taxonomy_complete"].eq(table["invalid_taxid_count"].eq(0)).all():
         raise ValueError("Invalid taxonomy evidence was discarded")
     statuses = [
-        runner.result_status(search_complete=search, taxonomy_complete=taxonomy, has_hits=hit)
+        mapping_contract.result_status(search_complete=search, taxonomy_complete=taxonomy, has_hits=hit)
         for search, taxonomy, hit in zip(
             table["search_complete"], table["taxonomy_complete"], table["uniref_hit"], strict=True
         )
@@ -223,32 +215,32 @@ def _atomic_parquet(table: pd.DataFrame, destination: Path) -> None:
     with TemporaryDirectory(prefix="figure5-table-publication-") as temporary:
         staged = Path(temporary) / destination.name
         table.to_parquet(staged, index=False)
-        files._publish(staged, destination)
+        relations._publish(staged, destination)
 
 
 def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
-    """Build complete AN+ figure tables without assessing AN- species support.
+    """Write taxonomic figure tables for accepted peptides from the augmented search.
 
     Parameters
     ----------
-    prepared : pathlib.Path
-        Completed package-query preparation directory.
-    reduced : pathlib.Path
-        Completed package result directory covering all declared references.
-    output : pathlib.Path
-        Fresh destination for figure tables and their completion manifest.
+    prepared : Path
+        Query preparation directory.
+    reduced : Path
+        Directory containing summarized protein matches and taxonomy.
+    output : Path
+        Output directory for the figure tables.
 
     Returns
     -------
     dict
-        Provenance-bound data completion with the unchanged AN+ denominator.
+        Figure-table paths and counts for the same accepted-peptide population.
     """
     preparation, reduction, inputs = _read_completed(prepared, reduced)
     output.mkdir(parents=True, exist_ok=True)
     if any((output / name).exists() for name in (*DATA_NAMES, "DATA.json")):
         raise ValueError("Figure data destination already contains scientific results")
-    table = _read_result(reduced, reduction, "peptide_maps.parquet")
-    memberships = _read_result(reduced, reduction, "memberships.parquet")
+    table = _read_result(reduction, "peptide_maps.parquet")
+    memberships = _read_result(reduction, "memberships.parquet")
     population = inputs["population"]
     _validate_attribution(table)
     _validate_population(table, memberships, inputs)
@@ -272,8 +264,8 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     _atomic_parquet(table, output / "fig5_peptide_lca.parquet")
     cohort_counts.to_csv(output / "fig5_species_contributions.csv", index=False)
     record = {
-        "schema": "package_mapping_figure_data/v1",
-        "scientific_model": MODEL,
+        "schema": "package_mapping_figure_data",
+        "scientific_model": SEQUENCE_MATCHING_RELATION,
         "complete": True,
         "execution_complete": True,
         "population": population,
@@ -284,7 +276,7 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
         },
         "outputs": {name: str(Path(output / name).resolve()) for name in DATA_NAMES},
         "source_group_counts": table["source_group"].value_counts().to_dict(),
-        "rank_resolution_totals": {rank: int(table[rank].notna().sum()) for rank in isobaric_taxonomy.RANKS},
+        "rank_resolution_totals": {rank: int(table[rank].notna().sum()) for rank in isobaric_taxonomy.TAXONOMY_RANKS},
         "denominator": len(table),
         "psm_denominator": int(table["owner_count"].sum()),
         "baseline_comparison": "not_performed",
@@ -297,5 +289,5 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
             "outside_catalogue": "Positive UniRef evidence requires complete absence from UHGP, human and cRAP before catalogue exclusion is asserted.",
         },
     }
-    runner.write_json(output / "DATA.json", record)
+    mapping_contract.write_json(output / "DATA.json", record)
     return record

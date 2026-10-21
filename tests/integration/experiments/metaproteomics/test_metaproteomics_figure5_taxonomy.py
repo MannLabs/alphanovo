@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from alphanovo.constants.search import MASS_UNITS_PER_DA
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
 
@@ -14,11 +15,16 @@ from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
 def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
     mass = (
         sum(
-            taxonomy.evidence.AA_UNITS[aa] + (taxonomy.evidence.MOD_UNITS[taxonomy.evidence.CAM] if aa == "C" else 0)
+            taxonomy.evidence.RESIDUE_MASS_UNITS[aa]
+            + (
+                taxonomy.evidence.MODIFICATION_MASS_UNITS[taxonomy.evidence.CARBAMIDOMETHYL_MODIFICATION]
+                if aa == "C"
+                else 0
+            )
             for aa in sequence
         )
-        + taxonomy.evidence.WATER_UNITS
-    ) / taxonomy.evidence.SCALE
+        + taxonomy.evidence.WATER_MASS_UNITS
+    ) / MASS_UNITS_PER_DA
     return {
         "search_name": "pooled_augmented",
         "spectrum": f"{run}.{scan}.{scan}.2",

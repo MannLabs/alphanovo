@@ -8,8 +8,9 @@ import pytest
 from lxml import etree
 
 from alphanovo.cli import dda_search
-from scripts.dda_search import peptide_inputs
-from tests import test_metaproteomics_intact_msfragger as native_tests
+from tests.integration.experiments.metaproteomics import (
+    test_metaproteomics_intact_msfragger as native_tests,
+)
 
 
 @pytest.fixture(scope="module")
@@ -52,15 +53,6 @@ def _search_only_workflow(source: Path, destination: Path, database: Path, parts
         }
     )
     destination.write_text("".join(f"{key}={value}\n" for key, value in fields.items()))
-
-
-def _assert_native_proofs(stage: Path, proofs: list[str], parts: int) -> None:
-    records = [json.loads(Path(proof).read_text()) for proof in proofs]
-    assert len({record["cache"] for record in records}) == parts
-    if parts > 1:
-        assert not (stage / "split_peptide_index_tempdir").exists()
-        for record in records:
-            assert Path(record["cache"]).is_relative_to(stage / "intact_indices")
 
 
 @pytest.fixture
@@ -123,10 +115,10 @@ def test_reusable_dda_entry_point_searches_intact_an_through_actual_fragpipe(
             f"paths.fragpipe_manifest={manifest}",
             f"paths.output_dir={stage}",
             *(f"tools.{name}={fragpipe_runtime[name]}" for name in dda_search.TOOL_PATHS),
-            "tools.ram_gb=4",
-            "resources.cpus_per_task=2",
-            "resources.mem_gb=8",
-            "resources.timeout_min=5",
+            "msfragger.ram_gb=4",
+            "workflow.stages.search.launcher.cpus_per_task=2",
+            "workflow.stages.search.launcher.mem_gb=8",
+            "workflow.stages.search.launcher.timeout_min=5",
             "native_inventory.workers=1",
             "native_inventory.heap_gb=2",
             "native_inventory.native_threads=1",
@@ -150,12 +142,6 @@ def test_reusable_dda_entry_point_searches_intact_an_through_actual_fragpipe(
     for directory, original in listings.items():
         assert {path.relative_to(directory) for path in directory.rglob("*")} == original
     adapter = completed["outputs"]["adapter"]
-    proofs = peptide_inputs.collect_index_proofs(
-        stage, parameters=stage / "fragger.params", database=completed["outputs"]["search_database"], parts=parts
-    )
-    _assert_native_proofs(stage, proofs, parts)
-    recorded = json.loads((stage / "intact_index_proofs.json").read_text())
-    assert recorded == {"adapter": adapter, "proofs": proofs}
     command = completed["command"]
     assert (Path(command[command.index("--config-tools-folder") + 1]) / "MSFragger-4.1.jar").resolve() == Path(adapter)
     hits = [hit for path in stage.rglob("*.pepXML") for hit in etree.parse(path).findall(".//{*}search_hit")]

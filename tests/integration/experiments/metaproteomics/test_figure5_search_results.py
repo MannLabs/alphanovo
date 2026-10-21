@@ -8,6 +8,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from pyprojroot import find_root
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import figure5_search_results as results
@@ -99,9 +100,7 @@ def _union_inputs(tmp_path, data, settings, psms, ions):
         _tsv(path, fields, [{key: row[key] for key in fields} for row in rows])
         paths[label] = str(path)
     runs = sorted({row["Spectrum"].rsplit(".", 3)[0] for row in data["psm"]})
-    return results.SearchInputs(
-        {"name": "crossfit_A_augmented", "run_stems": runs}, tmp_path, {}, {}, {}, {}, paths, settings
-    )
+    return results.SearchInputs({"name": "crossfit_A_augmented", "run_stems": runs}, {}, paths, settings)
 
 
 def _parsed_report(output, psms, peptides, ions, *, name="pooled_augmented", inventory=None):
@@ -118,6 +117,45 @@ def _parsed_report(output, psms, peptides, ions, *, name="pooled_augmented", inv
         "counts": counts,
         "outputs": {label: str(output / f"{label}.parquet") for label in ("accepted", "assignments", "peptide_report")},
     }
+
+
+@pytest.fixture
+def prepared_reference_search(tmp_path):
+    stage = tmp_path / "searches/pooled_standard"
+    stage.mkdir(parents=True)
+    psm = _psm()
+    inputs = _union_inputs(stage, {"psm": [psm], "peptide": [_peptide()]}, screen.ScreenSettings(), [psm], [_ion(psm)])
+    fixtures = find_root("pyproject.toml", start=Path(__file__).resolve().parent) / "tests/test_data"
+    parameters = stage / "fragger.params"
+    parameters.write_text(
+        (fixtures / "msfragger_intact.params")
+        .read_text()
+        .replace("database_name =", "database_name = /producer/search/database.faa")
+    )
+    config = tmp_path / "search.yaml"
+    results._record(config, {"paths": {"output_dir": str(stage)}})
+    database = tmp_path / "reference.faa"
+    database.write_text(">reference\nPEPTIDEK\n>rev_reference\nEDITPEPK\n")
+    paths = {"target_decoy_fasta": str(database)}
+    row = inputs.row | {
+        "name": "pooled_standard",
+        "config": str(config),
+        "database": str(database),
+        "inputs": paths,
+        "settings": {},
+    }
+    results._record(tmp_path / "PREPARED.json", {"searches": [row], "qualification": "fresh_raw_inputs"})
+    results._record(stage / "COMPLETE.json", {"inputs": paths, "outputs": {"parameters": str(parameters)}})
+    return tmp_path
+
+
+def test_prepare_reference_search_uses_current_prepared_inputs(prepared_reference_search):
+    completed = results._load(results.prepare_search(prepared_reference_search, "pooled_standard"))
+    accepted = pd.read_parquet(completed["outputs"]["accepted"])
+    assert completed["counts"]["accepted_psms"] == 1
+    assert accepted.sequence.tolist() == ["PEPTIDEK"]
+    assert accepted.primary_reference_assignment.all()
+    assert completed["search_inputs"]["target_decoy_fasta"] == str(prepared_reference_search / "reference.faa")
 
 
 def test_reinjection_literal_intersection_precedes_normalization(tmp_path):
@@ -209,11 +247,12 @@ def test_zero_qualifying_psms_retain_the_acquisition_census(tmp_path, probabilit
     assert record["counts"]["runs_with_report_psms"] == int(probability is not None)
 
 
-def test_mass_groups_require_observed_intermediates_and_symmetric_rules():
-    ends = {"ANQK", "AGGAGK", "ADK", "ANK"}
+def test_mass_groups_require_observed_intermediates_and_include_directional_replacements():
+    ends = {"ANQK", "AGGAGK", "ADK", "ANK", "AEK", "AQK"}
     grouped = results.mass_groups(ends).set_index("normalized_sequence").group_id
     assert grouped["ANQK"] != grouped["AGGAGK"]
-    assert grouped["ADK"] != grouped["ANK"]
+    assert grouped["ADK"] == grouped["ANK"]
+    assert grouped["AEK"] == grouped["AQK"]
     grouped = results.mass_groups(ends | {"AGGQK"}).set_index("normalized_sequence").group_id
     assert grouped["ANQK"] == grouped["AGGQK"] == grouped["AGGAGK"]
     with pytest.raises(ValueError, match="normalized"):
@@ -221,8 +260,8 @@ def test_mass_groups_require_observed_intermediates_and_symmetric_rules():
 
 
 def test_mass_groups_preserve_components_across_workers_and_completion_order(monkeypatch):
-    monkeypatch.setattr(results, "GROUP_BATCH", 2)
-    population = {"ANQK", "AGGQK", "AGGAGK", "ADK", "ANK", "PEPTIDEK"}
+    monkeypatch.setattr(results, "MASS_GROUP_BATCH_SIZE_PEPTIDES", 2)
+    population = {"ANQK", "AGGQK", "AGGAGK", "ADK", "ANK", "AEK", "AQK", "PEPTIDEK"}
     expected = results.mass_groups(population, 1)
     pd.testing.assert_frame_equal(expected, results.mass_groups(population, 2))
     edge_batches = results._edge_batches
@@ -256,7 +295,10 @@ def test_reinjection_group_source_precedence_is_population_specific(tmp_path):
     ]
     path = tmp_path / "accepted.parquet"
     pq.write_table(
-        pa.Table.from_pylist([dict(zip(columns, row, strict=True)) for row in frames], schema=results.OBS_SCHEMA), path
+        pa.Table.from_pylist(
+            [dict(zip(columns, row, strict=True)) for row in frames], schema=results.OBSERVATION_SCHEMA
+        ),
+        path,
     )
     stages = {"crossfit_A_augmented": {"outputs": {"accepted": str(path)}}}
     output = tmp_path / "summary"
@@ -271,7 +313,8 @@ def test_reinjection_group_source_precedence_is_population_specific(tmp_path):
 
 @pytest.fixture
 def native_union(tmp_path):
-    data = results._load(Path("tests/test_data/fig5_native_report_union.json"))
+    fixtures = find_root("pyproject.toml", start=Path(__file__).resolve().parent) / "tests/test_data"
+    data = results._load(fixtures / "fig5_native_report_union.json")
     settings = screen.ScreenSettings(max_variable_mods=data["max_variable_mods"])
     forms = tmp_path / "forms.jsonl"
     forms.write_text("".join(json.dumps(row) + "\n" for row in data["native_forms"]))
@@ -345,7 +388,11 @@ def test_source_categories_union_qualifying_primary_and_alternative_assignments(
 
 def test_report_assignments_require_actually_offered_localized_chemistry(source_report):
     sequence = "MCMPEPTIDEK"
-    inventory = {AN: {(normalize_peptide_sequence(sequence), f"{screen.OXIDATION};{screen.CAM_MODIFICATION}", "1;2")}}
+    inventory = {
+        AN: {
+            (normalize_peptide_sequence(sequence), f"{screen.OXIDATION_MODIFICATION};{screen.CAM_MODIFICATION}", "1;2")
+        }
+    }
     rows = [
         _psm(sequence, 1, protein=AN),
         _psm(sequence, 2, protein=AN, assigned="1M(15.9949)", modified="M[147]C[160]MPEPTIDEK"),
@@ -365,6 +412,13 @@ def test_report_assignments_require_actually_offered_localized_chemistry(source_
 
 def test_real_native_peptide_union_resolves_actual_forms_without_relaxing_cap(tmp_path, native_union):
     data, inventory, settings = native_union
+    parents = {}
+    source = tmp_path / "additions.faa"
+    with source.open("wb") as output:
+        results._addition_record(
+            data["protein_id"], [f">{data['protein_id']}\n".encode(), f"{data['sequence']}\n".encode()], parents, output
+        )
+    assert parents == {data["protein_id"]: data["sequence"]}
     with pytest.raises(ValueError, match="count exceeds"):
         results.reports._reported_form(data["sequence"], data["peptide"][0]["Assigned Modifications"], settings)
     inputs = _union_inputs(tmp_path, data, settings, data["psm"], data["ion"])

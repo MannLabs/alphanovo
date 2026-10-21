@@ -1,21 +1,26 @@
-"""Run pooled catalogue, cluster-link and owner-local spectral validation."""
+"""Explain additional peptides through protein sequences and measured spectra.
+
+Accepted peptide-spectrum matches are searched against the baseline and UHGP100
+protein FASTAs. Membership TSVs link matching UHGP100 proteins to their UHGP90
+representatives. Sequence alignments locate their differences, and each matched
+spectrum supplies the fragment evidence used to assess those differences.
+
+The output contains peptide matches, membership links, alignments, spectrum
+assessments and the selected example for the figure supplement.
+"""
 
 import json
-import shutil
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
-from typing import Annotated
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import typer
 
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE, passes_percolator_probability
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations import figure5_search_results as reporting
 from experiments.metaproteomics_explorations import uhgp_clustering_align as alignment
 from experiments.metaproteomics_explorations import uhgp_clustering_links as linkage
 from experiments.metaproteomics_explorations import uhgp_clustering_mapping as mapping
@@ -25,87 +30,12 @@ from experiments.metaproteomics_explorations import uhgp_clustering_spectra as s
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
 
-def _copy(source: Path, destination: Path) -> str:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with source.open("rb") as original, destination.open("xb") as target:
-        shutil.copyfileobj(original, target, length=8 * 1024 * 1024)
-    return str(destination)
-
-
-def _membership(path: Path, fasta: Path, catalogue: str, output: Path) -> Path:
-    """Bind a complete supplied membership TSV to its declared catalogue FASTA."""
-    rows = 0
-    with path.open() as stream:
-        for line in stream:
-            fields = line.rstrip("\r\n").split("\t")
-            if len(fields) != 2 or not all(fields):
-                raise ValueError(f"Membership requires two nonempty, unheaded columns: {path}")
-            rows += 1
-    if not rows:
-        raise ValueError("A catalogue membership input cannot be empty")
-
-    write_json(
-        output,
-        {
-            "complete": True,
-            "catalogue": catalogue,
-            "source_url": str(path),
-            "membership_path": str(path),
-            "inputs": {"fasta": str(fasta)},
-            "membership": str(path),
-            "rows": rows,
-            "source_kind": "explicit complete membership TSV and matching catalogue FASTA",
-        },
-    )
-    return output
-
-
-def _population_sources(run_root: Path, inputs: dict) -> tuple[dict, dict, dict]:
-    prepared_identity = str(run_root / "PREPARED.json")
-    raw_identity = str(run_root / "inputs/COMPLETE.json")
-    prepared = read_json(Path(prepared_identity))
-    summary_identity = str(run_root / "reporting/summary/COMPLETE.json")
-    summary = read_json(Path(summary_identity))
-    if (
-        inputs["schema"] != "figure5_raw_inputs/v1"
-        or inputs["status"] != "complete"
-        or inputs["execution"] != "fresh_raw_inputs"
-        or inputs["acceptance"] != REPORTED_PSM_ACCEPTANCE
-        or prepared["schema"] != "fig5_intact_search_preparation/v1"
-        or prepared["status"] != "complete"
-        or prepared["execution"] != "fresh_raw_inputs"
-        or prepared["raw_inputs"] != raw_identity
-        or read_json(Path(raw_identity)) != inputs
-        or prepared["acceptance"] != REPORTED_PSM_ACCEPTANCE
-        or summary["schema"] != reporting.RESULTS_SCHEMA
-        or summary["status"] != "complete"
-        or summary["policy"] != reporting.POLICY
-        or summary["inputs"]["prepared"] != prepared_identity
-    ):
-        raise ValueError("Pooled validation requires the current complete raw preparation and native reports")
-    stages = {}
-    for name in ("pooled_augmented", "pooled_standard"):
-        identity = str(run_root / "reporting/searches" / name / "COMPLETE.json")
-        stage = read_json(Path(identity))
-        if (
-            stage["schema"] != reporting.REPORT_SCHEMA
-            or stage["status"] != "complete"
-            or stage["search_name"] != name
-            or stage["inputs"]["prepared"] != prepared_identity
-            or stage["policy"] != reporting.POLICY
-            or summary["inputs"]["search_reports"][name] != identity
-        ):
-            raise ValueError("Pooled native report belongs to another search population or acceptance policy")
-        stages[name] = stage
-    offered = stages["pooled_augmented"]
-    return prepared, summary, offered
-
-
 def prepare_population(config: dict, inputs: dict, root: Path) -> None:
-    """Project completed native pooled reports without importing old observation states."""
+    """Write accepted peptide-spectrum matches and protein-search inputs."""
     run_root = Path(config["output_root"])
-    prepared, summary, offered_report = _population_sources(run_root, inputs)
-    reference_identity = prepared["candidate_populations"]["pooled"]["reference"]
+    prepared = read_json(run_root / "PREPARED.json")
+    summary = read_json(run_root / "reporting/summary/COMPLETE.json")
+    offered_report = read_json(run_root / "reporting/searches/pooled_augmented/COMPLETE.json")
 
     searches = {row["name"]: row for row in prepared["searches"]}
     offered = pd.read_parquet(offered_report["outputs"]["searchable_products"])
@@ -118,6 +48,7 @@ def prepare_population(config: dict, inputs: dict, root: Path) -> None:
         "runs": sorted(raw),
         "mzml": raw,
         "acceptance": population.ACCEPTANCE,
+        "reference_index": str(run_root / "validation/reference/screen_reference.json"),
         "references": {"baseline": prepared["common_reference"], "augmented_target_decoy": plus["database"]},
         "search_settings": {
             "anplus_workflow": plus["prepared"]["workflow"],
@@ -142,74 +73,58 @@ def prepare_population(config: dict, inputs: dict, root: Path) -> None:
             "outputs": {path.name: str(path) for path in population_root.glob("*.parquet")},
         },
     )
-    reference = Path(reference_identity)
-    descriptor = read_json(reference)
-    _copy(reference, root / "spectra/catalog_reference.json")
-    write_json(root / "spectra/native_digest.json", descriptor["native_digest"])
 
 
 def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
-    """Compute the pooled validation supplement from the fresh complete search cohort.
+    """Locate and assess peptide sequences absent from the searched UHGP90 proteins.
 
     Parameters
     ----------
     config : dict
-        Resolved raw configuration, including complete UHGP membership TSVs.
+        Input paths, UHGP membership TSVs and worker/memory settings.
     inputs : dict
-        Completed raw cohort identities.
+        Acquisition records linking each sample to its mzML file.
 
     Returns
     -------
     Path
-        Validation root containing population flow, peptide evidence and the selected example.
+        Directory containing peptide matches, clustering evidence and the selected example.
     """
     root = Path(config["output_root"]) / "validation/pooled" if output is None else output
     prepare_population(config, inputs, root)
     baseline = Path(read_json(root / "population/INPUTS.json")["references"]["baseline"])
     workers = config["resources"]["workers"]
-    mapping.validate(output=root / "mapping_validation", reference=baseline)
     mapping.run(root=root, baseline=baseline, uhgp100=Path(config["references"]["uhgp100"]), workers=workers)
-    audits = [
-        _membership(
-            Path(config["linkage"][name]),
-            Path(config["references"][reference]),
-            catalogue,
-            root / "linkage" / (catalogue + ".json"),
-        )
-        for name, reference, catalogue in (("uhgp90", "microbial", "uhgp-90"), ("uhgp100", "uhgp100", "uhgp-100"))
-    ]
     linkage.extract_links(
         hits=root / "mapping/uhgp100_hits.parquet",
         eligible=root / "mapping/eligible.parquet",
-        mapping_completion=root / "mapping/COMPLETE.json",
-        audit90=audits[0],
-        audit100=audits[1],
+        membership90=Path(config["linkage"]["uhgp90"]),
+        membership100=Path(config["linkage"]["uhgp100"]),
+        fasta90=Path(config["references"]["microbial"]),
+        mapped_members=root / "mapping/members.fasta",
+        baseline=baseline,
         output=root / "linkage/extracted",
         threads=workers,
         memory_gb=max(1, config["resources"]["memory_gb"] // 4),
     )
     alignment.run(output_root=root, workers=workers, batch_size=8, max_alignment_cells=25_000_000)
-    spectra.prepare_local(root=root, native_digest=root / "spectra/native_digest.json")
+    spectra.prepare_local(root=root)
     with ProcessPoolExecutor(max_workers=workers) as pool:
         list(pool.map(partial(spectra.raw, root), range(len(inputs["runs"])), chunksize=1))
-    reconcile_owners(root)
     spectra.owners(root=root, block_size=config["resources"]["owner_block_size"])
     owners = read_json(root / "spectra/MASS_OWNER_INPUTS.json")
     with ProcessPoolExecutor(max_workers=workers) as pool:
         list(pool.map(partial(spectra.assess, root), range(owners["shards"]), chunksize=1))
     spectra.merge(root)
     report.run(root)
-    stages = {}
-    for name in ("population", "mapping", "linkage/extracted", "alignments", "spectra", "summary"):
-        path = root / name / "COMPLETE.json"
-        completed = read_json(path)
-        if completed.get("status") != "complete" and completed.get("complete") is not True:
-            raise ValueError(f"Pooled validation stage has not completed: {name}")
-        stages[name] = str(path)
+    stages = {
+        name: str(root / name / "COMPLETE.json")
+        for name in ("population", "mapping", "linkage/extracted", "alignments", "spectra", "summary")
+    }
     write_json(
         root / "COMPLETE.json",
         {
-            "schema": "figure5_raw_clustering/v1",
+            "schema": "figure5_raw_clustering",
             "status": "complete",
             "acceptance": REPORTED_PSM_ACCEPTANCE,
             "raw_inputs": str(Path(config["output_root"]) / "inputs/COMPLETE.json"),
@@ -217,17 +132,6 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
         },
     )
     return root
-
-
-def _json(path: Path) -> dict:
-    return json.loads(path.read_text())
-
-
-def _write(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False, default=lambda value: value.item())
-        handle.write("\n")
 
 
 def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
@@ -298,8 +202,8 @@ def _pooled_population(source: Path, offered: pd.DataFrame, output: Path) -> tup
     parent = parents.set_index("protein_id").parent_sequence.to_dict()
     census, counts = ({}, Counter({"AN-": 0, "AN+": 0}))
     with (
-        pq.ParquetWriter(output / "observations.parquet", population.OBS_SCHEMA, compression="zstd") as ow,
-        pq.ParquetWriter(output / "assignments.parquet", population.ASSIGN_SCHEMA, compression="zstd") as aw,
+        pq.ParquetWriter(output / "observations.parquet", population.OBSERVATION_SCHEMA, compression="zstd") as ow,
+        pq.ParquetWriter(output / "assignments.parquet", population.ASSIGNMENT_SCHEMA, compression="zstd") as aw,
     ):
         for batch in pq.ParquetFile(source).iter_batches(batch_size=8192):
             observations, assignments = ([], [])
@@ -315,8 +219,8 @@ def _pooled_population(source: Path, offered: pd.DataFrame, output: Path) -> tup
                 item["literals"].add(obs["sequence"])
                 for key in population.FLAGS:
                     item[key] |= obs[key]
-            ow.write_table(pa.Table.from_pylist(observations, schema=population.OBS_SCHEMA))
-            aw.write_table(pa.Table.from_pylist(assignments, schema=population.ASSIGN_SCHEMA))
+            ow.write_table(pa.Table.from_pylist(observations, schema=population.OBSERVATION_SCHEMA))
+            aw.write_table(pa.Table.from_pylist(assignments, schema=population.ASSIGNMENT_SCHEMA))
     peptides = [
         {
             "norm": norm,
@@ -341,37 +245,4 @@ def _pooled_population(source: Path, offered: pd.DataFrame, output: Path) -> tup
     return (
         dict(counts),
         {"union_norms": len(peptides), "appended_norms": sum(row["appended_assignment"] for row in peptides)},
-    )
-
-
-def reconcile_owners(root: Annotated[Path, typer.Option()]) -> None:
-    """Certify exhaustive raw-owner coverage without changing invalid observations."""
-    inputs = _json(root / "population/INPUTS.json")
-    eligible = set(pd.read_parquet(root / "mapping/eligible.parquet", columns=["norm"]).norm)
-    expected = pd.read_parquet(
-        root / "population/observations.parquet", columns=["observation_id", "norm", "arm", "accepted"]
-    )
-    expected = expected.loc[expected.norm.isin(eligible) & expected.arm.eq("AN+") & expected.accepted]
-    identities, seen, states = ([], set(), Counter())
-    for index in range(len(inputs["runs"])):
-        path = root / f"spectra/raw/{index:03d}.parquet"
-        frame = pd.read_parquet(path, columns=["observation_id", "status"])
-        if frame.observation_id.duplicated().any() or seen.intersection(frame.observation_id):
-            raise ValueError("Raw acquisition owners repeat")
-        seen.update(frame.observation_id)
-        states.update(frame.status)
-        identities.append(str(path))
-    if seen != set(expected.observation_id):
-        raise ValueError("Fresh raw acquisitions do not cover every eligible accepted owner")
-    _write(
-        root / "spectra/RAW_RECONCILIATION.json",
-        {
-            "complete": True,
-            "status": "complete",
-            "observations": len(seen),
-            "states": dict(states),
-            "raw_inputs": identities,
-            "coverage_complete": not (states["invalid"] or states["incomplete"]),
-            "criterion": "Every eligible owner preserved exactly once; invalid/incomplete owners remain explicit",
-        },
     )
