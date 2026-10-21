@@ -209,6 +209,8 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 ## Data and artifacts
 
+- Benchmark workflows trust explicitly configured source and artifact paths. Keep paths in configuration and validate scientific data contracts; do not add file-authenticity inventories, source seals, hash-bound receipts, or historical execution-proof gates.
+
 - Do not modify any file outside this repository unless explicitly instructed to do so and, in those cases, ask for confirmation before writing. External paths may be read for reference when explicitly requested.
 - Treat raw data, materialized datasets, model checkpoints, TensorBoard logs, W&B outputs, Comet outputs, and run outputs as local artifacts by default.
 - Keep manuscript source in its own repository rather than embedding a checkout here.
