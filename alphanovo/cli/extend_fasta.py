@@ -259,7 +259,7 @@ def build_summary_line(
 
 def _perform_anchor_bag_search(
     not_found_exact: set[str],
-    peptide_to_bag: dict[str, str],
+    peptide_to_bags: dict[str, set[str]],
     fasta: dict[str, str],
 ) -> tuple[set[str], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
@@ -269,22 +269,22 @@ def _perform_anchor_bag_search(
     tuple[set[str], set[str], int]
         (found_by_bags, unsearchable_peptides, patterns_searched_count)
     """
-    patterns_to_search: list[str] = []
     pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
     unsearchable: set[str] = set()
 
     for peptide in not_found_exact:
-        bag = peptide_to_bag.get(peptide)
-        if bag and "[" in bag:
+        for bag in peptide_to_bags.get(peptide, set()):
+            if "[" not in bag:
+                continue
             if is_searchable_pattern(bag):
-                patterns_to_search.append(bag)
                 pattern_to_peptides[bag].add(peptide)
             else:
                 unsearchable.add(peptide)
 
-    if not patterns_to_search:
+    if not pattern_to_peptides:
         return set(), unsearchable, 0
 
+    patterns_to_search = sorted(pattern_to_peptides)
     _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
     found_by_bags: set[str] = set()
     for pattern in pattern_to_proteins:
@@ -393,12 +393,16 @@ class FilterResult:
     options: FilterOptions
 
 
-def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, str]:
-    """Build peptide -> bag mapping if bags are available."""
+def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, set[str]]:
+    """Keep every observed ambiguity pattern for each normalized peptide."""
     if not bags:
         return {}
     assert len(bags) == len(peptides)
-    return {pep: bag for pep, bag in zip(peptides, bags, strict=True) if bag and bag != "nan"}
+    patterns: dict[str, set[str]] = defaultdict(set)
+    for peptide, bag in zip(peptides, bags, strict=True):
+        if bag and bag != "nan":
+            patterns[peptide].add(bag)
+    return dict(patterns)
 
 
 def filter_novel_peptides(
@@ -535,6 +539,37 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
     logger.info(f"Wrote augmented FASTA to {output_path}")
 
 
+def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:
+    """Load validated reference proteins, rejecting conflicting accessions.
+
+    Parameters
+    ----------
+    input_fasta_paths : list of Path
+        Plain or gzip-compressed reference FASTAs.
+
+    Returns
+    -------
+    dict of str to str
+        Protein accessions and sequences from every supplied reference.
+    """
+    if not input_fasta_paths:
+        raise ValueError("At least one reference FASTA is required.")
+
+    reference: dict[str, str] = {}
+    for path in input_fasta_paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"Reference FASTA not found: {path}")
+        is_valid, message = validate_fasta_format(path)
+        if not is_valid:
+            raise ValueError(f"Reference FASTA validation failed for {path}: {message}")
+        for protein_id, sequence in parse_fasta(path).items():
+            if protein_id in reference and reference[protein_id] != sequence:
+                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {path}")
+            reference[protein_id] = sequence
+
+    return reference
+
+
 def extend_fasta(
     prediction_patterns: Iterable[str],
     input_fasta_paths: list[Path],
@@ -575,24 +610,13 @@ def extend_fasta(
     prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
         raise ValueError("No prediction files matched the supplied paths or glob patterns.")
-    if not input_fasta_paths:
-        raise ValueError("At least one reference FASTA is required.")
-    reference: dict[str, str] = {}
     for input_fasta_path in input_fasta_paths:
-        if not input_fasta_path.is_file():
-            raise FileNotFoundError(f"Reference FASTA not found: {input_fasta_path}")
         if output_fasta_path.resolve() == input_fasta_path.resolve() or (
             output_fasta_path.exists() and output_fasta_path.samefile(input_fasta_path)
         ):
             raise ValueError(f"Output FASTA must not overwrite a reference: {input_fasta_path}")
-        is_valid, validation_message = validate_fasta_format(input_fasta_path)
-        if not is_valid:
-            raise ValueError(f"Reference FASTA validation failed for {input_fasta_path}: {validation_message}")
-        for protein_id, sequence in parse_fasta(input_fasta_path).items():
-            if protein_id in reference and reference[protein_id] != sequence:
-                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {input_fasta_path}")
-            reference[protein_id] = sequence
 
+    reference = load_reference_fasta(input_fasta_paths)
     result = filter_novel_peptides(prediction_paths, reference, options)
     _append_to_fasta(
         input_fasta_paths,

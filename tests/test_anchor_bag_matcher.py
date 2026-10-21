@@ -451,6 +451,39 @@ class TestSpacedAnchorMatching:
 class TestAnchorBagSearch:
     """Test anchor_bag_search() high-level API."""
 
+    @pytest.mark.parametrize("find_any", [False, True])
+    def test_reference_chunks_preserve_variant_owners_and_protein_boundaries(self, find_any):
+        fasta = {
+            "exact_first": "XXPENTIDEXX",
+            "equivalent": "XXPEGGTIDEXX",
+            "exact_later": "XXPENTIDEXX",
+            "boundary_left": "AAAAPE",
+            "boundary_right": "PTIDEAAAA",
+        }
+        patterns = ["PENTIDE", "PE[GG]TIDE", "PEPTIDE", "NOTFOUND"]
+        options = {"expand_mass_equivalents": True, "find_any": find_any}
+        expected = anchor_bag_search(patterns, fasta, max_reference_residues=1000, **options)
+        chunked = anchor_bag_search(patterns, fasta, max_reference_residues=14, **options)
+
+        assert chunked == expected
+        not_found, peptide_to_protein, _ = chunked
+        owners = {"exact_first", "equivalent"} | (set() if find_any else {"exact_later"})
+        assert peptide_to_protein["PENTIDE"] == owners
+        assert peptide_to_protein["PE[GG]TIDE"] == owners
+        assert not_found == {"PEPTIDE", "NOTFOUND"}
+
+    @pytest.mark.parametrize("budget", [0, -1, True, 1.5, None])
+    def test_reference_chunk_budget_must_be_a_positive_integer(self, budget):
+        with pytest.raises((TypeError, ValueError)):
+            anchor_bag_search(["PEPTIDE"], {}, max_reference_residues=budget)
+
+    def test_reference_chunk_budget_includes_protein_separator(self):
+        with pytest.raises(ValueError):
+            anchor_bag_search(["PEPTIDE"], {"protein": "PEPTIDE"}, max_reference_residues=7)
+        assert anchor_bag_search(["PEPTIDE"], {"protein": "PEPTIDE"}, max_reference_residues=8)[1] == {
+            "PEPTIDE": {"protein"}
+        }
+
     def test_anchor_bag_search_basic(self, tmp_path):
         """Basic search with mixed patterns."""
         fasta_path = tmp_path / "test.fasta"
