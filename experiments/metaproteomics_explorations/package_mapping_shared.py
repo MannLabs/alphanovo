@@ -1,4 +1,10 @@
-"""Map complete query populations with one immutable index shared by bounded workers."""
+"""Match peptide queries against protein references using shared indexes.
+
+The indexes are built once, then inherited by worker processes so their storage
+stays shared. Each worker reads a portion of the protein references and writes
+every peptide-to-protein match. Memory limits bound index construction, protein
+chunks and output buffers; completed partitions can be resumed.
+"""
 
 import fcntl
 import os
@@ -11,11 +17,11 @@ from pathlib import Path
 
 from loguru import logger
 
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
 from experiments.metaproteomics_explorations import package_mapping_shared_state as shared_state
 
-ENGINE = "shared_package_indices/v1"
+MAPPING_ENGINE_NAME = "shared_package_indices"
 _CONFIG_ENV = "ALPHANOVO_SHARED_MAPPING_CONFIG"
 
 
@@ -88,7 +94,7 @@ def _work(
         )
         for reference in scan_io.REFERENCES
     }
-    work["engine"] = ENGINE
+    work["engine"] = MAPPING_ENGINE_NAME
     return work, query_seconds
 
 
@@ -125,7 +131,7 @@ def _execute(output: Path, work: dict, topology: dict, pending: list[tuple[str, 
     execution = output / "executions" / str(time.time_ns())
     execution.mkdir(parents=True)
     config = execution / "CONFIG.json"
-    runner.write_json(config, {"work": work, "topology": topology, "pending": pending})
+    mapping_contract.write_json(config, {"work": work, "topology": topology, "pending": pending})
     environment = os.environ.copy()
     environment.update(
         {
@@ -161,37 +167,12 @@ def _execute(output: Path, work: dict, topology: dict, pending: list[tuple[str, 
         raise
     if returncode:
         raise subprocess.CalledProcessError(returncode, command)
-    result = runner.read_json(execution / "RESULT.json")
-    index = runner.read_json(execution / "INDEX.json")
+    result = mapping_contract.read_json(execution / "RESULT.json")
     if not result["complete"] or result["completed_partitions"] != len(pending):
         raise ValueError("Shared worker execution did not complete its declared partitions")
-    owners = {value["index_owner_pid"] for value in result["workers"].values()}
-    if owners != {index["owner_pid"]}:
-        raise ValueError("Workers did not all use the one declared shared index")
-    if index["memory_plan"] != work["memory_plan"] or result["memory_plan"] != work["memory_plan"]:
-        raise ValueError("Shared index/worker receipts do not bind this scan's resolved memory plan")
     result["sampled_allocation_peak_pss_bytes"] = peak
-    runner.write_json(execution / "RESULT.json", result)
-    return {
-        "result": str(Path(execution / "RESULT.json").resolve()),
-        "index": str(Path(execution / "INDEX.json").resolve()),
-    }
-
-
-def _completed(output: Path, counts: dict[str, int], searchable: int) -> dict:
-    completed = scan_io._completed(output, counts, searchable)
-    checked = {}
-    for shard in completed.values():
-        path = shard["shared_index"]
-        if path not in checked:
-            index = runner.read_json(path)
-            if index["complete"] is not True or index["sequence_queries"] + index["bag_queries"] != searchable:
-                raise ValueError("Shared index does not certify this scan's complete query population")
-            checked[path] = index
-        index = checked[path]
-        if shard["index_owner_pid"] != index["owner_pid"]:
-            raise ValueError("Partition belongs to a different shared index")
-    return completed
+    mapping_contract.write_json(execution / "RESULT.json", result)
+    return {"result": str(Path(execution / "RESULT.json").resolve())}
 
 
 def scan(  # noqa: PLR0913 -- explicit input and resource controls
@@ -204,48 +185,48 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
     progress_seconds: float = 60.0,
     selected_partitions: list[int] | None = None,
 ) -> dict:
-    """Scan all reference records with query indices compiled once per allocation.
+    """Match all peptide queries against each configured protein reference.
 
     Parameters
     ----------
     prepared : Path
-        Complete preparation directory or its PREPARATION.json.
+        Directory containing prepared peptide queries, or its PREPARATION.json.
     output : Path
-        Dedicated scan directory. Compatible completed partitions are reusable.
+        Directory for match files, partition completion records and SCAN.json.
     workers : int
-        CPU-pinned worker processes within the current logical CPU allocation.
+        Number of worker processes, each pinned to an available logical CPU.
     memory_gb : int
-        Required total allocation budget in GiB, including the caller, index
-        construction/ownership, worker scratch, headers and output batches.
+        Total memory budget in GiB for the caller, shared query indexes, worker
+        buffers and output batches.
     partitions : int, default 2560
         Maximum byte partitions per reference, preserving whole protein records.
     chunk_residues : int, default 67108864
-        Requested per-worker residue target, reduced to the memory-safe plan.
-        Indivisible proteins larger than the hard working allowance are rejected.
+        Requested number of protein residues per worker chunk, reduced to fit
+        the memory budget. A protein that cannot fit intact raises an error.
     progress_seconds : float, default 60
         Minimum interval for aggregate progress reports.
     selected_partitions : list[int] or None, optional
-        A subset creates an explicitly incomplete probe, never a complete mapping.
+        Optional subset of partitions. A subset reports an incomplete probe of
+        the full protein references.
 
     Returns
     -------
     dict
-        Published SCAN.json, using the existing all-hit reduction contract.
+        Contents of SCAN.json, including match-file paths and query and protein
+        coverage for each completed partition.
 
     Notes
     -----
-    A fresh coordinator owns a clean single-threaded forkserver. Only that server
-    builds indices; workers inherit native automata and immutable numeric buffers
-    through copy-on-write mappings, not pickle or per-worker reconstruction. The
-    caller can already have native threads.
-    Construction estimates include native trie nodes, packed tables and their
-    temporary owners. Worker charges include sequence deduplication sets, flat
-    and decoded bag buffers, every possible repeated seed occurrence, verifier
-    matrices, record/header ownership and byte-bounded Arrow output batches.
-    Reference assembly is bounded before decoding an indivisible record.
-    Owner PSS, worker private memory and sampled allocation PSS are checked
-    before completion; file-backed address space is never capped.
-    ``query_visits`` records logical query/chunk coverage, not index traversal work.
+    A fresh process starts a single-threaded forkserver that builds the query
+    indexes. Workers inherit the indexes through copy-on-write memory, so
+    unchanged index storage stays shared while worker buffers remain separate.
+    This also allows callers that already have library threads to start a scan.
+
+    Memory checks cover index construction, complete protein records, repeated
+    query matches, worker buffers and output batches. Process memory is checked
+    while indexes are built and proteins are scanned, and total memory is
+    sampled across the allocation. Each ``query_visits`` unit represents one
+    searchable peptide query checked against one protein reference chunk.
     """
     started = time.monotonic()
     if min(workers, partitions, chunk_residues, progress_seconds) <= 0:
@@ -276,7 +257,7 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
         except BlockingIOError as error:
             raise RuntimeError(f"Another scan owns {output}") from error
         scan_io._bind_plan(output, work)
-        completed = _completed(output, counts, coverage["counts"]["searchable"])
+        completed = scan_io._completed(output, counts, coverage["counts"]["searchable"])
         full_grid = {
             (reference, partition) for reference in scan_io.REFERENCES for partition in range(counts[reference])
         }
@@ -290,8 +271,8 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
         def publish(*, finished: bool) -> dict:
             shards = [completed[key] for key in sorted(completed)]
             result = {
-                "schema": "package_mapping_scan/v1",
-                "engine": ENGINE,
+                "schema": "package_mapping_scan",
+                "engine": MAPPING_ENGINE_NAME,
                 "scientific_model": work["scientific_model"],
                 "policy": work["policy"],
                 "preparation": work["preparation"],
@@ -316,12 +297,11 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
                 "elapsed_seconds": time.monotonic() - started,
                 "query_load_seconds": query_seconds,
                 "shared_execution": execution,
-                "shared_indices": list({shard["shared_index"]: shard["shared_index"] for shard in shards}.values()),
                 "query_visits_scope": "Logical query/reference-chunk coverage; not individual query traversals.",
                 "peak_rss_kib": max((shard["peak_rss_kib"] for shard in shards), default=0),
                 "peak_rss_scope": "Largest worker lifetime RSS, including shared pages; not an allocation peak.",
             }
-            runner.write_json(output / "SCAN.json", result)
+            mapping_contract.write_json(output / "SCAN.json", result)
             return result
 
         publish(finished=False)
@@ -333,7 +313,7 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
                     topology,
                     pending,
                 )
-                completed = _completed(output, counts, coverage["counts"]["searchable"])
+                completed = scan_io._completed(output, counts, coverage["counts"]["searchable"])
             return publish(finished=True)
         except BaseException:
             publish(finished=False)

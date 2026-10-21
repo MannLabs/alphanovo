@@ -1,4 +1,4 @@
-"""Run one isolated forkserver pool without inheriting the caller's native threads."""
+"""Match peptide queries in workers started separately from the caller's library threads."""
 
 import json
 import multiprocessing
@@ -20,13 +20,13 @@ import pyarrow.parquet as pq
 import typer
 from loguru import logger
 
+from alphanovo.utils import relations
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations import file_relations as files
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
 from experiments.metaproteomics_explorations import package_mapping_shared_state as shared
-from experiments.metaproteomics_explorations.isobaric_taxonomy import _uniref_taxid
+from experiments.metaproteomics_explorations.isobaric_taxonomy import uniref_taxonomy_id
 
 app = typer.Typer(add_completion=False)
 _WORK: dict
@@ -45,7 +45,6 @@ def _initialize(cpus: tuple[int, ...], counter: Synchronized, progress: Queue, w
     pa.set_io_thread_count(1)
     _WORK, _PROGRESS = work, progress
     shared.indices()
-    _WORK["shared_index"] = str(Path(Path(os.environ[shared.CONFIG_ENV]).parent / "INDEX.json").resolve())
     progress.cancel_join_thread()
     _require_worker_memory()
 
@@ -73,7 +72,7 @@ def _match_chunk(
                 header = headers[record_id]
                 metadata[record_id] = (
                     header.split(maxsplit=1)[0],
-                    _uniref_taxid(header) if reference == "uniref100" else None,
+                    uniref_taxonomy_id(header) if reference == "uniref100" else None,
                 )
             protein_id, taxid = metadata[record_id]
             state["hit_count"] += 1
@@ -107,9 +106,6 @@ def _scan_partition(task: tuple[str, int]) -> dict:
         "hit_count": 0,
         "query_calls": 0,
         "query_visits": 0,
-        "pid": os.getpid(),
-        "cpu": next(iter(os.sched_getaffinity(0))),
-        "index_owner_pid": shared.indices().owner_pid,
     }
     last_progress = -float("inf")
 
@@ -144,7 +140,7 @@ def _scan_partition(task: tuple[str, int]) -> dict:
                         raise MemoryError("One mapping hit exceeds the declared output-batch memory budget")
                     if rows and (
                         row_bytes + charge > _WORK["memory_plan"]["output_batch_bytes"]
-                        or len(rows) >= scan_io._ROW_BATCH
+                        or len(rows) >= scan_io.QUERY_BATCH_SIZE_QUERIES
                     ):
                         writer.write_table(pa.Table.from_pylist(rows, schema=scan_io.HIT_SCHEMA))
                         rows.clear()
@@ -162,7 +158,7 @@ def _scan_partition(task: tuple[str, int]) -> dict:
         if state["query_visits"] != state["chunks"] * _WORK["query_coverage"]["counts"]["searchable"]:
             raise RuntimeError("Shared indices did not cover every query for every reference chunk")
         _require_worker_memory()
-        files._publish(temporary, destination)
+        relations._publish(temporary, destination)
     shard = {
         **state,
         "stage": "complete",
@@ -174,13 +170,11 @@ def _scan_partition(task: tuple[str, int]) -> dict:
         "cpu_seconds": time.process_time() - cpu_started,
         "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "memory": _require_worker_memory(),
-        "shared_index": _WORK["shared_index"],
-        "memory_plan": _WORK["memory_plan"],
     }
-    runner.write_json(
+    mapping_contract.write_json(
         marker,
         {
-            "schema": "package_mapping_partition/v1",
+            "schema": "package_mapping_partition",
             "complete": True,
             "queries_consumed": True,
             "shard": shard,
@@ -195,7 +189,7 @@ def _execute(config: dict) -> dict:
     context.set_forkserver_preload(["experiments.metaproteomics_explorations.package_mapping_shared_preload"])
     counter = context.Value("i", 0)
     progress = context.Queue(maxsize=max(16, 4 * topology["workers"]))
-    active, completed, workers = {}, {}, {}
+    active, completed = {}, {}
     started = time.monotonic()
     next_log = started + work["progress_seconds"]
     pending = [tuple(task) for task in config["pending"]]
@@ -223,40 +217,37 @@ def _execute(config: dict) -> dict:
                     key = futures.pop(future)
                     shard = future.result()
                     completed[key] = shard
-                    workers[shard["pid"]] = {
-                        name: shard[name] for name in ("cpu", "index_owner_pid", "memory", "peak_rss_kib")
-                    }
                     active.pop(key, None)
                 submit()
                 if time.monotonic() >= next_log:
                     scan_io._log_progress(started, completed, active, len(pending), 0)
                     next_log = time.monotonic() + work["progress_seconds"]
             scan_io._log_progress(started, completed, active, len(pending), 0)
-            index_owner = shared.process_memory(next(iter(workers.values()))["index_owner_pid"])
     finally:
         progress.close()
         progress.join_thread()
     return {
         "complete": True,
-        "memory_plan": work["memory_plan"],
         "elapsed_seconds": time.monotonic() - started,
-        "workers": workers,
-        "index_owner_memory": index_owner,
         "completed_partitions": len(completed),
-        "memory_scope": "Last partition-end snapshot per worker and final index-owner snapshot; not an allocation peak.",
     }
 
 
 @app.command()
 def main(config_path: Path) -> None:
-    """Execute one bounded mapping allocation using an inherited shared index."""
+    """Match peptide queries against protein references with shared indexes.
+
+    Parameters
+    ----------
+    config_path : Path
+        JSON settings for query inputs, protein references, worker CPUs, memory
+        limits and the reference partitions to scan.
+    """
     configure_logging(config_path.parent / "workers.log")
     config = json.loads(config_path.read_text())
-    if Path(os.environ[shared.CONFIG_ENV]).resolve() != config_path.resolve():
-        raise ValueError("Forkserver configuration does not match this worker execution")
     logger.info("Starting isolated shared-index pool: {}", config["topology"])
     result = _execute(config)
-    runner.write_json(config_path.parent / "RESULT.json", result)
+    mapping_contract.write_json(config_path.parent / "RESULT.json", result)
 
 
 if __name__ == "__main__":

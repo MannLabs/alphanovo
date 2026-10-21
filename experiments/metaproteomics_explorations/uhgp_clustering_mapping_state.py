@@ -1,4 +1,9 @@
-"""Own one exact index in a clean forkserver for both complete-reference scans."""
+"""Build a peptide lookup once and share it across protein-search workers.
+
+A separate server process builds the lookup before starting worker processes.
+Workers inherit the same read-only storage instead of rebuilding it, keeping
+memory use bounded as more workers scan the FASTAs.
+"""
 
 import gc
 import json
@@ -17,7 +22,7 @@ CONFIG_ENV = "ALPHANOVO_CLUSTERING_MAPPING_CONFIG"
 
 @dataclass(frozen=True, slots=True)
 class ExactIndex:
-    """Keep native integer keys and an immutable packed query-id-to-norm table."""
+    """Match normalized peptide strings with a compact Aho-Corasick lookup."""
 
     query_count: int
     _automaton: ahocorasick.Automaton = field(repr=False)
@@ -26,7 +31,7 @@ class ExactIndex:
 
     @classmethod
     def build(cls, norms: Iterable[str]) -> "ExactIndex":
-        """Consume normalized queries once, including a well-defined empty set."""
+        """Build a lookup from unique I/L-normalized peptide strings."""
         automaton = ahocorasick.Automaton(ahocorasick.STORE_INTS)
         offsets = array("Q", [0])
         packed = bytearray()
@@ -43,7 +48,7 @@ class ExactIndex:
         return cls(len(offsets) - 1, automaton, memoryview(offsets.tobytes()).cast("Q"), bytes(packed))
 
     def occurrences(self, sequence: str) -> Iterator[tuple[str, int, int]]:
-        """Yield every normalized occurrence with original sequence coordinates."""
+        """Yield each matched peptide and its zero-based protein start/end positions."""
         if not self.query_count:
             return
         for end, query_id in self._automaton.iter(normalize_peptide_sequence(sequence)):
@@ -52,32 +57,27 @@ class ExactIndex:
 
 
 _index: ExactIndex | None = None
-_owner_pid: int | None = None
 
 
 def preload() -> None:
-    """Compile only in the dedicated server, before it forks native workers."""
-    global _index, _owner_pid  # noqa: PLW0603 -- immutable forkserver-owned roots
+    """Build the peptide lookup in the server before worker processes start."""
+    global _index  # noqa: PLW0603 -- immutable forkserver-owned index
     config_path = Path(os.environ[CONFIG_ENV])
     config = json.loads(config_path.read_text())
     path = Path(config["queries"])
     with path.open() as handle:
         _index = ExactIndex.build(json.loads(line) for line in handle)
     if _index.query_count != config["query_count"]:
-        raise ValueError("Shared exact index does not cover the complete query population")
+        raise ValueError("Exact index is missing configured peptide queries")
     threads = len(list(Path("/proc/self/task").iterdir()))
     if threads != 1:
         raise RuntimeError(f"Refusing to fork an exact index owner with {threads} native threads")
-    _owner_pid = os.getpid()
     gc.collect()
     gc.freeze()
-    (config_path.parent / "INDEX.json").write_text(
-        json.dumps({"owner_pid": _owner_pid, "queries": _index.query_count, "native_threads": threads}) + "\n"
-    )
 
 
-def inherited_index() -> tuple[ExactIndex, int]:
-    """Require inherited storage; never build a private index in a worker."""
-    if _index is None or _owner_pid is None or _owner_pid == os.getpid():
+def inherited_index() -> ExactIndex:
+    """Return the peptide lookup inherited from the server process."""
+    if _index is None:
         raise RuntimeError("Worker did not inherit the exact index from its dedicated forkserver")
-    return _index, _owner_pid
+    return _index

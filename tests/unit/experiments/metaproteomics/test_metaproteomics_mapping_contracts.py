@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 from alphabase.peptide.fragment import create_fragment_mz_dataframe
 
+from alphanovo.constants.search import MASS_UNITS_PER_DA
 from experiments.metaproteomics_explorations import mapping_contract as contract
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import mapping_tables as tables
@@ -34,7 +35,7 @@ def evidence_row():
         "interval_sequences": ["P", "E", "P", "TIDEK"],
         "interval_mass_units": [*residue_masses[:3], sum(residue_masses[3:])],
         "observed_neutral_mass": 950.0,
-        "calculated_neutral_mass": (sum(residue_masses) + masses["WATER"]) / contract.SCALE,
+        "calculated_neutral_mass": (sum(residue_masses) + masses["WATER"]) / MASS_UNITS_PER_DA,
     }
     return row, profile
 
@@ -95,8 +96,12 @@ def test_measured_annotation_retains_each_peptidoform_on_one_native_scan():
     sequences = ["PEPTIDEK", "MACKRKR"]
     inputs = []
     for sequence in sequences:
-        masses = [evidence.AA_UNITS[aa] + (evidence.MOD_UNITS[evidence.CAM] if aa == "C" else 0) for aa in sequence]
-        neutral = (sum(masses) + evidence.WATER_UNITS) / evidence.SCALE
+        masses = [
+            evidence.RESIDUE_MASS_UNITS[aa]
+            + (evidence.MODIFICATION_MASS_UNITS[evidence.CARBAMIDOMETHYL_MODIFICATION] if aa == "C" else 0)
+            for aa in sequence
+        ]
+        neutral = (sum(masses) + evidence.WATER_MASS_UNITS) / MASS_UNITS_PER_DA
         inputs.append(
             {
                 "sample": "run",
@@ -115,7 +120,7 @@ def test_measured_annotation_retains_each_peptidoform_on_one_native_scan():
                 "protein_start": "1",
             }
         )
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
     translated = list(evidence.translate_batch(inputs, translator))
     frame = pd.DataFrame(translated).assign(nAA=lambda value: value.sequence.str.len())
     fragments = ["b_z1", "y_z1"]
@@ -142,7 +147,7 @@ def test_measured_annotation_retains_each_peptidoform_on_one_native_scan():
     by_sequence = {row["sequence"]: row for row in records}
     assert set(by_sequence) == set(sequences)
     assert all(all(row["bond_mask"]) for row in records)
-    assert by_sequence["MACKRKR"]["mods"] == evidence.CAM
+    assert by_sequence["MACKRKR"]["mods"] == evidence.CARBAMIDOMETHYL_MODIFICATION
     assert by_sequence["MACKRKR"]["mod_sites"] == "3"
 
 
@@ -159,7 +164,7 @@ def species_evidence():
             "uhgp90_hit": [True, True, True, False, True, False],
         }
     )
-    for rank in tables.isobaric_taxonomy.RANKS[:-1]:
+    for rank in tables.isobaric_taxonomy.TAXONOMY_RANKS[:-1]:
         table[rank] = f"common {rank}"
     table["catalogue_only"] = table["catalogue"] & ~table["appended"]
     table["shared_assignments"] = table["catalogue"] & table["appended"]

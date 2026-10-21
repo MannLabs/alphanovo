@@ -1,4 +1,17 @@
-"""Observation-owned, depth-free reference and pairwise reinjection screening."""
+"""Check whether reference peptides explain the peaks of an identified peptide.
+
+Inputs are an identified peptide with its measured spectrum, reference proteins
+and matching settings. Proteins are cut with the configured enzyme and peptide
+length limits, including removal of the first methionine where allowed. The
+search adds allowed modifications and selects peptides near the measured
+precursor mass, including the configured isotope offsets.
+
+A reference peptide matches when it explains every measured peak assigned to the
+identified peptide's b/y fragments, using the same ion type and charge. Results
+list those reference peptides and their protein locations. A separate result
+records whether allowed amino-acid replacements connect the peptide sequences.
+An interrupted search remains incomplete; it does not establish reference absence.
+"""
 
 import itertools
 import json
@@ -16,43 +29,38 @@ import numpy as np
 import pandas as pd
 import torch
 from alphabase.constants import aa as aa_constants
-from alphabase.constants import atom
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from alphabase.constants.modification import MOD_MASS
-from alphabase.peptide import fragment
 from alphabase.peptide.fragment import FRAGMENT_TYPES as PACKAGE_FRAGMENT_TYPES
 from alphabase.peptide.fragment import UNANNOTATED_TYPE, create_fragment_mz_dataframe, flatten_fragments
 from alphabase.spectral_library.annotate import annotate_spectrum
 from pyteomics import fasta, parser
 
-from alphanovo.utils import mass_equivalent
 from alphanovo.utils.composition_reachability import CompositionReachability, ReachabilityResult
-from alphanovo.utils.fragment_constraint_batch import compatible_fragment_rows
+from alphanovo.utils.fragment_constraint_batch import compatible_fragment_candidates
 from alphanovo.utils.mass_equivalent import AA_MASS, CAM_MODIFICATION, generate_modified_mass_equivalent_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.window_scoring import compute_isotope_adjusted_precursor_bounds
 from experiments.metaproteomics_explorations import reference_files
 from experiments.metaproteomics_explorations.validation import require as _require
 
-OXIDATION = "Oxidation@M"
-ACETYL = "Acetyl@Protein_N-term"
+OXIDATION_MODIFICATION = "Oxidation@M"
+ACETYLATION_MODIFICATION = "Acetyl@Protein_N-term"
 FRAGMENT_TYPES = ("b_z1", "b_z2", "y_z1", "y_z2")
-PHYSICAL_AA_MASS = AA_MASS | {aa: float(mass) for aa, mass in zip("OU", aa_constants.calc_AA_masses("OU"), strict=True)}
+RESIDUE_MASS_DA = AA_MASS | {aa: float(mass) for aa, mass in zip("OU", aa_constants.calc_AA_masses("OU"), strict=True)}
 
 
 @dataclass(frozen=True)
 class ScreenSettings:
-    """Frozen chemical and spectrum constraints, independent of observations.
+    """Settings for reference digestion and spectrum matching.
 
     Notes
     -----
-    ``min_charge`` and ``max_charge`` are the frozen MSFragger guessing range
-    for missing charges. With ``override_charge=false``, known positive native
-    charges are retained even outside that range.
-
-    ``min_mass`` and ``max_mass`` bound the native engine's bare-residue
-    digestion accumulator, before water, fixed or variable modifications.
-    They are not a final modified-neutral-mass filter.
+    ``min_charge`` and ``max_charge`` record the search engine's range for guessing
+    missing charges. Measured positive charges are retained outside that range.
+    ``min_mass`` and ``max_mass`` record the engine's mass limits before water and
+    modifications are added. This reference check keeps all enzyme/length-compatible
+    peptides and instead compares their modified masses with the measured precursor.
     """
 
     precursor_ppm: float = 20.0
@@ -72,7 +80,11 @@ class ScreenSettings:
 
 @dataclass(frozen=True)
 class ScreenObservation:
-    """One physical spectrum and its independently owned source hypothesis."""
+    """An identified peptide together with its measured spectrum.
+
+    The run and scan identify the measurement. Peaks from different spectra are
+    kept separate, even when their identified peptide sequences are identical.
+    """
 
     observation_id: str
     fold: str
@@ -90,7 +102,12 @@ class ScreenObservation:
 
 @dataclass(frozen=True)
 class ReferenceForm:
-    """One alternative peptidoform at one zero-based half-open occurrence."""
+    """A reference peptide with specified modifications and protein location.
+
+    ``start0`` is the first peptide residue and ``end0`` is the position after
+    its last residue, using zero-based protein coordinates. ``protein_nterm``
+    records whether this location allows protein-N-terminal modifications.
+    """
 
     reference_id: str
     sequence: str
@@ -105,7 +122,7 @@ class ReferenceForm:
 def _chemistry(
     sequence: str, mods: str, sites: str, settings: ScreenSettings, *, protein_nterm: bool
 ) -> tuple[str, str, float]:
-    _require(sequence and (not set(sequence) - set(PHYSICAL_AA_MASS)), "Unsupported residue alphabet")
+    _require(sequence and (not set(sequence) - set(RESIDUE_MASS_DA)), "Unsupported residue alphabet")
     names = mods.split(";") if mods else []
     positions = [int(x) for x in sites.split(";")] if sites else []
     _require(
@@ -114,11 +131,11 @@ def _chemistry(
     )
     assigned = {}
     for assigned_name, site in zip(names, positions, strict=True):
-        name = ACETYL if assigned_name == "Acetyl@Any_N-term" and protein_nterm else assigned_name
+        name = ACETYLATION_MODIFICATION if assigned_name == "Acetyl@Any_N-term" and protein_nterm else assigned_name
         valid = (
             (name == CAM_MODIFICATION and 1 <= site <= len(sequence) and sequence[site - 1] == "C")
-            or (name == OXIDATION and 1 <= site <= len(sequence) and sequence[site - 1] == "M")
-            or (name == ACETYL and site == 0 and protein_nterm)
+            or (name == OXIDATION_MODIFICATION and 1 <= site <= len(sequence) and sequence[site - 1] == "M")
+            or (name == ACETYLATION_MODIFICATION and site == 0 and protein_nterm)
         )
         if not valid:
             raise ValueError(f"Unsupported chemical form: {name}@{site}")
@@ -135,7 +152,7 @@ def _chemistry(
         "Variable modification count exceeds frozen domain",
     )
     ordered = sorted(assigned.items())
-    mass = sum(PHYSICAL_AA_MASS[aa] for aa in sequence) + MASS_H2O + sum(MOD_MASS[name] for _, name in ordered)
+    mass = sum(RESIDUE_MASS_DA[aa] for aa in sequence) + MASS_H2O + sum(MOD_MASS[name] for _, name in ordered)
     return ";".join(name for _, name in ordered), ";".join(str(site) for site, _ in ordered), mass
 
 
@@ -288,7 +305,7 @@ def _rewrite_compare(source: str, target: str, *, deadline: float | None) -> Rea
 
 @lru_cache(maxsize=65536)
 def _nominal_sequence_mass(sequence: str) -> int:
-    return sum(round(PHYSICAL_AA_MASS[aa]) for aa in sequence)
+    return sum(round(RESIDUE_MASS_DA[aa]) for aa in sequence)
 
 
 def _fragment_constraint_arrays(constraints: Iterable[tuple[str, float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -353,7 +370,7 @@ def _verified_forms(  # noqa: PLR0913 -- explicit scientific inputs and resource
             set(frame.query_ordinal) == set(range(len(unique))),
             "Package fragment batching lost alternative ownership",
         )
-        compatible = compatible_fragment_rows(
+        compatible = compatible_fragment_candidates(
             matrix.to_numpy(),
             frame.frag_start_idx.to_numpy(dtype=np.int64),
             frame.frag_stop_idx.to_numpy(dtype=np.int64),
@@ -383,18 +400,27 @@ def screen_pairwise(
     *,
     deadline: float | None = None,
 ) -> dict:
-    """Verify every supplied alternative, keeping partial coverage explicit.
+    """Find matching reference peptides connected by allowed amino-acid replacements.
+
+    Each alternative must fit the measured precursor mass and explain the measured
+    b/y peaks supporting the identified peptide. This function also requires a chain
+    of the package's allowed amino-acid replacements between their sequences.
 
     Parameters
     ----------
     observation : ScreenObservation
-        Raw peaks and source form owned by this observation only.
+        Identified peptide and its measured spectrum.
     forms : iterable of ReferenceForm
-        Exhaustive caller-declared comparison domain; no sequence clustering.
+        Reference peptides and modifications to compare.
     settings : ScreenSettings
-        Shared frozen spectrum and chemistry constraints.
-    deadline : float | None
-        Absolute monotonic deadline. A stopped comparison remains incomplete.
+        Allowed modifications and mass tolerances.
+    deadline : float or None
+        Time limit expressed using ``time.monotonic()``; None allows all comparisons.
+
+    Returns
+    -------
+    dict
+        Matching reference peptides, protein locations and search completion state.
     """
     result = {
         "observation_id": observation.observation_id,
@@ -497,25 +523,30 @@ def chemical_candidates(
     *,
     deadline: float | None = None,
 ) -> tuple[list[tuple[ReferenceForm, dict]], dict]:
-    """Verify the full frozen-chemistry domain independently of backbone rewrites.
+    """Find reference peptides with matching precursor and fragment masses.
+
+    All supplied peptides are compared with their specified modifications. Matching
+    requires every measured peak assigned to the identified peptide's b/y fragments
+    to match the alternative with the same ion type and charge. No limit on sequence
+    substitutions is applied.
 
     Parameters
     ----------
     observation : ScreenObservation
-        Source hypothesis and raw peaks belonging to one physical observation.
+        Identified peptide and its measured spectrum.
     forms : iterable of ReferenceForm
-        Complete caller-declared reference peptidoform domain.
+        Reference peptides and modifications to compare.
     settings : ScreenSettings
-        Frozen precursor, fragment and chemical constraints.
-    deadline : float | None
-        Absolute monotonic deadline; interrupted coverage remains incomplete.
+        Allowed modifications and mass tolerances.
+    deadline : float or None
+        Time limit expressed using ``time.monotonic()``; None allows all comparisons.
 
     Returns
     -------
     matches : list of tuple[ReferenceForm, dict]
-        Verified forms and every physical occurrence witness.
+        Matching peptides with their protein locations and mass differences.
     coverage : dict
-        Enumeration counters, completion state and any interruption reason.
+        Comparison counts, whether the search finished and any interruption reason.
     """
     mods, sites, source_mass = _chemistry(
         observation.sequence,
@@ -589,26 +620,29 @@ def screen_complete_pairwise(
     *,
     deadline: float | None = None,
 ) -> dict:
-    """Assess reference explanations using full chemistry and separate rewrite evidence.
+    """Compare all supplied modified reference peptides with one measured spectrum.
+
+    Matching uses precursor and observed fragment masses. A separate result records
+    which matches can also be reached by the package's allowed amino-acid replacements.
 
     Parameters
     ----------
     observation : ScreenObservation
-        Independently owned source form and measured spectrum.
+        Identified peptide and its measured spectrum.
     forms : iterable of ReferenceForm
-        Exhaustive caller-declared comparison domain.
+        Reference peptides and modifications to compare.
     settings : ScreenSettings
-        Frozen chemical, precursor and fragment constraints.
-    deadline : float | None
-        Absolute monotonic deadline; never converts unfinished work to absence.
+        Allowed modifications and mass tolerances.
+    deadline : float or None
+        Time limit expressed using ``time.monotonic()``; None allows all comparisons.
 
     Returns
     -------
     dict
-        Observation identity, status, full-chemistry witnesses and coverage.
-        ``package_status``, ``package_witnesses`` and ``package_coverage``
-        retain backbone-rewrite decisions separately. Known positive witnesses
-        survive incomplete enumeration.
+        Matching reference peptides and search completion state. ``package_status``,
+        ``package_witnesses`` and ``package_coverage`` describe the separate
+        amino-acid-replacement check. Matches already found are retained if later
+        comparisons are interrupted.
     """
     matches = []
     chemical_coverage = {"domain_exhausted": False}
@@ -667,7 +701,22 @@ def screen_complete_pairwise(
 
 
 def observation_from_evidence(record: dict, fold: str, raw_spectrum: dict) -> ScreenObservation:
-    """Join existing accepted evidence to its independently retrieved raw peaks."""
+    """Combine a peptide identification with its original spectrum's peaks.
+
+    Parameters
+    ----------
+    record : dict
+        Identified sequence, modifications, charge, run and scan.
+    fold : str
+        Discovery/held-out split containing this identification.
+    raw_spectrum : dict
+        Measured peak masses and intensities for the same scan.
+
+    Returns
+    -------
+    ScreenObservation
+        Identification and measured spectrum to compare with reference peptides.
+    """
     return ScreenObservation(
         str(record["observation_id"] if "observation_id" in record else record["spectrum"]),
         fold,
@@ -696,12 +745,37 @@ def enumerate_reference_forms(
     protein_nterm: bool = False,
     settings: ScreenSettings = ScreenSettings(),
 ) -> Iterator[ReferenceForm]:
-    """Yield every frozen chemical form of a concrete full-length alternative."""
+    """Add every allowed modification placement to a reference peptide.
+
+    Methionine oxidation and protein-N-terminal acetylation are combined up to the
+    configured modification limit. Fixed cysteine carbamidomethylation is added
+    when the peptide mass and fragments are calculated.
+
+    Parameters
+    ----------
+    reference_id : str
+        Reference protein identifier.
+    sequence : str
+        Peptide sequence from that protein.
+    start0 : int
+        Zero-based position of the first peptide residue in the protein.
+    protein_nterm : bool
+        Whether this location allows protein-N-terminal acetylation.
+    settings : ScreenSettings
+        Maximum number of variable modifications.
+
+    Yields
+    ------
+    ReferenceForm
+        Reference peptide with one allowed choice of modifications.
+    """
     methionines = [i for i, aa in enumerate(sequence, 1) if aa == "M"]
     for acetyl in range(int(protein_nterm) + 1):
         for count in range(settings.max_variable_mods - acetyl + 1):
             for oxidized in itertools.combinations(methionines, count):
-                assigned = [(i, OXIDATION) for i in oxidized] + ([(0, ACETYL)] if acetyl else [])
+                assigned = [(i, OXIDATION_MODIFICATION) for i in oxidized] + (
+                    [(0, ACETYLATION_MODIFICATION)] if acetyl else []
+                )
                 assigned.sort()
                 yield ReferenceForm(
                     reference_id,
@@ -715,14 +789,41 @@ def enumerate_reference_forms(
 
 
 def form_neutral_mass(form: ReferenceForm, settings: ScreenSettings = ScreenSettings()) -> float:
-    """Return a validated form's package-derived neutral mass in daltons."""
+    """Calculate a modified reference peptide's neutral mass in daltons.
+
+    Parameters
+    ----------
+    form : ReferenceForm
+        Reference peptide and its modification placements.
+    settings : ScreenSettings
+        Allowed modifications.
+
+    Returns
+    -------
+    float
+        Peptide mass including water and all fixed and variable modifications.
+    """
     return _chemistry(form.sequence, form.mods, form.mod_sites, settings, protein_nterm=form.protein_nterm)[2]
 
 
 def precursor_neutral_windows(
     observation: ScreenObservation, settings: ScreenSettings = ScreenSettings()
 ) -> tuple[tuple[float, float], ...]:
-    """Return outward-rounded inclusive neutral-mass prefilter windows."""
+    """Calculate reference peptide mass ranges for a measured precursor.
+
+    Parameters
+    ----------
+    observation : ScreenObservation
+        Measured precursor m/z and charge.
+    settings : ScreenSettings
+        Precursor mass tolerance and allowed isotope offsets.
+
+    Returns
+    -------
+    tuple of tuple[float, float]
+        Inclusive lower and upper neutral-mass bounds in daltons, rounded outwards
+        to retain matches at floating-point boundaries.
+    """
     return tuple(
         (
             float(np.nextafter((low - MASS_PROTON) * observation.charge, -np.inf)),
@@ -732,166 +833,39 @@ def precursor_neutral_windows(
     )
 
 
-def validate_native_digest(definition: dict, settings: ScreenSettings) -> None:
-    """Validate the engine-generated digestion predicate used by an index.
-
-    Parameters
-    ----------
-    definition : dict
-        Native residue masses and arithmetic exported from the bound engine.
-    settings : ScreenSettings
-        Frozen digestion limits.
-    """
-    _require(
-        definition["status"] == "complete"
-        and definition["arithmetic"] == "sequential_float64_sum_of_native_float32_residue_masses"
-        and (definition["lower_inclusive"] is False)
-        and (definition["upper_inclusive"] is True)
-        and (definition["includes_fixed_modifications"] is False)
-        and (definition["includes_water"] is False)
-        and (definition["includes_variable_modifications"] is False)
-        and (definition["mass_lower"] == settings.min_mass)
-        and (definition["mass_upper"] == settings.max_mass)
-        and (not settings.min_mass >= settings.max_mass)
-        and (set(definition["residue_masses"]) == set(PHYSICAL_AA_MASS))
-        and definition["origin"],
-        "Incomplete or incompatible native digestion definition",
-    )
-    _require(
-        not any(
-            not np.isfinite(value) or value <= 0 or float(np.float32(value)) != value
-            for value in definition["residue_masses"].values()
-        ),
-        "Native digestion masses must be exact positive float32 values",
-    )
-
-
-def native_digest_eligible(sequence: str, settings: ScreenSettings, definition: dict) -> bool:
-    """Apply native digestion bounds before water and all modifications.
-
-    Parameters
-    ----------
-    sequence : str
-        Canonical, enzyme-compatible peptide sequence.
-    settings : ScreenSettings
-        Frozen length and bare-residue mass limits.
-    definition : dict
-        Previously validated engine-generated digestion definition.
-
-    Returns
-    -------
-    bool
-        Whether the native digestion mass and length predicates admit the peptide.
-    """
-    if not settings.min_length <= len(sequence) <= settings.max_length:
-        return False
-    mass = 0.0
-    for residue in sequence:
-        # Python sum uses compensated accumulation; native MSFragger uses ordered dadd.
-        mass += definition["residue_masses"][residue]
-    return settings.min_mass < mass <= settings.max_mass
-
-
-def current_scientific_definitions() -> dict:
-    """Materialize package-generated numerical rules for provenance comparison."""
-    return {
-        "amino_acid_masses": dict(sorted(AA_MASS.items())),
-        "physical_amino_acid_masses": dict(sorted(PHYSICAL_AA_MASS.items())),
-        "rewrite_inert_residues": "OU; ordered barriers between canonical rewrite blocks",
-        "modification_masses": {
-            name: MOD_MASS[name] for name in (CAM_MODIFICATION, OXIDATION, ACETYL, "Acetyl@Any_N-term")
-        },
-        "swap_table": {key: list(value) for key, value in sorted(mass_equivalent.build_swap_table().items())},
-        "local_mass_tolerance_da": mass_equivalent.MASS_TOL,
-        "water_mass": MASS_H2O,
-        "proton_mass": MASS_PROTON,
-        "isotope_mass": atom.MASS_ISOTOPE,
-        "fragment_types": {
-            kind: {
-                "series": PACKAGE_FRAGMENT_TYPES[kind[0]].series_id,
-                "loss": PACKAGE_FRAGMENT_TYPES[kind[0]].loss_id,
-                "charge": int(kind[-1]),
-            }
-            for kind in FRAGMENT_TYPES
-        },
-        "fragment_dtype": np.dtype(fragment.PEAK_MZ_DTYPE).str,
-        "digestion_rule": parser.psims_rules["Trypsin/P"],
-        "digest_mass_selection": "native float32 bare-residue masses accumulated sequentially in float64; lower exclusive, upper inclusive; before water, fixed and variable modifications",
-        "defaults": asdict(ScreenSettings()),
-        "deamidation_enabled": False,
-        "cam_expansion": "all independently chosen site subsets, quotiented by canonical block composition with U/O barriers preserved",
-        "fragment_annotation": "alphabase.annotate_spectrum, theoretical-mz ppm denominator, inclusive, native tie behavior",
-    }
-
-
-def reference_index_scientific_definitions(definitions: dict) -> dict:
-    """Select mass/digestion definitions used by the occurrence index.
-
-    Parameters
-    ----------
-    definitions : dict
-        Recorded or current complete scientific definitions.
-
-    Returns
-    -------
-    dict
-        Required mass and digestion definitions. Index settings are bound
-        separately; fragment representation is not stored in this index.
-    """
-    return {
-        key: definitions[key]
-        for key in (
-            "amino_acid_masses",
-            "physical_amino_acid_masses",
-            "modification_masses",
-            "water_mass",
-            "digestion_rule",
-            "digest_mass_selection",
-        )
-    }
-
-
-def build_reference_index(  # noqa: PLR0913 -- full native occurrences, provenance and allocation controls
+def build_reference_index(
     fasta_paths: Iterable[Path],
     index_path: Path,
     settings: ScreenSettings = ScreenSettings(),
     *,
-    native_digest: Path,
     memory_bytes: int = 256 * 1024**2,
-    max_index_bytes: int | None = None,
 ) -> dict:
-    """Build a sorted tryptic reference occurrence index and publish it durably.
+    """Cut reference proteins into peptides and write their masses and locations.
 
-    Every protein occurrence and initiator-methionine clipping route is retained.
-    A completion marker is committed only after every input protein is consumed.
-    The private file stages are completed before publication;
-    interrupted builds never expose a completed index at the destination.
+    The configured enzyme, peptide lengths and missed cleavages select the peptides.
+    Removal of an initial methionine is included. Peptides outside the search engine's
+    mass limits are retained; modified masses are compared with measured precursors
+    later.
 
     Parameters
     ----------
-    fasta_paths : sequence of pathlib.Path
-        Complete reference partitions to enumerate.
-    index_path : pathlib.Path
-        Exclusive destination for the completed file index.
+    fasta_paths : iterable of Path
+        Reference protein FASTAs to process.
+    index_path : Path
+        Output JSON listing the peptide files.
     settings : ScreenSettings
-        Frozen search chemistry and digestion limits.
-    native_digest : Path
-        Bound native-engine residue masses and exact digestion arithmetic.
+        Enzyme, peptide lengths, missed cleavages and allowed modifications.
     memory_bytes : int
-        Working memory for native Arrow reference sorting.
-    max_index_bytes : int or None
-        Upper bound on completed data and numeric index bytes. Exceeding the
-        budget fails without publishing a completion record.
+        Memory budget for grouping and sorting peptide files.
+
+    Returns
+    -------
+    dict
+        Settings, protein/peptide-location counts and paths to the peptide files.
     """
     index_path = Path(index_path)
     fasta_paths = tuple(Path(path) for path in fasta_paths)
-    if index_path.suffix != ".json":
-        raise ValueError("Reference completion path must be JSON")
-    if index_path.exists():
-        raise FileExistsError(index_path)
     inputs = [str(path.resolve()) for path in fasta_paths]
-    digest_definition = json.loads(Path(native_digest).read_text())
-    validate_native_digest(digest_definition, settings)
     metadata = {}
 
     def rows() -> Iterator[dict]:
@@ -902,7 +876,7 @@ def build_reference_index(  # noqa: PLR0913 -- full native occurrences, provenan
             with fasta.read(str(path)) as records:
                 for description, sequence in records:
                     proteins += 1
-                    unsupported = set(sequence) - set(PHYSICAL_AA_MASS)
+                    unsupported = set(sequence) - set(RESIDUE_MASS_DA)
                     unsupported_residues.update(unsupported)
                     nonstandard_proteins += bool(unsupported)
                     intervals = set(
@@ -927,10 +901,8 @@ def build_reference_index(  # noqa: PLR0913 -- full native occurrences, provenan
                             if start == 0
                         )
                     for start, peptide in sorted(intervals):
-                        if set(peptide) - set(PHYSICAL_AA_MASS):
+                        if set(peptide) - set(RESIDUE_MASS_DA):
                             excluded_intervals += 1
-                            continue
-                        if not native_digest_eligible(peptide, settings, digest_definition):
                             continue
                         mass = _chemistry(peptide, "", "", settings, protein_nterm=False)[2]
                         yield dict(
@@ -955,10 +927,7 @@ def build_reference_index(  # noqa: PLR0913 -- full native occurrences, provenan
                 "proteins": proteins,
                 "occurrences": occurrences,
                 "status": "complete",
-                "native_digest": digest_definition,
-                "native_digest_input": str(Path(native_digest).resolve()),
-                "scientific_definitions": reference_index_scientific_definitions(current_scientific_definitions()),
-                "declared_alphabet": "".join(sorted(PHYSICAL_AA_MASS)),
+                "declared_alphabet": "".join(sorted(RESIDUE_MASS_DA)),
                 "nonstandard_proteins": nonstandard_proteins,
                 "excluded_nonstandard_intervals": excluded_intervals,
                 "unsupported_reference_residues": sorted(unsupported_residues),
@@ -970,7 +939,6 @@ def build_reference_index(  # noqa: PLR0913 -- full native occurrences, provenan
         index_path,
         metadata,
         memory_bytes=memory_bytes,
-        max_index_bytes=max_index_bytes,
     )
 
 
@@ -1010,7 +978,7 @@ def _fragment_filtered_routes(
             set(frame.query_ordinal) == set(range(len(batch))),
             "Package fragment prefilter lost indexed form ownership",
         )
-        compatible = compatible_fragment_rows(
+        compatible = compatible_fragment_candidates(
             matrix.to_numpy(),
             frame.frag_start_idx.to_numpy(dtype=np.int64),
             frame.frag_stop_idx.to_numpy(dtype=np.int64),
@@ -1032,7 +1000,7 @@ def _indexed_routes(
     for neutral_low, neutral_high in precursor_neutral_windows(observation, settings):
         for acetyl in (0, 1):
             for oxidations in range(settings.max_variable_mods - acetyl + 1):
-                delta = acetyl * MOD_MASS[ACETYL] + oxidations * MOD_MASS[OXIDATION]
+                delta = acetyl * MOD_MASS[ACETYLATION_MODIFICATION] + oxidations * MOD_MASS[OXIDATION_MODIFICATION]
                 rows = reference.mass_rows(
                     float(np.nextafter(neutral_low - delta, -np.inf)),
                     float(np.nextafter(neutral_high - delta, np.inf)),
@@ -1045,7 +1013,9 @@ def _indexed_routes(
             methionines = [i for i, aa in enumerate(sequence, 1) if aa == "M"]
             for acetyl, oxidations in sorted(routes[peptide_id]):
                 for oxidized in itertools.combinations(methionines, oxidations):
-                    assignments = [(i, OXIDATION) for i in oxidized] + ([(0, ACETYL)] if acetyl else [])
+                    assignments = [(i, OXIDATION_MODIFICATION) for i in oxidized] + (
+                        [(0, ACETYLATION_MODIFICATION)] if acetyl else []
+                    )
                     assignments.sort()
                     mods = ";".join(name for _, name in assignments)
                     sites = ";".join(str(site) for site, _ in assignments)
@@ -1068,75 +1038,31 @@ def _indexed_forms(
                 yield ReferenceForm(reference_id, sequence, mods, sites, start, end, bool(terminal))
 
 
-def _validate_reference_domain(metadata: dict, settings: ScreenSettings, label: str) -> None:
-    if not {"native_digest", "scientific_definitions"}.issubset(metadata):
-        raise ValueError(f"{label} lacks a completed native digestion domain")
-    validate_native_digest(metadata["native_digest"], settings)
-    if metadata["scientific_definitions"] != reference_index_scientific_definitions(current_scientific_definitions()):
-        raise ValueError(f"{label} uses an incomplete or different digestion domain")
-
-
-def reference_index_metadata(path: Path | str) -> dict:
-    """Read completed file or composite reference-index coverage metadata."""
-    path = Path(path)
-    metadata = json.loads(path.read_text())
-    if "partitions" in metadata:
-        partitions = metadata["partitions"]
-        _require(
-            [part["shard"] for part in partitions] == list(range(len(partitions))) and partitions,
-            "Reference partition ownership is missing, duplicated or reordered",
-        )
-        for field in ("proteins", "occurrences"):
-            _require(
-                sum(part["metadata"][field] for part in partitions) == metadata[field],
-                "Composite reference coverage totals disagree",
-            )
-        for part in partitions:
-            _validate_reference_domain(part["metadata"], ScreenSettings(**metadata["settings"]), "Reference partition")
-            _require(
-                part["metadata"]["native_digest"] == metadata["native_digest"],
-                "Reference partitions disagree on native digestion",
-            )
-    else:
-        _validate_reference_domain(metadata, ScreenSettings(**metadata["settings"]), "Reference index")
-    _require(metadata["status"] == "complete", "Reference index is incomplete")
-    return metadata
-
-
 class ReferenceIndex:
-    """Keep completed reference shards open across owned observations.
+    """Keep reference peptide files open while spectra are compared.
 
-    The supplied path names a complete file index or composite manifest.
-    Readers validate scientific settings, coverage and typed storage layout.
+    The input JSON lists peptide masses and protein locations, either in one set
+    of files or split across several files. Use a ``with`` block to close all readers
+    when the comparisons finish.
     """
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
-        self.metadata = reference_index_metadata(self.path)
+        self.metadata = json.loads(self.path.read_text())
         self.partitions = []
         self.stack = ExitStack()
 
-    def _entries(self) -> list[tuple[Path, dict]]:
-        partitions = self.metadata.get("partitions")
-        if partitions is None:
-            return [(self.path, self.metadata)]
-        return [(Path(part["index"]), part["metadata"]) for part in partitions]
-
-    def _open_occurrence_index(self, path: Path, expected: dict) -> reference_files.ReferenceFile:
-        _require(expected["status"] == "complete", "Reference shard is incomplete")
-        reader = self.stack.enter_context(closing(reference_files.ReferenceFile(path)))
-        _require(
-            reader.metadata == expected and expected["settings"] == self.metadata["settings"],
-            "Reference shard coverage/settings changed",
-        )
-        return reader
+    def _entries(self) -> list[Path]:
+        if "partitions" in self.metadata:
+            return [Path(part["index"]) for part in self.metadata["partitions"]]
+        return [self.path]
 
     def __enter__(self) -> Self:
         _require(not self.partitions, "Reference index context is already open")
         try:
             entries = self._entries()
-            for path, expected in entries:
-                self.partitions.append(self._open_occurrence_index(path, expected))
+            for path in entries:
+                self.partitions.append(self.stack.enter_context(closing(reference_files.ReferenceFile(path))))
         except BaseException:
             self.stack.close()
             self.partitions.clear()
@@ -1157,29 +1083,28 @@ class ReferenceIndex:
         fragment_constraints: Iterable[tuple[str, float]] | None = None,
         deadline: float | None = None,
     ) -> Iterator[ReferenceForm]:
-        """Stream precursor forms, optionally filtering fragments before occurrence reads.
+        """Find modified reference peptides near one measured precursor mass.
 
         Parameters
         ----------
         observation : ScreenObservation
-            Independently owned precursor and source spectrum.
+            Identified peptide and its measured spectrum.
         settings : ScreenSettings
-            Frozen index and chemical constraints.
-        fragment_constraints : sequence of tuple[str, float] | None
-            Owned observed ions in package format. If supplied, reject routes
-            by full frozen chemistry before fetching their protein locations;
-            no nominal-mass or rewrite restriction is applied here.
-        deadline : float | None
-            Absolute monotonic deadline; exhaustion after it is not absence.
+            Allowed modifications and mass tolerances.
+        fragment_constraints : iterable of tuple[str, float] or None
+            Measured fragment ion types and m/z values. When supplied, alternatives
+            must explain these peaks before their protein locations are loaded.
+        deadline : float or None
+            Time limit expressed using ``time.monotonic()``; None allows all comparisons.
 
         Yields
         ------
         ReferenceForm
-            Every physical occurrence of each surviving chemical form.
+            Matching peptide and modifications at each location in the reference.
         """
         _require(
-            self.partitions and asdict(settings) == self.metadata["settings"],
-            "Reference index is closed or settings differ",
+            self.partitions,
+            "Reference index is closed",
         )
         for reference in self.partitions:
             _require(deadline is None or not time.monotonic() >= deadline, "screen_deadline", error=TimeoutError)
@@ -1194,28 +1119,29 @@ class ReferenceIndex:
         deadline: float | None = None,
         full_chemistry: bool = False,
     ) -> dict:
-        """Screen one owner, optionally including chemical bridges outside backbone rewrites.
+        """Check one measured spectrum for matching reference peptides.
 
         Parameters
         ----------
         observation : ScreenObservation
-            Independently owned source hypothesis and spectrum.
+            Identified peptide and its measured spectrum.
         settings : ScreenSettings
-            Frozen index and screening settings.
-        deadline : float | None
-            Absolute monotonic deadline.
+            Allowed modifications and mass tolerances.
+        deadline : float or None
+            Time limit expressed using ``time.monotonic()``; None allows all comparisons.
         full_chemistry : bool
-            Include all frozen chemical explanations for reference-absence
-            decisions. False evaluates the package backbone-rewrite domain.
+            True compares all modified reference peptides near the precursor mass.
+            False additionally requires a chain of allowed amino-acid replacements
+            connecting each reference sequence to the identified sequence.
 
         Returns
         -------
         dict
-            Verified occurrence witnesses and explicit domain coverage.
+            Matching reference peptides, protein locations and search completion state.
         """
         _require(
-            self.partitions and asdict(settings) == self.metadata["settings"],
-            "Reference index is closed or settings differ",
+            self.partitions,
+            "Reference index is closed",
         )
 
         def compatible_forms() -> Iterator[ReferenceForm]:

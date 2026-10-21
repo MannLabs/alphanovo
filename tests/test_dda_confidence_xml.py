@@ -13,6 +13,7 @@ import pytest
 from lxml import etree
 
 from scripts.dda_search import protein_assignments
+from tests.test_dda_source_assignments_native import _scoring_snapshot
 
 FIXTURES = Path(__file__).with_name("test_data")
 NAMESPACE = "http://regis-web.systemsbiology.net/pepXML"
@@ -79,7 +80,7 @@ def confidence_input(tmp_path):
         query.tail = "\n"
         summary.append(query)
         for hit in query.findall("{*}search_result/{*}search_hit"):
-            owners = offered.setdefault(protein_assignments._xml_form(hit), {})
+            owners = offered.setdefault(protein_assignments._xml_peptide_form(hit), {})
             for owner in [hit, *hit.findall("{*}alternative_protein")]:
                 protein = owner.attrib["protein"]
                 owners[protein] = {
@@ -91,12 +92,12 @@ def confidence_input(tmp_path):
                 proteins[protein] = hit.attrib["peptide"]
     database.write_text("".join(f">{protein}\n{sequence}\n" for protein, sequence in proteins.items()))
     xml.write_bytes(etree.tostring(root, xml_declaration=True, encoding="UTF-8"))
-    original_scores = [protein_assignments._xml_score(hit) for hit in root.findall(".//{*}search_hit")]
+    original_scores = _scoring_snapshot(xml)[0]
     record = {"run": run, "pin": pin, "pepxml": xml}
-    with closing(protein_assignments._owner_files(tmp_path / "ownership")) as population:
-        requests = protein_assignments._requests(population, [record])
+    with closing(protein_assignments._assignment_files(tmp_path / "ownership")) as population:
+        requests = protein_assignments._collect_requests(population, [record])
         population.prepare_row_owners()
-        proof, partial = protein_assignments._normalize_xml(xml, run, population, offered.__getitem__, Counter())
+        result, partial = protein_assignments._normalize_xml(xml, run, population, offered.__getitem__, Counter())
     partial.replace(xml)
 
     confidence = []
@@ -129,7 +130,7 @@ def confidence_input(tmp_path):
         "confidence": dict(confidence),
         "scores": original_scores,
         "requests": requests,
-        "proof": proof,
+        "result": result,
     }
 
 
@@ -162,10 +163,8 @@ def test_normalized_xml_keeps_physical_container_boundaries(confidence_input):
         assert f"</{name}>" in lines
     root = etree.parse(xml)
     assert root.find("{*}msms_run_summary/{*}sample_enzyme/{*}specificity") is not None
-    assert confidence_input["requests"]["pepxml_hits"] == confidence_input["proof"]["counts"]["hits"] == 5
-    assert [protein_assignments._xml_score(hit) for hit in root.findall(".//{*}search_hit")] == confidence_input[
-        "scores"
-    ]
+    assert confidence_input["requests"]["pepxml_hits"] == confidence_input["result"]["counts"]["hits"] == 5
+    assert _scoring_snapshot(xml)[0] == confidence_input["scores"]
 
 
 def test_installed_confidence_tools_read_normalized_xml(confidence_input, confidence_runtime, tmp_path):

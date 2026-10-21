@@ -1,8 +1,13 @@
-"""Immutable numeric file indexes for native reference screening."""
+"""Store reference peptide masses and their locations in proteins.
+
+The builder receives peptides with their masses and protein coordinates. It
+stores one entry per distinct sequence, keeps every protein location, and writes
+files sorted by mass or peptide ID. Readers use sorted numeric keys to find a
+mass range or peptide ID without loading all reference peptides into memory.
+"""
 
 import json
 import tempfile
-import uuid
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -12,7 +17,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from experiments.metaproteomics_explorations import file_relations as relations
+from alphanovo.utils import relations
 
 STAGED_SCHEMA = pa.schema(
     [
@@ -63,12 +68,28 @@ def build_reference(
     metadata: dict,
     *,
     memory_bytes: int = 256 * 1024**2,
-    max_index_bytes: int | None = None,
 ) -> dict:
-    """Sort complete native occurrences and assign stable sequence identifiers."""
+    """Write peptide masses and protein locations in searchable order.
+
+    Parameters
+    ----------
+    rows : iterable of dict
+        Peptide sequences, masses and their locations in reference proteins.
+    path : Path
+        Output JSON listing the peptide files.
+    metadata : dict
+        Input paths, settings and protein/peptide-location counts to record.
+    memory_bytes : int
+        Memory budget for grouping and sorting peptide files.
+
+    Returns
+    -------
+    dict
+        Recorded settings, counts and paths to the sorted peptide files.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    bundle = f"{path.stem}-{uuid.uuid4().hex}"
+    bundle = path.stem
     with tempfile.TemporaryDirectory(prefix="metaproteomics-reference-") as directory:
         scratch = Path(directory)
         staged = scratch / "staged.parquet"
@@ -149,17 +170,16 @@ def build_reference(
         metadata["files"] = {name: str(output.resolve()) for name, output in outputs.items()}
         metadata["files"].update({f"{name}_keys": lookup["keys"] for name, lookup in lookups.items()})
         metadata["storage_backend"] = "sorted_parquet_numeric_mmap"
-        if (
-            max_index_bytes is not None
-            and sum(Path(record).stat().st_size for record in metadata["files"].values()) > max_index_bytes
-        ):
-            raise MemoryError("Reference file index exceeds the configured byte budget")
     relations.atomic_complete(path, metadata, exclusive=True)
     return metadata
 
 
 class NumericFile:
-    """Keep numeric keys mmap-backed and cache a bounded number of row groups."""
+    """Read ranges from a sorted file without loading the whole file.
+
+    Sorted numeric keys stay on disk through a memory map. A small cache keeps
+    recently read Parquet blocks in memory for repeated nearby queries.
+    """
 
     def __init__(self, descriptor: dict, *, cache_groups: int = 2) -> None:
         if cache_groups < 1:
@@ -172,18 +192,6 @@ class NumericFile:
         self.cache_groups = cache_groups
         self.cache = OrderedDict()
         self.closed = False
-        expected_offsets = np.zeros(self.reader.num_row_groups + 1, dtype=np.int64)
-        for group in range(self.reader.num_row_groups):
-            expected_offsets[group + 1] = expected_offsets[group] + self.reader.metadata.row_group(group).num_rows
-        field = self.reader.schema_arrow.field(descriptor["key"])
-        if (
-            len(self.keys) != descriptor["rows"]
-            or self.reader.metadata.num_rows != len(self.keys)
-            or not np.array_equal(self.offsets, expected_offsets)
-            or self.keys.dtype != np.dtype(field.type.to_pandas_dtype())
-        ):
-            self.close()
-            raise ValueError("Reference numeric file coverage, offsets or dtype differs")
 
     def close(self) -> None:
         self.closed = True
@@ -221,25 +229,16 @@ class NumericFile:
 
 
 class ReferenceFile:
-    """Read peptide masses and every physical occurrence from typed files."""
+    """Read reference peptide masses, sequences and protein locations.
+
+    The JSON input names the sorted files. Mass queries return nearby peptides;
+    peptide-ID queries return their sequences or every matching protein location.
+    The caller closes these readers when the comparisons finish.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path).resolve()
         self.metadata = json.loads(self.path.read_text())
-        for name, key, schema, rows in (
-            ("peptides", "peptide_id", PEPTIDE_SCHEMA, self.metadata["peptides"]),
-            ("occurrences", "peptide_id", OCCURRENCE_SCHEMA, self.metadata["occurrences"]),
-            ("mass", "base_mass", PEPTIDE_SCHEMA, self.metadata["peptides"]),
-        ):
-            lookup = self.metadata["lookups"][name]
-            if (
-                Path(lookup["path"]).resolve() != Path(self.metadata["files"][name]).resolve()
-                or Path(lookup["keys"]).resolve() != Path(self.metadata["files"][f"{name}_keys"]).resolve()
-                or lookup["key"] != key
-                or lookup["rows"] != rows
-                or pq.read_schema(lookup["path"]) != schema
-            ):
-                raise ValueError("Reference lookup does not belong to its bound rows and keys")
         self.peptide_file = NumericFile(self.metadata["lookups"]["peptides"])
         self.occurrence_file = NumericFile(self.metadata["lookups"]["occurrences"])
         self.mass_file = NumericFile(self.metadata["lookups"]["mass"])

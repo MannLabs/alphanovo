@@ -1,40 +1,33 @@
-"""Assess fresh held-out reinjection owners against complete reference evidence."""
+"""Check peptide recovery in held-out injections and reference explanations.
 
-import copy
+Inputs are retained discovery peptides, accepted search matches and the measured
+spectra from the held-out injections. Recovery compares each complete discovery
+peptide with accepted matches, keeping every retained peptide in the denominator.
+Reference checks use only accepted matches assigned to an AlphaNovo entry.
+
+The reference mass index limits comparisons to peptides whose allowed modified
+forms fit the measured precursor and isotope windows. Each comparison uses the
+fragments from that spectrum. Outputs record recovery by peptide and injection,
+compatible reference explanations and any invalid or unfinished comparisons."""
+
 import json
-import shutil
-import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
 
 import pandas as pd
-import pyarrow.parquet as pq
 from loguru import logger
 
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations import reinjection_index as index_io
-from experiments.metaproteomics_explorations import reinjection_provenance as provenance
-from experiments.metaproteomics_explorations import reinjection_raw_cache as raw_cache
 from experiments.metaproteomics_explorations import reinjection_results as results
-from experiments.metaproteomics_explorations import reinjection_screen as screen
-from experiments.metaproteomics_explorations import reinjection_screen_workflow as screen_workflow
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
-from experiments.metaproteomics_explorations.figure5_search_results import POLICY, REPORT_SCHEMA, RESULTS_SCHEMA
 
 QUALIFICATION = (
     "Discovery-only candidate screening; absence and non-recovery require completed evidence. "
     "Invalid and incomplete owners remain explicit. Technical injections are not biological replicates."
 )
 SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
-
-
-def _copy(source: Path, destination: Path) -> str:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with source.open("rb") as original, destination.open("xb") as target:
-        shutil.copyfileobj(original, target, length=8 * 1024 * 1024)
-    return str(destination)
 
 
 def _products(offered: pd.DataFrame, retained: pd.DataFrame) -> pd.DataFrame:
@@ -45,7 +38,6 @@ def _products(offered: pd.DataFrame, retained: pd.DataFrame) -> pd.DataFrame:
     if set(offered.protein_id) - set(retained.protein_id):
         raise ValueError("Native products contain a candidate outside the retained population")
     products = offered.copy()
-    products["native_report_candidate_id"] = products.candidate_id
     products["candidate_id"] = products.protein_id.map(retained.set_index("protein_id").candidate_id)
     results.validate_candidate_products(products, retained)
     return products
@@ -65,16 +57,11 @@ def _candidate_tables(prepared: dict, run_root: Path) -> tuple[pd.DataFrame, pd.
                 raise ValueError("Discovery spellings change the complete normalized candidate parent")
         report_path = run_root / f"reporting/searches/crossfit_{fold}_augmented/COMPLETE.json"
         report = read_json(report_path)
-        if report["schema"] != REPORT_SCHEMA or report["status"] != "complete" or report["policy"] != POLICY:
-            raise ValueError("Candidate products require a complete intact native report")
-        if report["inputs"]["prepared"] != str(run_root / "PREPARED.json"):
-            raise ValueError("Native products belong to another prepared candidate population")
         source = Path(report["outputs"]["searchable_products"])
         offered = _products(pd.read_parquet(source), retained)
         retained["fold"], offered["fold"] = fold, fold
         searchable = offered.loc[offered.searchable, "protein_id"]
         retained["full_length_searchable"] = retained.protein_id.isin(searchable)
-        retained["has_searchable_product"] = retained.full_length_searchable
         candidates.append(retained)
         products.append(offered)
         bindings[fold] = {"population": population, "report": str(report_path)}
@@ -84,12 +71,6 @@ def _candidate_tables(prepared: dict, run_root: Path) -> tuple[pd.DataFrame, pd.
 def _preflight(prepared: dict, raw: dict, metadata: dict, root: Path) -> dict:
     rows = {row["name"]: row for row in prepared["searches"]}
     workflow = rows["crossfit_A_standard"]["settings"]
-    chemistry = {key: value for key, value in workflow.items() if key.startswith("msfragger.")}
-    if any(
-        {key: value for key, value in rows[name]["settings"].items() if key.startswith("msfragger.")} != chemistry
-        for name in SEARCH_NAMES
-    ):
-        raise ValueError("Matched held-out searches change native chemistry")
     technical = [row for row in raw["runs"] if row["group"] == "Technical"]
     owners = {row["run"] for row in technical}
     if len(owners) != 12:
@@ -116,90 +97,37 @@ def _preflight(prepared: dict, raw: dict, metadata: dict, root: Path) -> dict:
     }
 
 
-def _report_sources(run_root: Path, prepared: dict, summary: dict, frame: pd.DataFrame) -> None:
-    rows = [row for row in prepared["searches"] if row["name"] in SEARCH_NAMES]
-    if len(rows) != len(SEARCH_NAMES) or {row["name"] for row in rows} != SEARCH_NAMES:
-        raise ValueError("Prepared population must own exactly six held-out searches")
-    completions = summary["inputs"]["search_reports"]
-    if not completions.keys() >= SEARCH_NAMES:
-        raise ValueError("Summary must bind all six completed held-out report receipts")
-    preparation = str(run_root / "PREPARED.json")
-    counts = frame.search_name.value_counts()
-    for row in rows:
-        name = row["name"]
-        path = run_root / "reporting/searches" / name / "COMPLETE.json"
-        identity = completions[name]
-        if Path(identity).resolve() != path.resolve():
-            raise ValueError("Held-out report receipt belongs to another search workspace")
-        record = read_json(Path(identity))
-        search = str(run_root / "searches" / name / "COMPLETE.json")
-        if (
-            record["schema"] != REPORT_SCHEMA
-            or record["status"] != "complete"
-            or record["search_name"] != name
-            or record["policy"] != POLICY
-            or record["inputs"]["prepared"] != preparation
-            or record["inputs"]["search_complete"] != search
-            or record["run_stems"] != row["run_stems"]
-        ):
-            raise ValueError("Held-out report ownership, preparation or scientific policy differs")
-        accepted = record["outputs"]["accepted"]
-        path = Path(accepted)
-        expected = record["counts"].get("accepted_psms", 0)
-        with pq.ParquetFile(path) as parquet:
-            actual = parquet.metadata.num_rows
-        if type(expected) is not int or expected < 0 or actual != expected or int(counts.get(name, 0)) != expected:
-            raise ValueError("Held-out accepted PSM counts differ from the completed native report")
-        if not set(frame.loc[frame.search_name.eq(name), "run"]) <= set(row["run_stems"]):
-            raise ValueError("Held-out observation owner belongs to another acquisition cohort")
-
-
 def prepare_validation_inputs(run_root: Path, output: Path) -> dict:
-    """Bind fresh accepted reports to their own discovery candidates and acquisitions.
+    """Read held-out peptide matches and their corresponding discovery candidates.
 
     Parameters
     ----------
     run_root : Path
-        Completed raw-input preparation and scoped scientific reports.
+        Analysis directory containing search reports and retained discovery peptides.
     output : Path
-        New private validation workspace.
+        Directory for the input tables used by the recovery and reference checks.
 
     Returns
     -------
     dict
-        Accepted owner and candidate table identities for exhaustive assessment.
-    """
+        Paths to accepted peptide matches, discovery candidates and the reference
+        index, together with the injection split and search settings."""
     prepared = read_json(run_root / "PREPARED.json")
     raw = read_json(Path(prepared["raw_inputs"]))
-    if prepared["execution"] != "fresh_raw_inputs" or prepared["acceptance"] != REPORTED_PSM_ACCEPTANCE:
-        raise ValueError("Validation requires fresh raw inputs and the inclusive reported PSM acceptance policy")
     summary_path = run_root / "reporting/summary/COMPLETE.json"
     summary = read_json(summary_path)
-    if summary["schema"] != RESULTS_SCHEMA or summary["status"] != "complete" or summary["policy"] != POLICY:
-        raise ValueError("Held-out reporting has not completed")
-    if summary["scope"] != "all" or summary["inputs"]["prepared"] != str(run_root / "PREPARED.json"):
-        raise ValueError("Held-out report aggregation belongs to another preparation or search scope")
     source = Path(summary["outputs"]["reinjection_observations"])
     frame = pd.read_parquet(source)
-    allowed = SEARCH_NAMES | {f"all12_{fold}" for fold in "ABC"}
-    declared = {row["name"] for row in prepared["searches"]}
-    if not set(frame.search_name) <= allowed & declared:
-        raise ValueError("Fresh reinjection observations contain a foreign search name")
     frame = frame.loc[frame.search_name.isin(SEARCH_NAMES)].copy()
     if frame.observation_id.duplicated().any():
         raise ValueError("Fresh held-out observations repeat a physical owner")
-    _report_sources(run_root, prepared, summary, frame)
-    reference = Path(prepared["candidate_populations"]["A"]["reference"])
-    metadata = index_io.reference_metadata(reference)
-    index = output / "screen/index/reference.json"
-    _copy(reference, index)
+    reference = run_root / "validation/reference/screen_reference.json"
+    metadata = read_json(reference)
     write_json(output / "preflight/COMPLETE.json", _preflight(prepared, raw, metadata, output))
-    searches = []
-    for name in sorted(SEARCH_NAMES):
-        _, fold, mode = name.split("_")
-        searches.append(
-            _copy(run_root / f"searches/{name}/COMPLETE.json", output / f"searches/{fold}/{mode}/COMPLETE.json")
-        )
+    for name, group in frame.groupby("search_name"):
+        _, fold, _ = name.split("_")
+        if not set(group.run) <= set(raw["folds"][fold]["heldout"]):
+            raise ValueError("Held-out observation belongs to another acquisition cohort")
     candidates, products, bindings = _candidate_tables(prepared, run_root)
     destination = output / "results/accepted"
     destination.mkdir(parents=True)
@@ -208,137 +136,16 @@ def prepare_validation_inputs(run_root: Path, output: Path) -> dict:
         table.to_parquet(destination / f"{name}.parquet", index=False)
     record = {
         "status": "complete",
-        "schema": "figure5_validation_inputs/v1",
+        "schema": "figure5_validation_inputs",
         "retention": bindings,
         "preflight": str(output / "preflight/COMPLETE.json"),
-        "searches": searches,
+        "reference": str(reference),
         "acceptance": REPORTED_PSM_ACCEPTANCE,
         "source": str(summary_path),
         "outputs": {name: str(destination / f"{name}.parquet") for name in tables},
     }
     write_json(destination / "COMPLETE.json", record)
-    results._accepted_inputs(output)
     return record
-
-
-def _scientific_result(result: dict) -> dict:
-    computational = {"forms_examined", "forms_compatible_precursor", "forms_compatible_nominal", "graph_states"}
-    value = copy.deepcopy(result)
-    for key in ("coverage", "package_coverage"):
-        value[key] = {name: item for name, item in value[key].items() if name not in computational}
-    return value
-
-
-def _probe_observations(root: Path, count: int) -> tuple[list, dict]:
-    preflight, accepted, accepted_identity = results._accepted_inputs(root)
-    frame = pd.read_parquet(accepted["outputs"]["observations"])
-    plus = frame.loc[frame.accepted & frame.arm.eq("augmented")]
-    caches = results._assessment_caches(root, preflight, accepted_identity, frame, set(plus.run))
-    settings = screen_workflow.settings(preflight)
-    observations, invalid = [], []
-    for run, group in plus.groupby("run", sort=True):
-        selected = group.sort_values("observation_id").head(count * 2)
-        translated = results._translated(selected)
-        cache = caches[run]
-        for spectrum in raw_cache.read_cached(Path(cache["cache"]), set(map(int, selected.scan))):
-            for row in selected.loc[selected.scan.eq(spectrum["scan"])].to_dict("records"):
-                value = translated[row["observation_id"]] | {"precursor_mz": spectrum["precursor_mz"]}
-                observation = screen.observation_from_evidence(value, row["fold"], spectrum)
-                try:
-                    results.validate_psm_precursor(json.loads(row["psm_raw"]), spectrum, observation, settings)
-                except (ValueError, KeyError) as error:
-                    invalid.append({"observation_id": row["observation_id"], "reason": str(error)})
-                    continue
-                observations.append(observation)
-                if len(observations) == count:
-                    return observations, {"raw_caches": caches, "invalid_probe_candidates": invalid}
-
-    if not observations:
-        raise ValueError("Fresh accepted cohort has no valid owner for the direct scientific comparison")
-    return observations, {"raw_caches": caches, "invalid_probe_candidates": invalid}
-
-
-def _export_digest(config: dict, run_root: Path, destination: Path) -> tuple[dict, dict]:
-    parameters = run_root / "searches/crossfit_A_standard/fragger.params"
-    inputs = {
-        "engine": str(Path(config["tools"]["msfragger"])),
-        "parameters": str(parameters),
-        "java": str(Path(config["tools"]["java_home"]) / "bin/java"),
-    }
-    command = [
-        str(Path(config["tools"]["java_home"]) / "bin/java"),
-        "-cp",
-        inputs["engine"],
-        str(Path(__file__).with_name("NativeSearchSpace.java")),
-        "--digest-definition",
-        str(parameters),
-        str(destination),
-    ]
-    with destination.with_suffix(".log").open("x") as log:
-        subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603 -- explicit native engine and generated parameters
-    native = read_json(destination)
-    return native, {
-        "status": "complete",
-        "output": str(destination),
-        "inputs": inputs,
-        "actual_search_parameters": inputs["parameters"],
-        "only_computational_parameter_changes": [],
-    }
-
-
-def _validate_science(config: dict, run_root: Path, root: Path) -> Path:
-    destination = root / "provenance"
-    destination.mkdir()
-    native, exported = _export_digest(config, run_root, destination / "NATIVE_DIGEST.json")
-    settings = screen_workflow.settings(read_json(root / "preflight/COMPLETE.json"))
-    screen.validate_native_digest(native, settings)
-    index = root / "screen/index/reference.json"
-    cached = read_json(index)["native_digest"]
-    if {key: value for key, value in native.items() if key != "origin"} != {
-        key: value for key, value in cached.items() if key != "origin"
-    }:
-        raise ValueError("Actual native chemistry differs from the complete reference definition")
-    write_json(destination / "NATIVE_DIGEST_EXPORT.json", exported)
-    write_json(destination / "SCIENTIFIC_DEFINITIONS.json", screen.current_scientific_definitions())
-    observations, ownership = _probe_observations(root, 8)
-    try:
-        cohort, counters = index_io.screen_complete_cohort(observations, index, settings)
-        scalar = [index_io.screen_complete_reference(owner, index, settings) for owner in observations]
-        if list(map(_scientific_result, cohort)) != list(map(_scientific_result, scalar)):
-            raise ValueError("Complete cohort screening differs from complete scalar screening")
-    finally:
-        index_io.finalize_reference(index)
-    write_json(
-        destination / "DIRECT_COMPARISON.json",
-        {
-            "passed": True,
-            "observation_ids": [owner.observation_id for owner in observations],
-            "ownership": ownership,
-            "counters": counters,
-            "cohort": cohort,
-            "scalar": scalar,
-        },
-    )
-    path = destination / "SCREEN_VALIDATION.json"
-    write_json(
-        path,
-        {
-            "status": "complete",
-            "package_boundary": {
-                "rewrites": "Ordered package substitutions with inert native U/O barriers",
-                "chemistry": "AlphaBase fragments and enabled native chemistry",
-                "ownership": "Physical native scan, charge, precursor and isotope windows",
-                "coverage": "Complete occurrence/catalogue union; resources never certify absence",
-            },
-            "scientific_definitions": str(destination / "SCIENTIFIC_DEFINITIONS.json"),
-            "native_digest": exported["output"],
-            "native_digest_export": str(destination / "NATIVE_DIGEST_EXPORT.json"),
-            "direct_comparison": {"passed": True, "cases": len(observations)},
-            "evidence": {"direct_comparison": str(destination / "DIRECT_COMPARISON.json")},
-        },
-    )
-    provenance.validate_screen_proof(root)
-    return path
 
 
 def _fold_summary(observations: pd.DataFrame, recovery: pd.DataFrame) -> list[dict]:
@@ -366,22 +173,10 @@ def _fold_summary(observations: pd.DataFrame, recovery: pd.DataFrame) -> list[di
 
 
 def _report(root: Path) -> Path:
-    _, accepted, accepted_identity = results._accepted_inputs(root)
+    _, accepted, _ = results._accepted_inputs(root)
     assessment = read_json(root / "results/assessment/COMPLETE.json")
-    if assessment["accepted"] != accepted_identity:
-        raise ValueError("Assessment belongs to another accepted population")
-    provenance.validate_screen_proof(root)
 
     observations = pd.read_parquet(assessment["outputs"]["observations"])
-    original = pd.read_parquet(accepted["outputs"]["observations"])
-
-    def ordered(table: pd.DataFrame) -> pd.DataFrame:
-        return table.sort_values("observation_id").reset_index(drop=True)
-
-    if observations.observation_id.duplicated().any() or not ordered(original).equals(
-        ordered(observations[list(original)])
-    ):
-        raise ValueError("Assessment changed accepted observation ownership or fields")
     candidates = pd.read_parquet(accepted["outputs"]["candidates"])
     support = pd.read_parquet(assessment["outputs"]["recovery_support"])
     plus = observations.loc[observations.accepted & observations.arm.eq("augmented")]
@@ -415,16 +210,12 @@ def _cache_task(root: Path, run: str) -> None:
     results.cache_assessment(root=root, run=run)
 
 
-def _assessment_task(  # noqa: PLR0913 -- explicit stage inputs and per-worker limits
-    root: Path, index: Path, validation: Path, block_size: int, memory_bytes: int, shard: int
-) -> None:
-    results.assess(
-        root=root, index=index, validation=validation, block_size=block_size, memory_bytes=memory_bytes, shard=shard
-    )
+def _assessment_task(root: Path, index: Path, block_size: int, memory_bytes: int, shard: int) -> None:
+    results.assess(root=root, index=index, block_size=block_size, memory_bytes=memory_bytes, shard=shard)
 
 
 def _worker_memory_plan(memory_bytes: int, workers: int, block_size: int) -> dict:
-    """Reserve coordinator/owner working space before dividing fold-pool RAM."""
+    """Reserve memory for spectra and divide the rest among comparison workers."""
     if memory_bytes < 1 or workers < 1 or block_size < 1:
         raise ValueError("Assessment memory, workers and owner block size must be positive")
     coordinator = 256 * 1024**2
@@ -447,22 +238,21 @@ def _worker_memory_plan(memory_bytes: int, workers: int, block_size: int) -> dic
 
 
 def run_reinjection(config: dict, run_root: Path, output: Path | None = None) -> Path:
-    """Compute held-out recovery with exhaustive, observation-owned assessments.
+    """Measure peptide recovery and check reference explanations for AlphaNovo matches.
 
     Parameters
     ----------
     config : dict
-        Explicit raw configuration, native tools and bounded worker resources.
+        Analysis paths, search settings and available worker memory.
     run_root : Path
-        Completed preparation, native searches and qualifying scientific reports.
+        Analysis directory with search reports and the shared reference index.
     output : Path, optional
-        New private processing directory. The workflow publishes completed bytes.
+        Directory for spectrum comparisons and recovery tables.
 
     Returns
     -------
     Path
-        Completed validation family, including recovery tables and state counts.
-    """
+        Directory containing results for each spectrum, peptide and held-out fold."""
     memory_plan = _worker_memory_plan(
         config["resources"]["memory_gb"] * 1024**3,
         config["resources"]["workers"],
@@ -476,22 +266,20 @@ def run_reinjection(config: dict, run_root: Path, output: Path | None = None) ->
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for _run in pool.map(partial(_cache_task, root), runs):
             logger.info("Cached a complete held-out acquisition")
-    validation = _validate_science(config, run_root, root)
-    index = root / "screen/index/reference.json"
+    index = Path(accepted["reference"])
     block_size = config["resources"]["owner_block_size"]
     results.prepare_assessment(
         root=root,
         index=index,
-        validation=validation,
         block_size=block_size,
         memory_bytes=config["resources"]["memory_gb"] * 1024**3 // 2,
     )
     prepared = read_json(root / "results/assessment_inputs/COMPLETE.json")
-    action = partial(_assessment_task, root, index, validation, block_size, memory_plan["pool_bytes_per_worker"])
+    action = partial(_assessment_task, root, index, block_size, memory_plan["pool_bytes_per_worker"])
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for _shard in pool.map(action, range(prepared["blocks"])):
             logger.info("Completed a whole held-out owner block")
-    results.merge_assessment(root=root, index=index, validation=validation, block_size=block_size)
+    results.merge_assessment(root=root, index=index, block_size=block_size)
     report = _report(root)
     write_json(
         root / "COMPLETE.json",

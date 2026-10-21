@@ -5,10 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
-from alphanovo.cli import dia_search
+from alphanovo.cli import dia_search, search
 
 
 @pytest.mark.parametrize(
@@ -73,7 +74,7 @@ def submitit_spy(monkeypatch):
         executor.map_array.side_effect = map_array
         return executor
 
-    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", create_executor)
+    monkeypatch.setattr(search.submitit, "AutoExecutor", create_executor)
     return calls, state
 
 
@@ -81,11 +82,11 @@ def test_select_steps_contract(dia_config) -> None:
     assert dia_search.select_steps(dia_config) == dia_search.DIA_SEARCH_STEPS
 
     dia_config.workflow.from_stage = "search"
-    assert dia_search.select_steps(dia_config) == tuple(dia_search.DiaSearchStep)[3:]
+    assert dia_search.select_steps(dia_config) == tuple(dia_search.DIASearchStep)[3:]
 
     dia_config.workflow.from_stage = "inference"
     dia_config.workflow.only_stage = "analysis"
-    assert dia_search.select_steps(dia_config) == (dia_search.DiaSearchStep.ANALYSIS,)
+    assert dia_search.select_steps(dia_config) == (dia_search.DIASearchStep.ANALYSIS,)
 
     dia_config.workflow.only_stage = "unknown"
     with pytest.raises(ValueError, match=r"workflow\.only_stage"):
@@ -115,6 +116,31 @@ def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
     assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
 
 
+@pytest.mark.parametrize(("substitutions", "appended"), [(1, True), (2, False)])
+def test_extend_fasta_filters_composed_reference_alternatives(
+    dia_config, tmp_path: Path, substitutions: int, *, appended: bool
+) -> None:
+    reference = tmp_path / "reference.fasta"
+    reference.write_text(">reference\nVEIIANNQGNR\n", encoding="utf-8")
+    predictions = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["VEIIANDQGDR"],
+            "sequence_with_bags": ["VEIIANDQGDR"],
+            "score": [0.95],
+        }
+    ).to_csv(predictions, index=False)
+    dia_config.paths.reference_fastas = [str(reference)]
+    dia_config.paths.predictions = [str(predictions)]
+    dia_config.filter.mass_equiv_max_substitutions = substitutions
+
+    search.run_extend_fasta_job(dia_config, tmp_path)
+
+    fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
+    assert ("VEIIANDQGDR" in fasta) is appended
+    assert ">reference\nVEIIANNQGNR\n" in fasta
+
+
 def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> None:
     launcher = OmegaConf.create(
         {
@@ -129,7 +155,7 @@ def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> 
         }
     )
 
-    executor = dia_search.submitit_executor(launcher, dependencies=("123", "456"))
+    executor = search.submitit_executor(launcher, dependencies=("123", "456"))
 
     assert executor.constructor_kwargs == {
         "cluster": "slurm",
@@ -153,9 +179,15 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submit
 
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DiaSearchStep)
+    assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DIASearchStep)
     assert [call[0] for call in calls] == ["array", "submit", "submit", "submit", "submit"]
-    assert [call[2].__name__ for call in calls] == [f"_run_{stage.value}_job" for stage in dia_search.DiaSearchStep]
+    assert [call[2].__name__ for call in calls] == [
+        "run_inference_job",
+        "run_extend_fasta_job",
+        "_run_speclib_job",
+        "_run_search_job",
+        "_run_analysis_job",
+    ]
     assert [call[1].get("slurm_dependency") for call in calls] == [
         None,
         *(f"afterok:{job_id}" for job_id in range(101, 105)),
@@ -230,7 +262,7 @@ def test_diann_threads_saturate_a_hyperthreaded_allocation(dia_config, monkeypat
 
 def test_search_step_is_not_bound_to_one_thread_per_core(dia_config, submitit_spy) -> None:
     """srun binds a step to one thread per core, halving a hyperthreaded allocation."""
-    executor = dia_search.submitit_executor(dia_config.workflow.stages.search.launcher)
+    executor = search.submitit_executor(dia_config.workflow.stages.search.launcher)
 
     assert executor.parameters["slurm_setup"] == ["export SLURM_CPU_BIND=none"]
 

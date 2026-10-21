@@ -13,7 +13,7 @@ from experiments.metaproteomics_explorations import package_mapping_queries as q
 
 @pytest.fixture
 def graph(tmp_path: Path):
-    with queries.GraphBuilder(tmp_path / "graph") as builder:
+    with queries.PeptideQueryBuilder(tmp_path / "graph") as builder:
         yield builder
 
 
@@ -65,7 +65,7 @@ def test_different_bags_and_absolute_evidence_rows_survive_reordered_batches(gra
     graph.ingest(second, [(2, rows[4]), (0, rows[2])], alphabet)
     graph.ingest(first, [(1, rows[1]), (0, rows[0])], alphabet)
     graph.ingest(second, [(1, rows[3])], alphabet)
-    graph.finish(queries._Progress(60))
+    graph.finish(queries.QueryPreparationProgress(60))
     query_rows = {row["query_id"]: row for row in _rows(graph, "queries")}
     actual = []
     for row in _rows(graph, "owners"):
@@ -95,7 +95,7 @@ def test_shared_variant_retains_all_norm_owners_even_with_an_exact_owner(graph, 
     rows = [_row(1, "NAG"), _row(2, "GGQ", source="appended"), _row(3, "GGAG")]
     file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
     graph.ingest(file_id, enumerate(rows), alphabet)
-    graph.finish(queries._Progress(60))
+    graph.finish(queries.QueryPreparationProgress(60))
     assert _sequence_owners(graph, "GGAG") == {"run.1.1.2", "run.2.2.2", "run.3.3.2"}
     query_id = next(
         row["query_id"] for row in _rows(graph, "queries") if row["kind"] == "sequence" and row["value"] == "GGAG"
@@ -115,7 +115,7 @@ def test_cam_variants_belong_only_to_their_modified_forms(graph, alphabet, tmp_p
     ]
     file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
     graph.ingest(file_id, enumerate(rows), alphabet)
-    graph.finish(queries._Progress(60))
+    graph.finish(queries.QueryPreparationProgress(60))
     assert _sequence_owners(graph, "ACGMK") == {"run.2.2.2", "run.3.3.2"}
     assert _sequence_owners(graph, "AGCMK") == {"run.2.2.2", "run.3.3.2"}
     assert _sequence_owners(graph, "ACMK") == {"run.1.1.2", "run.2.2.2", "run.3.3.2"}
@@ -126,7 +126,7 @@ def test_duplicate_owner_is_rejected_instead_of_replacing_an_observation(graph, 
     file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
     graph.ingest(file_id, enumerate(rows), alphabet)
     with pytest.raises(ValueError, match="Duplicate spectrum owner"):
-        graph.finish(queries._Progress(60))
+        graph.finish(queries.QueryPreparationProgress(60))
     assert not (graph.output / "owners.parquet").exists()
 
 

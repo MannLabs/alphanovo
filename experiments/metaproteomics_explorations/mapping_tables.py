@@ -1,4 +1,10 @@
-"""Catalogue provenance and rank annotations used by Figure 5 mapping tables."""
+"""Add taxonomic names and species peptide counts to Figure 5 tables.
+
+Peptides with a completed taxonomic assignment are looked up in the configured
+NCBI hierarchy. Their ancestor names and ranks are attached before distinct
+peptides are counted by species and search source. Peptides without a resolved
+assignment remain unassigned rather than being given a species name.
+"""
 
 from pathlib import Path
 
@@ -14,7 +20,7 @@ def _require(condition: object, message: str) -> None:
 
 def _rank_annotations(table: pd.DataFrame, preparation: dict) -> pd.DataFrame:
     references = preparation["references"]
-    taxonomy = isobaric_taxonomy._load_taxonomy(Path(references["nodes"]), Path(references["names"]))
+    taxonomy = isobaric_taxonomy.load_taxonomy(Path(references["nodes"]), Path(references["names"]))
     _require(taxonomy.lineage(1) == (1,), "Taxonomy has no valid NCBI root")
     rows = []
     for raw_taxid in table.loc[table["taxid"].gt(0), "taxid"].unique():
@@ -24,17 +30,17 @@ def _rank_annotations(table: pd.DataFrame, preparation: dict) -> pd.DataFrame:
         row = {"taxid": taxid, "source_group": figure_sources._source_group(taxid, taxonomy)}
         for ancestor in lineage:
             rank = taxonomy.rank.get(ancestor)
-            if rank in isobaric_taxonomy.RANKS:
+            if rank in isobaric_taxonomy.TAXONOMY_RANKS:
                 row[rank] = taxonomy.name[ancestor]
                 row[f"{rank}_taxid"] = ancestor
         rows.append(row)
     # Exactly one lineage traversal per unique completed LCA; incomplete known
     # LCAs never enter this cache or receive a biological source assignment.
-    ranks = [*isobaric_taxonomy.RANKS, *(f"{rank}_taxid" for rank in isobaric_taxonomy.RANKS)]
+    ranks = [*isobaric_taxonomy.TAXONOMY_RANKS, *(f"{rank}_taxid" for rank in isobaric_taxonomy.TAXONOMY_RANKS)]
     annotations = pd.DataFrame(rows, columns=["taxid", "source_group", *ranks])
     result = table.merge(annotations, on="taxid", how="left", validate="m:1")
     result["source_group"] = result["source_group"].fillna("unresolved").astype("string")
-    for rank in isobaric_taxonomy.RANKS:
+    for rank in isobaric_taxonomy.TAXONOMY_RANKS:
         result[rank] = result[rank].astype("string")
         result[f"{rank}_taxid"] = result[f"{rank}_taxid"].astype("Int64")
     _require(
@@ -45,20 +51,20 @@ def _rank_annotations(table: pd.DataFrame, preparation: dict) -> pd.DataFrame:
 
 
 def species_counts(table: pd.DataFrame) -> pd.DataFrame:
-    """Count species-resolved distinct peptides, partitioned without overlap.
+    """Count distinct peptides assigned to each species.
 
     Parameters
     ----------
     table : pandas.DataFrame
-        Cohort peptide table with source flags and NCBI lineage columns.
-        Nullable Boolean ``an_only_species`` values preserve an unperformed
-        independent baseline comparison rather than asserting absence or support.
+        One entry per normalized peptide, with source flags and taxonomic names.
+        ``an_only_species`` may be unknown when the independent reference-only
+        comparison has not been performed.
 
     Returns
     -------
     pandas.DataFrame
-        All resolved species, including species omitted by the figure's display cap.
-        These are descriptive peptide-support counts, not species-level FDR estimates.
+        Species with counts of reference-only, appended and total peptides.
+        Every assigned species is retained, including those not shown in the figure.
     """
     if table["norm"].duplicated().any():
         raise ValueError("species counts require exactly one row per normalized peptide")
@@ -69,7 +75,7 @@ def species_counts(table: pd.DataFrame) -> pd.DataFrame:
     resolved = table.loc[table["species"].notna()]
     if resolved.groupby("species_taxid")["an_only_species"].nunique(dropna=False).gt(1).any():
         raise ValueError("one species has conflicting baseline markers")
-    keys = ["species_taxid", *isobaric_taxonomy.RANKS]
+    keys = ["species_taxid", *isobaric_taxonomy.TAXONOMY_RANKS]
     result = resolved.groupby(keys, dropna=False, as_index=False).agg(
         catalogue_peptides=("catalogue_only", "sum"),
         appended_peptides=("appended", "sum"),

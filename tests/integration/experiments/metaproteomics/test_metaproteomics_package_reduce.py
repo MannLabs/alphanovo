@@ -11,7 +11,7 @@ from experiments.metaproteomics_explorations import package_mapping_queries as q
 from experiments.metaproteomics_explorations import package_mapping_reduce as reducer
 from experiments.metaproteomics_explorations import package_mapping_reduce_concurrent as concurrent_reducer
 from experiments.metaproteomics_explorations.mapping_contract import read_json, write_json
-from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY
+from experiments.metaproteomics_explorations.package_mapping_queries import POLICY, SEQUENCE_MATCHING_RELATION
 from experiments.metaproteomics_explorations.package_mapping_scan import HIT_SCHEMA, query_coverage
 
 
@@ -33,24 +33,24 @@ def test_canonical_key_check_preserves_nulls_last_and_cross_batch_duplicates(tmp
     path = tmp_path / "keys.parquet"
     table = pa.Table.from_pylist([dict(zip(schema.names, row, strict=True)) for row in rows], schema=schema)
     pq.write_table(table, path, row_group_size=3)
-    scan = reducer.files.scan_batches
+    scan = reducer.relations.scan_batches
 
     def small_batches(path, **kwargs):
         yield from scan(path, batch_size=2, **kwargs)
 
-    monkeypatch.setattr(reducer.files, "scan_batches", small_batches)
+    monkeypatch.setattr(reducer.relations, "scan_batches", small_batches)
     assert reducer._ordered_unique(path, tuple(schema.names)) is expected
 
 
 @pytest.fixture(params=["serial", "concurrent"])
 def run_reduction(request, tmp_path):
     if request.param == "serial":
-        return reducer.reduce
+        return partial(reducer.reduce, resources={"memory_gb": 1, "threads": 1, "scratch_root": None})
     if len(os.sched_getaffinity(0)) < 2 or int(os.environ.get("SLURM_CPUS_PER_TASK", "2")) < 2:
         pytest.skip("Concurrent reduction requires two allocated logical CPUs")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    return partial(concurrent_reducer.reduce, scratch_root=scratch, threads=2, memory_gb=1)
+    return partial(concurrent_reducer.reduce, resources={"memory_gb": 1, "threads": 2, "scratch_root": scratch})
 
 
 def _hit(query_id, taxid, record, reference="uniref100"):
@@ -112,7 +112,7 @@ def _fixture(root: Path, *, reverse=False):
         (10, "KKK", "", ""),
     ]
     graph_rows["forms"] = [
-        dict(zip(query_io.FORM_SCHEMA.names, (form_id, norm, norm, mods, sites, norm), strict=True))
+        dict(zip(query_io.PEPTIDE_FORM_SCHEMA.names, (form_id, norm, norm, mods, sites, norm), strict=True))
         for form_id, norm, mods, sites in forms
     ]
     norms = ["AAA", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "VVV", "KKK"]
@@ -160,7 +160,7 @@ def _fixture(root: Path, *, reverse=False):
             reversed(observations) if reverse else observations
         )
     ]
-    for name, schema in query_io.GRAPH_SCHEMAS.items():
+    for name, schema in query_io.QUERY_TABLE_SCHEMAS.items():
         pq.write_table(pa.Table.from_pylist(graph_rows[name], schema=schema), prepared / f"{name}.parquet")
     owners, n_norms = len(observations), len({row[3] for row in observations})
     sources = {
@@ -172,11 +172,11 @@ def _fixture(root: Path, *, reverse=False):
     }
     coverage = query_coverage(prepared / "queries.parquet")
     preparation = {
-        "schema": "package_mapping_preparation/v1",
-        "scientific_model": MODEL,
+        "schema": "package_mapping_preparation",
+        "scientific_model": SEQUENCE_MATCHING_RELATION,
         "policy": POLICY,
         "complete": True,
-        "files": {f"{name}.parquet": str(prepared / f"{name}.parquet") for name in query_io.GRAPH_SCHEMAS},
+        "files": {f"{name}.parquet": str(prepared / f"{name}.parquet") for name in query_io.QUERY_TABLE_SCHEMAS},
         "input_preparation": str(original),
         "cohort_input_manifest": str(census),
         "references": references,
@@ -229,8 +229,8 @@ def _fixture(root: Path, *, reverse=False):
     if reverse:
         shards.reverse()
     manifest = {
-        "schema": "package_mapping_scan/v1",
-        "scientific_model": MODEL,
+        "schema": "package_mapping_scan",
+        "scientific_model": SEQUENCE_MATCHING_RELATION,
         "policy": POLICY,
         "complete": True,
         "execution_complete": True,
@@ -368,13 +368,13 @@ def test_taxonomy_summaries_cross_batches_and_union_duplicate_routes(tmp_path, m
             query_visits=int(bool(rows)) * manifest["queries"]["searchable"],
         )
     write_json(scan / "SCAN.json", manifest)
-    original_batches = reducer.files.scan_batches
+    original_batches = reducer.relations.scan_batches
 
     def small_batches(paths, **kwargs):
         kwargs["batch_size"] = 2
         yield from original_batches(paths, **kwargs)
 
-    monkeypatch.setattr(reducer.files, "scan_batches", small_batches)
+    monkeypatch.setattr(reducer.relations, "scan_batches", small_batches)
     output = tmp_path / "result"
     run_reduction(prepared, scan, output)
     owner = next(row for row in pq.read_table(output / "owner_outcomes.parquet").to_pylist() if row["owner_id"] == 1)
@@ -389,10 +389,8 @@ def test_taxonomy_summaries_cross_batches_and_union_duplicate_routes(tmp_path, m
         assert row["status"] == "incomplete_taxonomy"
 
 
-@pytest.mark.parametrize(
-    "failure", ["probe", "missing", "duplicate", "queries", "partial-queries", "foreign-preparation"]
-)
-def test_rejects_incomplete_or_mismatched_scan(tmp_path, failure, run_reduction):
+@pytest.mark.parametrize("failure", ["probe", "missing", "duplicate", "queries", "partial-queries"])
+def test_rejects_incomplete_reference_or_query_search(tmp_path, failure, run_reduction):
     prepared, scan = _fixture(tmp_path)
     manifest = read_json(scan / "SCAN.json")
     if failure == "probe":
@@ -405,8 +403,6 @@ def test_rejects_incomplete_or_mismatched_scan(tmp_path, failure, run_reduction)
         manifest["query_coverage"]["counts"]["total"] += 1
     elif failure == "partial-queries":
         manifest["shards"][0]["query_visits"] -= 1
-    else:
-        manifest["preparation"] = str(tmp_path / "foreign-preparation.json")
     write_json(scan / "SCAN.json", manifest)
     with pytest.raises(ValueError):
         run_reduction(prepared, scan, tmp_path / "result")
@@ -446,8 +442,8 @@ def test_rejects_invalid_protein_evidence_before_deduplication(tmp_path, run_red
 
 
 def test_sorted_population_aggregation_preserves_large_cross_batch_groups(tmp_path):
-    first = reducer.BATCH_SIZE + 10
-    second = 2 * reducer.BATCH_SIZE + 11
+    first = reducer.RESULT_BATCH_SIZE_ROWS + 10
+    second = 2 * reducer.RESULT_BATCH_SIZE_ROWS + 11
     total = first + second + 5
     schema = pa.schema(
         [("norm", pa.string()), ("owner_count", pa.int64()), ("catalogue", pa.bool_()), ("search_complete", pa.bool_())]

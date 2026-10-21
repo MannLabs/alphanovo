@@ -1,178 +1,143 @@
-# Figure 5: raw inputs to finished artwork
+# Metaproteomics: adding AlphaNovo peptides to a reference search
 
-The entry point is `figure5_workflow.py`. It constructs discovery candidates,
-runs matched DDA searches, calculates the scientific tables and renders the main
-figure and one consolidated validation and mapping supplement. Analysis uses flat files
-and the repository's existing Python dependencies.
+This analysis asks whether AlphaNovo predictions recover peptides missing from a
+clustered gut protein reference. It compares reference-only searches with searches
+that also contain AlphaNovo peptides, tests recovery in held-out injections, and
+uses reference mapping to interpret the additional peptides. It produces Figure 5
+and its supplementary figure.
 
-## Inputs
+[figure5_workflow.py](figure5_workflow.py) is the entry point.
+Its search batches use the [shared DDA workflow](../../docs/dda_search_workflow.md),
+with the entrapment FragPipe settings and intact AlphaNovo peptide handling.
+[figure5.yaml](figure5.yaml) specifies input paths, scientific settings and compute
+limits. [figure5_cohort.csv](figure5_cohort.csv) links 48 acquisitions to their
+prediction CSVs and mzML files: 12 reinjections, 15 independent preparations,
+11 longitudinal samples and ten individuals. `output_root` sets the analysis
+directory, currently `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5`.
 
-Copy [figure5.yaml](figure5.yaml) and fill every required path and resource limit.
-Paths are relative to that configuration file. The raw cohort CSV has exactly:
+From the repository root:
 
-```csv
-sample,group,injection,prediction_csv,mzml
-technical_1,Technical,1,predictions/technical_1.csv,mzml/technical_1.mzML
+```bash
+uv run python -m experiments.metaproteomics_explorations.figure5_workflow check --config experiments/metaproteomics_explorations/figure5.yaml
+uv run python -m experiments.metaproteomics_explorations.figure5_workflow submit --config experiments/metaproteomics_explorations/figure5.yaml --stage prepare
+uv run python -m experiments.metaproteomics_explorations.figure5_workflow submit --config experiments/metaproteomics_explorations/figure5.yaml --stage search --search-parallelism 3
 ```
 
-Supply all 48 distinct acquisitions: 12 `Technical`, 15 `Workflow`, 11 `Intra`
-and 10 `Inter`. Only technical acquisitions have injection numbers, exactly
-1–12. `sample` must match the mzML stem; prediction files retain their original
-scan, precursor, charge, peptide, modified peptide, score and ambiguity columns.
-Configured file paths are used directly and recorded in configuration and artifact
-records; inputs and installed tools are not fingerprinted or monitored for changes.
+Wait for `prepare` before `search`, and for every search before `report`. After
+`report`, run `taxonomy` and `validation` in parallel; `render` requires both to
+finish. Each `submit` command uses `sbatch`. Resources and search concurrency must
+fit the cluster's limits. Temporary processing files use `scratch_root`.
+Rendering requires Arimo and the configured SVG renderer.
 
-The configuration also requires:
+## Terms and counting units
 
-- Target reference FASTAs for UHGP-90, human and contaminants; complete UHGP-100
-  and UniRef100 FASTAs; NCBI nodes, names, merged and deleted taxonomy files.
-- Complete UHGP-90 and UHGP-100 membership TSVs, with unheaded representative
-  and member columns, matching the supplied catalogues.
-- The FragPipe workflow and MSFragger parameter file defining chemistry,
-  digestion, tolerances, isotope range and nominal confidence filters.
-- Installed FragPipe, its tools folder, the supported MSFragger 4.1 JAR,
-  Philosopher, a JDK containing `java`, `javac` and `jar`, and `rsvg-convert`.
-- A reviewed food catalogue JSON with its evidence-linked selection files.
+- A **PSM (peptide-spectrum match)** identifies a peptide in one measured spectrum.
+  A peptide may have several PSMs, so PSM counts and distinct peptide counts differ.
+- A **candidate** is a predicted peptide considered for addition to the reference.
+  Candidates are distinct sequences with I and L treated as equivalent.
+- **AN−** searches the reference alone; **AN+** also searches retained candidates.
+- A **peptide form** specifies the sequence, modifications and their positions.
+- An **ambiguity bag** is an interval where residue counts are known but their
+  order is unresolved. An **ambiguity group** joins observed peptide sequences
+  connected by the shared mass-equivalent replacement rules.
+- A **cluster representative** is the protein kept by a clustered catalogue;
+  its **members** are the proteins assigned to that cluster.
 
-Arimo must be installed for publication artwork. Set `output_root` to a fresh
-generation under the shared `explorations_anchor_mapping/outputs/` directory.
-Set `scratch_root` to a user-owned directory with mode `0700`, preferably on
-node-local storage. Existing outputs and original inputs are never overwritten.
+## From predictions to identified peptides
 
-## Scientific definitions
+Discovery predictions require an AlphaNovo score ≥0.9, length ≥9 and at least nine
+resolved residue positions. Every eligible saved prediction contributes its
+sequence, modifications and ambiguity pattern. Repeated predictions stay separate
+when checking whether a candidate has any reference explanation.
 
-Candidate selection uses the original AlphaNovo score ≥0.9, peptide length ≥9
-and ≥9 resolved positions outside ambiguity bags, across all saved prediction
-rows. Duplicate physical owners remain distinct. Screening uses their own
-measured mzML evidence; a sequence is retained only when every discovery owner
-has complete negative reference evidence. Incomplete execution cannot establish
-reference absence.
+Discovery uses the shared [`extend_fasta`](../../alphanovo/cli/extend_fasta.py)
+filter. It checks exact I/L-equivalent substrings, ambiguity bags with resolved
+ends, and mass-equivalent alternatives with up to two substitutions. These include
+D→N/E→Q reversions and alternatives involving carbamidomethylated cysteine. The
+reversions replace a predicted D or E with reference N or Q, allowing an apparent
+change to be explained by deamidation. If any prediction for a candidate matches
+the reference under these rules, that candidate is excluded. The `discovery`
+configuration sets these limits.
 
-Held-out injection sets are A={1,4,7,10}, B={2,5,8,11}, C={3,6,9,12}.
-Candidates are constructed separately from each fold's eight discovery runs,
-all twelve technical runs, and the pooled 48-run cohort. The all-twelve condition
-includes evaluation injections and is not an independent discovery experiment.
+AN− uses `references.microbial`, `references.human` and `references.contaminant`.
+AN+ adds the retained AlphaNovo peptides. MSFragger digests reference proteins as
+configured and searches added targets and decoys as complete peptides. Source
+assignments and target/decoy labels are established before confidence estimation.
+Accepted target PSMs require reported `Probability >= 0.99`, inclusively.
+Peptide-report membership also requires qualifying PSM support.
+
+## Checking identified AlphaNovo spectra against the reference
+
+Every accepted AN+ PSM assigned to an added AlphaNovo peptide receives a final
+reference check, including matches with an AlphaNovo entry among alternative
+accessions. This uses the original measured spectrum.
+
+Python prepares reference peptides once using the configured enzyme, peptide
+lengths, missed cleavages and initiator-methionine clipping. It retains peptides
+outside MSFragger's internal bare-residue mass limits to avoid losing alternatives
+at numerical boundaries. For each spectrum, the measured precursor mass and
+allowed isotope offsets select possible reference peptides. All enabled
+modifications and their possible positions are considered. Each alternative must
+explain every measured peak assigned to the identified peptide's b/y fragments,
+using the same ion series and charge within the configured tolerance.
+
+This check has no substitution-depth limit. A result of no compatible reference
+requires the complete comparison to finish; invalid or unfinished comparisons
+remain explicit. Compatibility means passing this fragment criterion. It does
+not rank the candidate against every alternative.
+
+Doing this after identification keeps the expensive comparison focused on spectra
+that support added AlphaNovo peptides. Increasing discovery substitution depth
+rapidly increases the number of sequence alternatives. In an October 2026
+single-worker sample, 164 distinct peptides reaching the two-substitution stage
+produced 125,322 alternatives before deduplication across peptides (median 641,
+maximum 3,538 per peptide). That stage took 330 seconds against 13,958,866 proteins
+containing 4.44 billion residues. All discovery filters took 735 seconds for the
+480 sampled distinct peptides. For the same subset of 64 peptides, depths three
+and four generated 719,817 and 8,809,606 alternatives; one peptide generated
+1,041,445 alternatives at depth four.
+
+Those timings measure sequence filtering, including full reference scans. They do
+not predict spectral-check runtime. The final check shares the prepared reference
+and uses precursor-mass ranges to limit comparisons. Full-analysis spectral
+runtime remains to be measured.
+
+## Recovery and biological interpretation
+
+Technical holdouts are A={1,4,7,10}, B={2,5,8,11}, C={3,6,9,12}. Each extension
+uses the other eight injections. An extension built from all twelve injections is
+also evaluated on the same four held-out injections for comparison. With the
+pooled AN−/AN+ searches, this gives eleven independent search and rescoring runs.
+Recovery counts retain every discovery candidate in the denominator and report
+exact I/L-equivalent matches separately from additional compatible matches.
 Technical injections are not biological replicates.
 
-The five candidate populations feed eleven independent search/rescoring batches:
-pooled standard/augmented; standard/augmented for each held-out fold; and the
-all-twelve candidate condition evaluated separately in each fold. References
-retain native digestion. AlphaNovo entries remain intact peptides, including
-internal cleavage sites and leading methionines; targets and decoys use the same
-native adapter. Reported AN support requires a complete offered parent form.
+Ambiguity groups contain only observed peptide sequences; unseen intermediates
+do not connect groups. An AlphaNovo-only group has no reference-assigned or
+unresolved member in the search being counted. Groups, distinct peptides and PSMs
+are reported separately.
 
-Held-out exact full-length recovery uses the shared I/L normalization, so I/L
-spellings of the same peptide are equivalent. Other supported full-length
-sequences remain compatible-only unless the candidate also has exact recovery.
-Every frozen candidate remains in the denominator; shorter products do not
-count as recovery.
+Complete UniRef100 mapping supports taxonomic interpretation. Genus composition
+counts accepted AN+ PSMs with completed, named-genus assignments and divides by
+each acquisition's total number of such PSMs. A catalogue omission requires the
+peptide to occur in UHGP-100, be absent from the searched reference, and have a
+linked UHGP-90 representative that lacks it. Stronger evidence also requires
+measured fragments that distinguish the alternatives and a completed reference
+spectrum check.
 
-After confidence estimation, every target condition and source class uses
-reported `psm.tsv` `Probability >= 0.99`, inclusively, before counting, peptide
-deduplication or aggregation. Peptide-report endpoints require qualifying target
-PSM support. This shared predicate is in `alphanovo.utils.entrapment`; it does
-not replace the configured nominal PSM, ion and peptide filters.
-A PSM is target-owned when its complete, nonempty protein-owner set contains a
-non-decoy accession, even if its primary accession is a decoy.
+## Outputs
 
-Panel d compares within-series genus PSM compositions. Accepted AN+ target PSMs
-are collapsed to complete-hit named genera and normalized by each acquisition's
-genus-assigned PSM total. SciPy computes Bray–Curtis distances; the figure reports
-the fraction of all accepted PSMs contributing to these profiles. Taxonomically
-unresolved or incomplete assignments remain outside the profiles. Unresolved
-primary source ownership or duplicate accepted spectrum owners instead stop the
-projection; they do not silently change its denominator. The pair and coverage
-CSVs support lightweight layout iterations without rereading the observation table.
+Under `output_root`, `inputs/` contains selected predictions and acquisition paths;
+`sequence_preparation/` records which candidates pass discovery filtering;
+`search_inputs/` contains search configurations; and `searches/` contains search
+outputs. Each candidate population's `COMPLETE.json` records filtering counts,
+with prediction observations counted before peptide deduplication.
 
-Publication selection follows peptide-level aggregation. Every verified-omission,
-locally distinguishing observation/locus candidate is retained in streamed JSONL
-until its peptide's strongest supported claim is known. The publication example
-requires measured distinguishing ions and ranks strongest supported claim,
-peptide length, then peptide/locus/observation identity.
+`reporting/summary/` contains search yields. `taxonomy/` contains reference mapping
+and food-associated taxon summaries. `validation/reference/` holds the shared
+reference peptide files. `validation/{reinjection,pooled}/` holds recovery,
+reference-spectrum comparisons and catalogue-omission results.
+`artwork/{main,supplement}/` contains figures and supporting tables.
 
-## Execution
-
-Use the repository environment. `check` reads paths and the small cohort manifest;
-scientific stages run inside an existing SLURM allocation or via `submit`.
-
-```bash
-uv run --no-sync python -m experiments.metaproteomics_explorations.figure5_workflow check --config figure5.yaml
-uv run --no-sync python -m experiments.metaproteomics_explorations.figure5_workflow submit --config figure5.yaml --stage prepare
-uv run --no-sync python -m experiments.metaproteomics_explorations.figure5_workflow submit --config figure5.yaml --stage search --search-parallelism 3
-```
-
-Wait for each prerequisite to finish. Then submit `--stage report`,
-`--stage taxonomy` and `--stage validation` in that order. Search arrays preserve
-whole rescoring populations and cap concurrency explicitly. A single batch can
-run with `--stage search --search-name crossfit_A_augmented`, using a fresh owned
-search directory. Size CPU, memory, heaps and wall time explicitly; local worker
-pools stay within the allocation. `submit --stage all` executes the same complete
-sequence within one allocation, with searches sequentially.
-Prepared search CPU, memory, heap, inventory and wall-time limits must match the
-current configuration before submission or execution; changed native limits
-require a fresh generation.
-
-Rendering only reads completed scientific tables and does not require SLURM:
-
-```bash
-uv run --no-sync python -m experiments.metaproteomics_explorations.figure5_workflow run --config figure5.yaml --stage render
-```
-
-## Code and outputs
-
-The direct flow is `figure5_inputs` → `figure5_screening` → native
-`alphanovo.cli.dda_search` → `figure5_search_results` → `figure5_taxonomy` /
-`figure5_validation` / `figure5_clustering` → `figure5_render`.
-`figure5_composition` derives the genus PSM distance panel from projected accepted
-observations and completed peptide taxonomy. The mapping and
-observation-owned screening helpers retain exhaustive coverage with typed
-Parquet files, native Arrow operations and numeric file indexes. Sorting uses
-Arrow grouping and sorting; joins use its streaming Acero hash join. Projected
-sort inputs and join lookup tables must fit the configured stage memory, with
-headroom reserved for native working storage. Insufficient memory fails before
-publishing a result; increase both the allocation and configured memory together.
-Taxonomy scan memory covers index construction, one shared immutable owner and
-aggregate worker scratch. Repetitive seed hits and bag-verification storage are
-charged when resolving chunk sizes. An indivisible protein or header that cannot
-fit fails instead of being split or omitted. Both complete clustering reference
-scans reuse one isolated shared index.
-Direct `figure5_taxonomy map` calls require `--memory-gb`; the workflow supplies
-the configured stage budget.
-
-Held-out assessment forms and ownership use file-backed mass/owner lookups with
-bounded worker caches and stage-wide concurrency limits. Dense precursor windows
-or owner spans that cannot fit the declared allowance fail; they never become
-negative scientific evidence. Direct assessment calls require a per-worker
-`--memory-bytes` allowance; the workflow derives it from total stage memory.
-
-Each generation contains `inputs/`, `sequence_preparation/`, `search_inputs/`,
-`PREPARED.json`, `searches/`, `reporting/summary/`, `taxonomy/`, `validation/` and
-`artwork/{main,supplement}/`. Each stage writes into its final configured directory
-and writes a completion marker after successful processing. Markers record input
-and output paths, scientific settings and ownership; they do not certify file
-contents or source code. Temporary files for atomic writes and native processing
-remain private. Treat inputs as stable during a run.
-
-Yield endpoints are `reinjection_yields.json` and `pooled_endpoints.json`.
-Held-out report tables are `observations.parquet`, `candidate_recovery.parquet`
-and `per_fold.csv`. Final taxonomy tables contain cohort peptide LCAs, aggregate
-species contributions, reviewed food counts and the frozen food catalogue.
-
-Recovery percentages with no discovery candidates are undefined: numeric rows store
-`null`, and labels and captions show `n/a` with `0/0`. The pooled evidence stream
-is `spectra/examples.jsonl`; ranking consumes it after aggregation.
-Individual panels are unlettered and assembled lettering remains editable.
-
-Ruff check and format run through the repository's pre-commit hooks and PR CI.
-
-The main figure follows search gain, replicate consistency and biological interpretation.
-Search yield and held-out reference building share the top row. Branching replicate
-diagrams sit beside genus PSM composition Bray–Curtis distance in the middle row,
-with taxonomic resolution and food-associated peptides side by side below. The
-food panel shows named species on one count scale; full counts remain in the
-underlying tables. Wheel rim labels are paired
-reference-only | AlphaNovo-appended counts within AN+, not fractions. The single
-supplement combines recovery and clustering evidence with human-first exclusive
-attribution and mapping coverage. Human-compatible peptides receive priority in
-that comparison only; main LCA and food definitions remain unchanged. Unmapped
-requires completed negative searches against every declared reference.
+The paper currently describes the earlier discovery and grouping rules. Its
+Methods, counts and figures need reconciliation after the rerun finishes.

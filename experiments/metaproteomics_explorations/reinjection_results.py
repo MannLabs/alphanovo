@@ -1,9 +1,16 @@
-"""Peptide-level, observation-owned reduction of matched reinjection searches."""
+"""Check identified AlphaNovo spectra for reference explanations and peptide recovery.
+
+Accepted matches assigned to an added AlphaNovo peptide are compared with all
+reference peptides allowed by the digestion and modification settings. Measured
+precursor masses select possible peptides; measured fragment peaks determine
+whether each peptide can explain that spectrum. Other accepted matches still
+contribute to recovery counts and comparisons with the reference-only search.
+"""
 
 import csv
-import hashlib
 import json
 import math
+import shutil
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -21,20 +28,15 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import typer
 
+from alphanovo.utils import relations
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import reinjection_raw_cache as raw_cache
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations import reinjection_screen_workflow as screen_workflow
 from experiments.metaproteomics_explorations.reference_files import NumericFile
-from experiments.metaproteomics_explorations.reinjection_index import (
-    finalize_reference,
-    reference_metadata,
-    screen_complete_cohort,
-)
-from experiments.metaproteomics_explorations.reinjection_provenance import start_workspace, validate_screen_proof
+from experiments.metaproteomics_explorations.reinjection_cohort import screen_cohort
 from experiments.metaproteomics_explorations.reinjection_search_space import (
     BOUNDARY,
     searchable_product_forms,
@@ -42,8 +44,8 @@ from experiments.metaproteomics_explorations.reinjection_search_space import (
 from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
-STATES = frozenset({"complete_hit", "complete_no_hit", "incomplete", "invalid"})
-FOLD_NUMBERS = {"A": {1, 4, 7, 10}, "B": {2, 5, 8, 11}, "C": {3, 6, 9, 12}}
+ASSESSMENT_STATES = frozenset({"complete_hit", "complete_no_hit", "incomplete", "invalid"})
+FOLD_INJECTION_NUMBERS = {"A": {1, 4, 7, 10}, "B": {2, 5, 8, 11}, "C": {3, 6, 9, 12}}
 ASSESSMENT_COLUMNS = (
     "reference_state",
     "comparison_state",
@@ -70,11 +72,11 @@ SOURCE_POLICY = {
     "fields": ["Protein", "Mapped Proteins", "Assigned Modifications"],
     "assignment_report": "accepted PSM rows; peptide and ion reports establish independent acceptance, not assignments borrowed across observations",
     "accessions": "exact identifiers in bound target FASTA components; AN support additionally requires the intact I/L-normalized parent and an actually offered localized chemical form",
-    "rejected_an_assignments": "reported AN accessions with no intact offered form are retained in the audit and excluded from AN support; valid reference alternatives retain reference support",
+    "rejected_an_assignments": "reported AN accessions with no intact offered form are retained in the results and excluded from AN support; valid reference alternatives retain reference support",
     "completeness": "Mapped Proteins column required; empty means no alternatives reported, missing cell remains unresolved; no claim of unreported biological provenance",
     "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the frozen report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
     "categories": "reference_shared if any reference; otherwise an_only if explicit AN and no unresolved assignment; otherwise unresolved",
-    "shared_audit": "any accepted reference assignment AND any accepted AN assignment, including separate observations",
+    "shared_assignments": "any accepted reference assignment AND any accepted AN assignment, including separate observations",
 }
 
 
@@ -84,7 +86,7 @@ def _json(path: Path) -> dict:
 
 def _record(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    files.atomic_complete(path, value, exclusive=True)
+    relations.atomic_complete(path, value, exclusive=True)
 
 
 def _rows(path: Path, required: set[str]) -> Iterator[dict[str, str]]:
@@ -119,7 +121,7 @@ def _ion_key(row: dict, *, psm: bool) -> tuple[str, str, int]:
     return sequence, modified, charge
 
 
-def _spectrum_owner(row: dict, runs: set[str]) -> tuple[str, int, int]:
+def _spectrum_identity(row: dict, runs: set[str]) -> tuple[str, int, int]:
     parts = row["Spectrum"].rsplit(".", 3)
     if len(parts) != 4:
         raise ValueError(f"Malformed Spectrum {row['Spectrum']}")
@@ -151,7 +153,7 @@ def _appended_form_inventory(
 
 @lru_cache(maxsize=65536)
 def _reported_form(sequence: str, assigned_modifications: str, settings: screen.ScreenSettings) -> tuple[str, str, str]:
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
     translated = translator.translate(pd.DataFrame([{"_tmp_mods": assigned_modifications}])).iloc[0]
     mods, sites, _ = screen._chemistry(sequence, translated.mods, translated.mod_sites, settings, protein_nterm=True)
     return normalize_peptide_sequence(sequence), mods, sites
@@ -183,7 +185,7 @@ def _source_assignments(
 
 
 def source_summary(observations: pd.DataFrame, unit: str) -> pd.DataFrame:
-    """Partition accepted peptide identities while retaining overlapping source flags."""
+    """Count accepted peptides by reference, AlphaNovo-only and unresolved assignments."""
     _require(
         unit in {"sequence", "normalized_sequence"},
         "Source counting unit must be literal or I/L-normalized sequence",
@@ -209,15 +211,15 @@ def source_counts(observations: pd.DataFrame, fold: str, run: str | None = None)
             part = sources.loc[sources.arm.eq(arm)]
             for category in ("reference_shared", "an_only", "unresolved"):
                 counts[f"{name}_{label}_{category}"] = int(part.source_category.eq(category).sum())
-            counts[f"{name}_{label}_shared_source_audit"] = int(part.shared_source.sum())
-            counts[f"{name}_{label}_unresolved_assignment_audit"] = int(part.unresolved_assignment.sum())
+            counts[f"{name}_{label}_shared_source"] = int(part.shared_source.sum())
+            counts[f"{name}_{label}_unresolved_assignment"] = int(part.unresolved_assignment.sum())
     return counts
 
 
 def combine_states(states: Iterable[str]) -> str:
-    """Require complete coverage before publishing a negative explanation."""
+    """Combine comparison results; report no match only when every comparison finished."""
     values = list(states)
-    _require(not any(value not in STATES for value in values), "Unknown matching completion state")
+    _require(not any(value not in ASSESSMENT_STATES for value in values), "Unknown matching completion state")
     if "invalid" in values:
         return "invalid"
     if "incomplete" in values or not values:
@@ -269,7 +271,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame, sup
     Parameters
     ----------
     candidates : pd.DataFrame
-        Frozen candidates with I/L-normalized full-length ``sequence`` values.
+        Retained complete peptides with I/L-normalized ``sequence`` values.
     observations : pd.DataFrame
         Search observations with acceptance, sequence, fold and run identifiers.
     support : pd.DataFrame
@@ -339,7 +341,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame, sup
 
 
 def recovery_coverage_state(states: Iterable[str]) -> str:
-    """Propagate exhausted coverage without borrowing another candidate's hit."""
+    """Report whether every spectrum comparison for this candidate finished."""
     state = combine_states(states)
     return "complete_no_hit" if state == "complete_hit" else state
 
@@ -347,7 +349,7 @@ def recovery_coverage_state(states: Iterable[str]) -> str:
 def searchable_candidate_forms(
     products: pd.DataFrame, settings: screen.ScreenSettings
 ) -> Iterator[screen.ReferenceForm]:
-    """Use the intact candidate forms actually offered by the native index."""
+    """List complete AlphaNovo peptides and modifications offered to MSFragger."""
     _require(
         bool(products.full_length.eq(other=True).all()), "Candidate form inventory contains non-intact AN products"
     )
@@ -372,20 +374,20 @@ def _validate_intact_product(product: dict, parent: dict) -> None:
 
 
 def validate_candidate_products(products: pd.DataFrame, candidates: pd.DataFrame) -> None:
-    """Validate intact native products against frozen candidate ownership.
+    """Check that MSFragger searched the complete retained AlphaNovo peptides.
 
     Parameters
     ----------
     products : pandas.DataFrame
-        Native product inventory with complete parent and encoded intervals.
+        Peptides offered to MSFragger, with their complete source sequences and positions.
     candidates : pandas.DataFrame
-        Frozen candidate identifiers, accessions and complete parent sequences.
+        Retained AlphaNovo peptide identifiers, FASTA accessions and complete sequences.
 
     Raises
     ------
     ValueError
-        A product is partial, has artificial terminal chemistry or changes its
-        frozen parent identity or encoded search interval.
+        A peptide was truncated, given a protein-terminal modification or changed
+        relative to the retained AlphaNovo sequence.
     """
     required = {
         "candidate_id",
@@ -426,7 +428,7 @@ def validate_candidate_products(products: pd.DataFrame, candidates: pd.DataFrame
 def validate_psm_precursor(
     raw_fields: dict, raw_spectrum: dict, observation: screen.ScreenObservation, settings: screen.ScreenSettings
 ) -> None:
-    """Validate native ownership and both source masses in frozen raw/isotope windows."""
+    """Check the reported peptide and measured precursor against the allowed isotope masses."""
     _require(
         raw_spectrum["charge"] == int(raw_fields["Charge"]) and observation.charge == raw_spectrum["charge"],
         "Accepted PSM/native precursor charge mismatch",
@@ -476,11 +478,11 @@ def _translated(frame: pd.DataFrame) -> dict:
         )
     if not rows:
         return {}
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
     return {row["observation_id"]: row for row in evidence.translate_batch(rows, translator)}
 
 
-FORM_SCHEMA = pa.schema(
+PEPTIDE_FORM_SCHEMA = pa.schema(
     [
         ("neutral_mass", pa.float64()),
         ("reference_id", pa.string()),
@@ -492,7 +494,7 @@ FORM_SCHEMA = pa.schema(
         ("protein_nterm", pa.bool_()),
     ]
 )
-MINUS_OWNER_SCHEMA = pa.schema(
+REFERENCE_ONLY_MATCH_SCHEMA = pa.schema(
     [
         ("owner_key", pa.uint64()),
         ("reference_id", pa.string()),
@@ -503,12 +505,6 @@ MINUS_OWNER_SCHEMA = pa.schema(
 )
 
 
-def _owner_key(reference_id: str) -> int:
-    # Full identifiers are checked after numeric lookup, so hash collisions
-    # only enlarge the lookup span and cannot change scientific ownership.
-    return int.from_bytes(hashlib.sha256(reference_id.encode()).digest()[:8], "big")
-
-
 def _open_pool_file(descriptor: dict, memory_bytes: int) -> NumericFile:
     _require(memory_bytes > 0, "Assessment pool memory must be positive")
     if descriptor["cache_reservation"] > memory_bytes:
@@ -517,7 +513,7 @@ def _open_pool_file(descriptor: dict, memory_bytes: int) -> NumericFile:
 
 
 class FormIndex:
-    """Stream exhaustive precursor windows from an immutable mass-sorted file."""
+    """Read all peptide forms within a spectrum's precursor-mass ranges."""
 
     def __init__(self, descriptor: dict, settings: screen.ScreenSettings, *, memory_bytes: int) -> None:
         self.settings = settings
@@ -566,7 +562,7 @@ class FormIndex:
 
 
 def _minus_form_owners(file: NumericFile, reference_id: str, memory_bytes: int) -> list[tuple]:
-    key = np.uint64(_owner_key(reference_id))
+    key = np.uint64(int(reference_id.removeprefix("AN-:")))
     start = int(np.searchsorted(file.keys, key, side="left"))
     stop = int(np.searchsorted(file.keys, key, side="right"))
     required = file.descriptor["cache_reservation"] + (stop - start) * file.descriptor["row_reservation"]
@@ -577,15 +573,6 @@ def _minus_form_owners(file: NumericFile, reference_id: str, memory_bytes: int) 
         for row in file.rows_between(key, key)
         if row["reference_id"] == reference_id
     ]
-
-
-def _validate_science(validation: Path) -> str:
-    root = validation.resolve().parents[1]
-    _require(
-        validation.resolve() == root / "provenance/SCREEN_VALIDATION.json",
-        "Use the experiment's canonical scientific validation record",
-    )
-    return validate_screen_proof(root)
 
 
 QUERY_SCHEMA = pa.schema(
@@ -601,9 +588,9 @@ QUERY_SCHEMA = pa.schema(
 
 
 def publish_mass_blocks(source: Path, destination: Path, block_size: int, *, memory_bytes: int = 256 * 1024**2) -> int:
-    """Sort staged physical owners with bounded RAM and publish one row group per block."""
+    """Sort spectra by precursor mass and save one batch per Parquet row group."""
     _require(block_size > 0 and memory_bytes > 0, "Assessment block size and memory must be positive")
-    table = files.read_table(source, schema=QUERY_SCHEMA, memory_bytes=memory_bytes)
+    table = relations.read_table(source, schema=QUERY_SCHEMA, memory_bytes=memory_bytes)
     keys = ["neutral_mass", "observation_id"]
     _require(not pc.any(pc.is_nan(table["neutral_mass"])).as_py(), "NaN is not a sortable relation key")
     _require(table.group_by(keys).aggregate([]).num_rows == len(table), "Prepared query owners repeat")
@@ -620,7 +607,7 @@ def publish_mass_blocks(source: Path, destination: Path, block_size: int, *, mem
 
 
 def prepared_query_rows(path: Path, shard: int, block_size: int) -> list[tuple]:
-    """Read one whole-owner block directly from its sorted Parquet row group."""
+    """Read one batch of spectra from its Parquet row group."""
     _require(shard >= 0 and block_size > 0, "Invalid prepared owner block")
     with pq.ParquetFile(path) as parquet:
         _require(parquet.schema_arrow.equals(QUERY_SCHEMA), "Prepared owner file schema changed")
@@ -640,20 +627,12 @@ def _accepted_inputs(root: Path) -> tuple[dict, dict, str]:
     root = root.resolve()
     accepted_path = root / "results/accepted/COMPLETE.json"
     accepted = _json(accepted_path)
-    expected_searches = {
-        root / f"searches/{fold}/{arm}/COMPLETE.json" for fold in FOLD_NUMBERS for arm in ("standard", "augmented")
-    }
-    _require(
-        len(accepted["searches"]) == 6
-        and {Path(value).resolve() for value in accepted["searches"]} == expected_searches,
-        "Accepted population does not bind exactly six held-out searches",
-    )
     preflight = _json(Path(accepted["preflight"]))
     return preflight, accepted, str(accepted_path)
 
 
 def _cache_scans(path: Path, run: str) -> set[int]:
-    """Project only this acquisition's accepted AN+ scan owners."""
+    """Select scans with an accepted expanded-search PSM in this acquisition."""
     frame = pd.read_parquet(
         path,
         columns=["scan"],
@@ -662,49 +641,19 @@ def _cache_scans(path: Path, run: str) -> set[int]:
     return {int(scan) for scan in frame.scan}
 
 
-def _cache_binding(preflight: dict, accepted_path: str, observations: pd.DataFrame, run: str) -> dict:
-    scans = {
-        int(scan)
-        for scan in observations.loc[
-            observations.accepted & observations.arm.eq("augmented") & observations.run.eq(run), "scan"
-        ]
-    }
-    return _cache_scan_binding(preflight, accepted_path, scans, run)
-
-
-def _cache_scan_binding(preflight: dict, accepted_path: str, scans: set[int], run: str) -> dict:
-    sources = {row["run"]: row["mzml"] for row in preflight["runs"]}
-    _require(run in sources, "Raw cache acquisition is outside the frozen cohort")
-    return {
-        "accepted": accepted_path,
-        "run": run,
-        "source": sources[run],
-        "scans": sorted(scans),
-        "observations": len(scans),
-    }
-
-
 @app.command("cache-assessment")
-def cache_assessment(*, root: Path, run: Annotated[str, typer.Option()], resume: bool = False) -> None:
-    """Cache every accepted AN+ spectrum in one acquisition, without de novo eligibility cuts."""
+def cache_assessment(*, root: Path, run: Annotated[str, typer.Option()]) -> None:
+    """Save measured spectra for accepted expanded-search PSMs in one acquisition."""
     root = root.resolve()
-    preflight, accepted, accepted_path = _accepted_inputs(root)
+    preflight, accepted, _ = _accepted_inputs(root)
     scans = _cache_scans(Path(accepted["outputs"]["observations"]), run)
-    binding = _cache_scan_binding(preflight, accepted_path, scans, run)
+    sources = {row["run"]: row["mzml"] for row in preflight["runs"]}
     output = root / "results/raw" / run
-    if _completed_assessment_stage(output, binding):
-        _assessment_cache(root, binding)
-        return
-    start_workspace(output, root, binding, resume=resume)
-    metadata = raw_cache.build_cache(Path(binding["source"]), scans, output / "spectra.json")
-    _require(
-        not any(metadata[key] != binding[key] for key in ("source", "scans", "observations")),
-        "Raw cache changed acquisition or accepted scan population",
-    )
+    output.mkdir(parents=True)
+    metadata = raw_cache.build_cache(Path(sources[run]), scans, output / "spectra.json")
     _record(
         output / "COMPLETE.json",
         {
-            "binding": binding,
             "coverage": metadata,
             "command": sys.argv,
             "outputs": {"cache": str(output / "spectra.json")},
@@ -712,98 +661,27 @@ def cache_assessment(*, root: Path, run: Annotated[str, typer.Option()], resume:
     )
 
 
-def _assessment_cache(root: Path, binding: dict) -> dict:
-    run = binding["run"]
-    marker = root / "results/raw" / run / "COMPLETE.json"
-    completed = _json(marker)
-    _require(completed["binding"] == binding, "Raw cache uses another accepted population or acquisition")
-    path = Path(completed["outputs"]["cache"])
-    metadata = raw_cache.cache_metadata(path)
-    _require(
-        metadata == completed["coverage"]
-        and (not any(metadata[key] != binding[key] for key in ("source", "scans", "observations"))),
-        "Raw cache acquisition coverage differs",
-    )
-    return {"completion": str(marker), "cache": str(path)}
-
-
-def _assessment_caches(
-    root: Path, preflight: dict, accepted_path: str, observations: pd.DataFrame, runs: set[str]
-) -> dict:
-    return {
-        run: _assessment_cache(root, _cache_binding(preflight, accepted_path, observations, run))
-        for run in sorted(runs)
-    }
-
-
-def _assessment_inputs(
-    root: Path, index: Path, validation: Path, block_size: int
-) -> tuple[dict, dict, screen.ScreenSettings, dict]:
-    _require(not block_size < 1, "Assessment block size must be positive")
-    root = root.resolve()
-    _require(
-        index.resolve().is_relative_to(root) and validation.resolve() == root / "provenance/SCREEN_VALIDATION.json",
-        "Assessment inputs must belong to this experiment",
-    )
-    proof = _validate_science(validation)
-    preflight, accepted, accepted_path = _accepted_inputs(root)
-    settings = screen_workflow.settings(preflight)
-    metadata = reference_metadata(index)
-    _require(
-        metadata["status"] == "complete" and metadata["settings"] == asdict(settings),
-        "Incomplete or incompatible baseline index",
-    )
-    _require(
-        metadata["partitions"]
-        and (not any(not part.get("catalog") or not part.get("catalog_completion") for part in metadata["partitions"])),
-        "Production assessment requires completed covering catalogs for every reference partition",
-    )
-    _require(
-        metadata["inputs"] == [preflight["basis"]],
-        "Baseline index uses another baseline",
-    )
-    binding = {
-        "accepted": accepted_path,
-        "validation": proof,
-        "index": str(index),
-        "settings": asdict(settings),
-        "block_size": block_size,
-    }
-    return preflight, accepted, settings, binding
-
-
 def _assessment_defaults(observations: pd.DataFrame) -> pd.DataFrame:
     frame = observations.copy()
-    for name in ("reference_state", "comparison_state", "recovery_state"):
+    frame["reference_state"] = "not_assessed"
+    reference_queries = frame.accepted & frame.arm.eq("augmented") & frame.appended_assignment
+    frame.loc[reference_queries, "reference_state"] = "incomplete"
+    for name in ("comparison_state", "recovery_state"):
         frame[name] = "incomplete"
     for name in ("same_spectrum_alternative", "elsewhere_alternative"):
         frame[name] = False
     return frame
 
 
-def _completed_assessment_stage(output: Path, binding: dict) -> bool:
-    marker = output / "COMPLETE.json"
-    if not marker.exists():
-        return False
-    completed = _json(marker)
-    _require(completed["binding"] == binding, "Completed assessment has incompatible settings or partitioning")
-    return True
-
-
-def _prepared_assessment(root: Path, common_binding: dict) -> tuple[dict, str]:
+def _prepared_assessment(root: Path) -> tuple[dict, str]:
     marker = root / "results/assessment_inputs/COMPLETE.json"
-    prepared = _json(marker)
-    _require(
-        prepared["binding"] == common_binding,
-        "Prepared assessment uses another accepted population or scientific contract",
-    )
-    return prepared, str(marker)
+    return _json(marker), str(marker)
 
 
 def _write_pool_relation(  # noqa: PLR0913 -- explicit typed relation and sort budget
     rows: Iterable[dict], schema: pa.Schema, key: str, path: Path, *, memory_bytes: int, unique: bool = False
 ) -> dict:
-    """Publish small row groups and mmap keys under the native sort budget."""
+    """Sort peptide forms within the memory limit and save mass lookup files."""
     maximum = 0
 
     def measured_rows() -> Iterator[dict]:
@@ -814,13 +692,13 @@ def _write_pool_relation(  # noqa: PLR0913 -- explicit typed relation and sort b
 
     with TemporaryDirectory(prefix="assessment-pool-") as scratch:
         staged, sorted_path = Path(scratch) / "staged.parquet", Path(scratch) / "sorted.parquet"
-        files.write_rows(staged, schema, measured_rows(), batch_size=256)
+        relations.write_rows(staged, schema, measured_rows(), batch_size=256)
         keys = (key, *(name for name in schema.names if name != key)) if unique else (key,)
-        files.sort_files(staged, sorted_path, keys, schema=schema, memory_bytes=memory_bytes, unique=unique)
+        relations.sort_files(staged, sorted_path, keys, schema=schema, memory_bytes=memory_bytes, unique=unique)
         with pq.ParquetFile(sorted_path) as source, pq.ParquetWriter(path, schema, compression="zstd") as writer:
             for batch in source.iter_batches(batch_size=256):
                 writer.write_batch(batch, row_group_size=256)
-    descriptor = files.build_lookup(path, key, path.with_suffix(".lookup"))
+    descriptor = relations.build_lookup(path, key, path.with_suffix(".lookup"))
     with pq.ParquetFile(path) as reader:
         descriptor["cache_reservation"] = max(
             (
@@ -842,16 +720,18 @@ def _form_rows(forms: Iterable[screen.ReferenceForm], settings: screen.ScreenSet
 
 
 def _minus_pool_rows(minus: pd.DataFrame, settings: screen.ScreenSettings, *, owners: bool) -> Iterator[dict]:
+    form_ids = {}
     for start in range(0, len(minus), 256):
         batch = minus.iloc[start : start + 256]
         translated = _translated(batch)
         for row in batch.to_dict("records"):
             value = translated[row["observation_id"]]
             key = (value["sequence"], value["mods"], value["mod_sites"])
-            form_id = "AN-:" + hashlib.sha256(json.dumps(key, separators=(",", ":")).encode("utf-8")).hexdigest()
+            number = form_ids.setdefault(key, len(form_ids))
+            form_id = f"AN-:{number}"
             if owners:
                 yield {
-                    "owner_key": _owner_key(form_id),
+                    "owner_key": number,
                     "reference_id": form_id,
                     "run": row["run"],
                     "scan": int(row["scan"]),
@@ -870,20 +750,20 @@ def _write_assessment_pools(  # noqa: PLR0913 -- explicit accepted population an
     settings: screen.ScreenSettings,
     memory_bytes: int,
 ) -> None:
-    for fold in FOLD_NUMBERS:
+    for fold in FOLD_INJECTION_NUMBERS:
         minus = observations.loc[observations.accepted & observations.arm.eq("standard") & observations.fold.eq(fold)]
         fold_products = products.loc[products.fold.eq(fold)]
         pool = {"fold": fold}
         for name, rows, schema, key, unique in (
-            ("minus", _minus_pool_rows(minus, settings, owners=False), FORM_SCHEMA, "neutral_mass", True),
+            ("minus", _minus_pool_rows(minus, settings, owners=False), PEPTIDE_FORM_SCHEMA, "neutral_mass", True),
             (
                 "candidate",
                 _form_rows(searchable_candidate_forms(fold_products, settings), settings),
-                FORM_SCHEMA,
+                PEPTIDE_FORM_SCHEMA,
                 "neutral_mass",
                 False,
             ),
-            ("owners", _minus_pool_rows(minus, settings, owners=True), MINUS_OWNER_SCHEMA, "owner_key", True),
+            ("owners", _minus_pool_rows(minus, settings, owners=True), REFERENCE_ONLY_MATCH_SCHEMA, "owner_key", True),
         ):
             path = output / f"pool_{fold}_{name}.parquet"
             pool[name] = _write_pool_relation(rows, schema, key, path, memory_bytes=memory_bytes, unique=unique)
@@ -958,30 +838,27 @@ def _stage_assessment_queries(
 
 
 @app.command("prepare-assessment")
-def prepare_assessment(  # noqa: PLR0913 -- explicit frozen inputs, owner blocks and memory allocation
+def prepare_assessment(
     *,
     root: Path,
     index: Path,
-    validation: Path,
     block_size: int = 2048,
     memory_bytes: Annotated[int, typer.Option(min=1)] = 256 * 1024**2,
-    resume: bool = False,
 ) -> None:
-    """Read acquisitions once and freeze global mass blocks plus fold-specific pools."""
+    """Group spectra by precursor mass and save comparison peptides for each held-out split."""
     root = root.resolve()
-    preflight, accepted, settings, binding = _assessment_inputs(root, index, validation, block_size)
+    _require(block_size > 0, "Assessment block size must be positive")
+    preflight, accepted, _ = _accepted_inputs(root)
+    settings = screen_workflow.settings(preflight)
     output = root / "results/assessment_inputs"
-    if _completed_assessment_stage(output, binding):
-        _prepared_assessment(root, binding)
-        return
-    start_workspace(output, root, binding, resume=resume)
+    output.mkdir(parents=True)
     observations = pd.read_parquet(accepted["outputs"]["observations"])
     _require(
         not observations.observation_id.duplicated().any(), "Accepted population has duplicate observation identities"
     )
     queries = observations.loc[observations.accepted & observations.arm.eq("augmented")]
     products = pd.read_parquet(accepted["outputs"]["searchable_products"])
-    caches = _assessment_caches(root, preflight, binding["accepted"], observations, set(queries.run))
+    caches = {run: {"cache": str(root / "results/raw" / run / "spectra.json")} for run in sorted(set(queries.run))}
     outputs = {}
     _write_assessment_pools(
         observations=observations,
@@ -1001,12 +878,11 @@ def prepare_assessment(  # noqa: PLR0913 -- explicit frozen inputs, owner blocks
             "Prepared query population differs from accepted AN+ owners",
         )
     outputs["queries"] = str(path)
-    finalize_reference(index)
     _record(
         output / "COMPLETE.json",
         {
-            "binding": binding,
             "raw_caches": caches,
+            "reference": str(index),
             "blocks": blocks,
             "observations": len(queries),
             "columns": list(observations.columns),
@@ -1038,17 +914,30 @@ def _assessment_pools(
         yield pools, pool_memory
 
 
-def _bind_reference_owners(
-    valid: list[tuple[int, screen.ScreenObservation]], references: list[dict]
-) -> dict[int, tuple[screen.ScreenObservation, dict]]:
-    _require(len(references) == len(valid), "Reference cohort changed query ownership")
-    bound = {}
-    for (number, observation), reference in zip(valid, references, strict=True):
-        _require(
-            reference["observation_id"] == observation.observation_id, "Reference cohort reordered physical owners"
-        )
-        bound[number] = observation, reference
-    return bound
+def _reference_assessments(
+    observations: pd.DataFrame,
+    valid: list[tuple[int, screen.ScreenObservation]],
+    index: Path,
+    settings: screen.ScreenSettings,
+) -> tuple[dict[int, dict], dict]:
+    selected = [(number, observation) for number, observation in valid if observations.iloc[number].appended_assignment]
+    with screen.ReferenceIndex(index) as reference:
+        references, resources = screen_cohort([observation for _, observation in selected], reference, settings)
+    results = {
+        number: {
+            "observation_id": row.observation_id,
+            "fold": row.fold,
+            "run": row.run,
+            "scan": int(row.scan),
+            "status": row.reference_state,
+            "witnesses": [],
+            "coverage": {"domain_exhausted": False},
+            "reason": "No accepted assignment to an appended peptide",
+        }
+        for number, row in observations.iterrows()
+    }
+    results.update({number: result for (number, _), result in zip(selected, references, strict=True)})
+    return results, resources
 
 
 def _comparison_ownership(
@@ -1075,37 +964,46 @@ def _comparison_ownership(
 
 
 @app.command()
-def assess(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
+def assess(
     *,
     root: Path,
     index: Path,
-    validation: Path,
     memory_bytes: Annotated[int, typer.Option(min=1)],
     shard: int = 0,
     block_size: int = 2048,
-    resume: bool = False,
 ) -> None:
-    """Screen one whole owner block with bounded file-backed fold pools.
+    """Check one batch of spectra against reference and discovery peptides.
 
-    ``memory_bytes`` is this worker's fold-pool and support-writer allowance,
-    not the stage allocation. The caller reserves runtime/owner working memory
-    separately and divides the remaining stage memory across concurrent workers.
-    Dense precursor windows or ownership spans that do not fit fail before
-    publication; they are never reported as complete negative explanations.
+    Parameters
+    ----------
+    root : Path
+        Held-out analysis directory containing accepted matches and saved spectra.
+    index : Path
+        Reference peptide file list shared by all spectrum comparisons.
+    memory_bytes : int
+        Memory available for this worker's comparison peptides and output buffer.
+    shard : int
+        Spectrum batch to process.
+    block_size : int
+        Number of spectra per batch, as used during preparation.
+
+    Raises
+    ------
+    MemoryError
+        A comparison needs more memory than allocated. It remains unfinished
+        and cannot be counted as evidence that no reference peptide matches.
     """
     root = root.resolve()
     _require(memory_bytes > 0, "Assessment pool memory must be positive")
     support_memory = 16 * 1024**2
     if memory_bytes <= support_memory:
         raise MemoryError("Assessment pool allocation cannot fit the bounded support writer")
-    _, _, settings, common_binding = _assessment_inputs(root, index, validation, block_size)
-    prepared, prepared_path = _prepared_assessment(root, common_binding)
+    preflight, _, _ = _accepted_inputs(root)
+    settings = screen_workflow.settings(preflight)
+    prepared, prepared_path = _prepared_assessment(root)
     _require(bool(0 <= shard < prepared["blocks"]), "Assessment shard is outside the prepared global blocks")
-    binding = common_binding | {"shard": shard, "prepared": prepared_path}
     output = root / f"results/assessment_parts/{shard}"
-    if _completed_assessment_stage(output, binding):
-        return
-    start_workspace(output, root, binding, resume=resume)
+    output.mkdir(parents=True)
     query_path = Path(prepared["outputs"]["queries"])
     records = prepared_query_rows(query_path, shard, block_size)
     observations = _assessment_defaults(
@@ -1114,8 +1012,8 @@ def assess(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
     valid = [
         (number, screen.ScreenObservation(**json.loads(row[1]))) for number, row in enumerate(records) if row[2] is None
     ]
-    references, resources = screen_complete_cohort([observation for _, observation in valid], index)
-    reference_by_row = _bind_reference_owners(valid, references)
+    reference_by_row, resources = _reference_assessments(observations, valid, index, settings)
+    observations_by_row = dict(valid)
     support = []
     with (
         _assessment_pools(prepared, observations.fold.unique(), settings, memory_bytes - support_memory) as (
@@ -1126,13 +1024,17 @@ def assess(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
         pq.ParquetWriter(output / "recovery_support.parquet", SUPPORT_SCHEMA, compression="zstd") as support_writer,
     ):
         for number, row in observations.iterrows():
+            reference = reference_by_row[number]
             if records[number][2] is not None:
                 invalid = json.loads(records[number][2])
-                for name in ("reference", "comparison", "recovery"):
+                reference = invalid if row.appended_assignment else reference
+                observations.loc[number, "reference_state"] = reference["status"]
+                witness_file.write(json.dumps({"purpose": "reference", **reference}, sort_keys=True) + "\n")
+                for name in ("comparison", "recovery"):
                     observations.loc[number, f"{name}_state"] = "invalid"
                     witness_file.write(json.dumps({"purpose": name, **invalid}, sort_keys=True) + "\n")
                 continue
-            observation, reference = reference_by_row[number]
+            observation = observations_by_row[number]
             minus_index, candidate_index, minus_owners = pools[row.fold]
             comparison = minus_index.compare(observation)
             recovery = candidate_index.compare(observation)
@@ -1159,13 +1061,11 @@ def assess(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
             del comparison, recovery, result
         if support:
             support_writer.write_table(pa.Table.from_pylist(support, schema=SUPPORT_SCHEMA))
-    finalize_reference(index)
     observations.to_parquet(output / "observations.parquet", index=False)
     _record(
         output / "COMPLETE.json",
         {
-            "binding": binding,
-            **common_binding,
+            "reference": str(index),
             "shard": shard,
             "prepared": prepared_path,
             "observations": len(observations),
@@ -1180,7 +1080,7 @@ def assess(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
 def merge_assessment_rows(
     original: pd.DataFrame, parts: Iterable[pd.DataFrame], ownership: dict[str, int], shards: int
 ) -> pd.DataFrame:
-    """Require exact disjoint query ownership while preserving every original report row."""
+    """Attach one set of comparison results to each original peptide-spectrum match."""
     _require(
         not shards < 0 and (not original.observation_id.duplicated().any()),
         "Invalid block count or duplicate accepted-population owner",
@@ -1202,19 +1102,12 @@ def merge_assessment_rows(
             not table.observation_id.duplicated().any() and set(table.observation_id) == expected[shard],
             "Assessment partition has missing, extra or duplicate query owners",
         )
+        source = result.loc[table.observation_id]
+        reference_queries = source.appended_assignment.to_numpy()
         _require(
-            set(table.columns) == set(original.columns) | set(ASSESSMENT_COLUMNS),
-            "Assessment partition has incompatible observation columns",
-        )
-        source = (
-            original.loc[original.observation_id.isin(expected[shard])]
-            .sort_values("observation_id")
-            .reset_index(drop=True)
-        )
-        emitted = table[list(original.columns)].sort_values("observation_id").reset_index(drop=True)
-        _require(bool(source.equals(emitted)), "Assessment partition changed immutable accepted observations")
-        _require(
-            bool(table[list(ASSESSMENT_COLUMNS[:3])].isin(STATES).all().all()),
+            bool(table[["comparison_state", "recovery_state"]].isin(ASSESSMENT_STATES).all().all())
+            and bool(table.loc[reference_queries, "reference_state"].isin(ASSESSMENT_STATES).all())
+            and bool(table.loc[~reference_queries, "reference_state"].eq("not_assessed").all()),
             "Assessment partition has missing or unknown completion states",
         )
         _require(
@@ -1229,146 +1122,41 @@ def merge_assessment_rows(
     return result.reset_index(drop=True)
 
 
-def _merge_witnesses(path: Path, table: pd.DataFrame, minus_owners: dict, destination: Path | None) -> None:
-    owners = table.set_index("observation_id").to_dict("index")
-    coverage = dict.fromkeys(owners, 0)
-    purposes = {"reference": 1, "comparison": 2, "recovery": 4}
-    with path.open() as handle:
-        for line in handle:
-            row = json.loads(line)
-            owner = row["observation_id"]
-            _require(owner in owners, "Witness belongs to another query partition")
-            observation = owners[owner]
-            purpose = row["purpose"]
-            if purpose in purposes:
-                bit = purposes[purpose]
-                _require(not coverage[owner] & bit, "Duplicate observation/purpose witness result")
-                coverage[owner] |= bit
-                _require(
-                    not any(row[key] != observation[key] for key in ("fold", "run", "scan")),
-                    "Witness physical observation identity changed",
-                )
-                _require(
-                    row["status"] == observation[f"{purpose}_state"],
-                    "Witness and observation completion states differ",
-                )
-                if row["status"] in {"complete_hit", "complete_no_hit"}:
-                    _require(
-                        row["coverage"]["domain_exhausted"] is True,
-                        "Complete witness result lacks exhausted domain coverage",
-                    )
-                    _require(
-                        bool(row["witnesses"]) == (row["status"] == "complete_hit"),
-                        "Complete hit/no-hit result contradicts its witnesses",
-                    )
-            elif purpose == "comparison_ownership":
-                _require(bool(row["accepted_an_minus_owners"]), "Compatible AN- form has no accepted observation owner")
-                for run, scan, minus_id in row["accepted_an_minus_owners"]:
-                    _require(
-                        minus_owners.get(minus_id) == (observation["fold"], run, scan),
-                        "AN- alternative owner is unaccepted or crosses folds",
-                    )
-            else:
-                raise ValueError("Unknown assessment witness purpose")
-            destination.write(line if line.endswith("\n") else line + "\n")
-    _require(not any(mask != 7 for mask in coverage.values()), "Missing reference/comparison/recovery witness result")
-
-
-def _validate_assessment_parts(*, common_binding: dict, prepared_path: str, root: Path, shards: int) -> list[tuple]:
-    partitions = []
-    for shard in range(shards):
-        directory = root / f"results/assessment_parts/{shard}"
-        marker = directory / "COMPLETE.json"
-        completed = _json(marker)
-        expected = common_binding | {"shard": shard, "prepared": prepared_path}
-        _require(
-            completed["binding"] == expected and completed["shard"] == shard,
-            "Assessment partition scientific settings or ownership differ",
-        )
-        for name, suffix in (("observations", "parquet"), ("recovery_support", "parquet"), ("witnesses", "jsonl")):
-            path = completed["outputs"][name]
-            _require(
-                Path(path).resolve() == directory / f"{name}.{suffix}",
-                "Assessment output belongs to another partition",
-            )
-        partitions.append((str(marker), completed))
-    return partitions
-
-
 @app.command("merge-assessment")
-def merge_assessment(
-    *, root: Path, index: Path, validation: Path, block_size: int = 2048, resume: bool = False
-) -> None:
-    """Publish assessment only after every global owner block and its witnesses validate."""
+def merge_assessment(*, root: Path, index: Path, block_size: int = 2048) -> None:
+    """Combine spectrum checks and attach their results to the original PSMs."""
     root = root.resolve()
-    preflight, accepted, _, common_binding = _assessment_inputs(root, index, validation, block_size)
-    prepared, prepared_path = _prepared_assessment(root, common_binding)
+    _, accepted, _ = _accepted_inputs(root)
+    prepared, prepared_path = _prepared_assessment(root)
     shards = prepared["blocks"]
     original = pd.read_parquet(accepted["outputs"]["observations"])
-    queries = original.loc[original.accepted & original.arm.eq("augmented")]
-    caches = _assessment_caches(root, preflight, common_binding["accepted"], original, set(queries.run))
-    query_path = Path(prepared["outputs"]["queries"])
-    owners = pq.read_table(query_path, columns=["observation_id", "owner_block"])
+    owners = pq.read_table(prepared["outputs"]["queries"], columns=["observation_id", "owner_block"])
     ownership = dict(zip(owners.column(0).to_pylist(), owners.column(1).to_pylist(), strict=True))
-    partitions = _validate_assessment_parts(
-        common_binding=common_binding, prepared_path=prepared_path, root=root, shards=shards
-    )
-    binding = common_binding | {
-        "partitions": [path for path, _ in partitions],
-        "raw_caches": caches,
-        "prepared": prepared_path,
-    }
     output = root / "results/assessment"
-    if _completed_assessment_stage(output, binding):
-        return
-    start_workspace(output, root, binding, resume=resume)
-    candidates = pd.read_parquet(accepted["outputs"]["candidates"])
-    candidate_owners = set(zip(candidates.fold, candidates.candidate_id, strict=True))
-    minus = original.loc[original.accepted & original.arm.eq("standard")]
-    minus_owners = {row["observation_id"]: (row["fold"], row["run"], row["scan"]) for row in minus.to_dict("records")}
+    output.mkdir(parents=True)
     with (
         (output / "witnesses.jsonl").open("x") as witness_file,
         pq.ParquetWriter(output / "recovery_support.parquet", SUPPORT_SCHEMA, compression="zstd") as support_writer,
     ):
 
-        def tables() -> Iterator[pd.DataFrame]:
-            for shard, (_, completed) in enumerate(partitions):
-                table = pd.read_parquet(completed["outputs"]["observations"])
-                _require(len(table) == completed["observations"], "Assessment partition observation count differs")
-                _merge_witnesses(Path(completed["outputs"]["witnesses"]), table, minus_owners, witness_file)
-                support = pq.read_table(completed["outputs"]["recovery_support"], schema=SUPPORT_SCHEMA)
-                observation_owners = table.set_index("observation_id").to_dict("index")
-                for row in support.to_pylist():
-                    observation = observation_owners.get(row["observation_id"])
-                    _require(
-                        observation is not None
-                        and observation["fold"] == row["fold"]
-                        and ((row["fold"], row["candidate_id"]) in candidate_owners),
-                        "Recovery support has unknown or cross-fold owners",
-                    )
-                    _require(
-                        row["state"] in STATES and row["full_length"] is True,
-                        "Recovery support has invalid completion or extent",
-                    )
-                    _require(
-                        row["state"] == observation["recovery_state"],
-                        "Full-length recovery state differs from exhaustive query result",
-                    )
-                    json.loads(row["witness"])
-                support_writer.write_table(support)
+        def tables() -> Iterator[tuple[int, pd.DataFrame]]:
+            for shard in range(shards):
+                directory = root / f"results/assessment_parts/{shard}"
+                table = pd.read_parquet(directory / "observations.parquet")
+                with (directory / "witnesses.jsonl").open() as source:
+                    shutil.copyfileobj(source, witness_file)
+                for batch in relations.scan_batches(directory / "recovery_support.parquet"):
+                    support_writer.write_batch(batch)
                 yield shard, table
 
         observations = merge_assessment_rows(original, tables(), ownership, shards)
-    finalize_reference(index)
     observations.to_parquet(output / "observations.parquet", index=False)
     _record(
         output / "COMPLETE.json",
         {
-            "binding": binding,
-            **common_binding,
-            "partitions": binding["partitions"],
-            "raw_caches": caches,
+            "reference": str(index),
             "prepared": prepared_path,
+            "partitions": [str(root / f"results/assessment_parts/{shard}") for shard in range(shards)],
             "command": sys.argv,
             "outputs": {name: str(output / f"{name}.parquet") for name in ("observations", "recovery_support")}
             | {"witnesses": str(output / "witnesses.jsonl")},
@@ -1377,7 +1165,7 @@ def merge_assessment(
 
 
 def comparison_counts(observations: pd.DataFrame, fold: str, run: str | None = None) -> dict:
-    """Count direct pairwise explanation of conventional gains, without clustering."""
+    """Count additional peptides whose spectra also match a reference-only identification."""
     selected = observations.loc[observations.accepted & observations.fold.eq(fold)]
     if run is not None:
         selected = selected.loc[selected.run.eq(run)]
@@ -1397,9 +1185,10 @@ def comparison_counts(observations: pd.DataFrame, fold: str, run: str | None = N
             same.add(norm)
         if group.elsewhere_alternative.any():
             elsewhere.add(norm)
+    reference_queries = plus.loc[plus.appended_assignment]
     absent = {
         norm
-        for norm, group in plus.groupby("normalized_sequence")
+        for norm, group in reference_queries.groupby("normalized_sequence")
         if combine_states(group.reference_state) == "complete_no_hit"
     }
     return {
@@ -1409,6 +1198,7 @@ def comparison_counts(observations: pd.DataFrame, fold: str, run: str | None = N
         "gains_unexplained_after_full_comparison": len(unexplained),
         "gains_incomplete_or_invalid": len(incomplete),
         "accepted_reference_absent_sequences": len(absent),
+        "reference_assessed_psms": len(reference_queries),
         **{
             f"an_plus_{stage}_{state}_psms": int(plus[f"{stage}_state"].eq(state).sum())
             for stage in ("reference", "comparison", "recovery")

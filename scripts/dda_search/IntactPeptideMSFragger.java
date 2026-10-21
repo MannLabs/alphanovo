@@ -38,7 +38,7 @@ import java.util.concurrent.Executors;
  */
 public final class IntactPeptideMSFragger {
     private static final String BOUNDARY = "XK";
-    private static final int AUDIT_BYTES_PER_OCCURRENCE = 512;
+    private static final int BYTES_PER_OCCURRENCE = 512;
     private static final int MAX_FORM_SEQUENCE_LENGTH = Byte.toUnsignedInt((byte) -1);
     private static final int MAX_REQUEST_LINE_LENGTH = 4096;
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
@@ -48,11 +48,10 @@ public final class IntactPeptideMSFragger {
                           int retained_parents, int eligible_parents, int unique_forms) {}
     private record Built(t index, Object forms, Counts counts,
                          Map<String, List<Occurrence>> occurrences) {}
-    private record Prepared(Path cache, Path manifest, Map<String, Object> proof) {}
     private record Occurrence(String protein_id, int start0, int end0, boolean protein_nterm) {}
     private record Chemistry(List<Integer> oxidationSites, boolean acetyl) {}
     private record FormKey(String sequence, boolean acetyl, List<Integer> oxidationSites) {}
-    private record RequestFilter(String path, Set<FormKey> forms) {}
+    private record RequestFilter(Set<FormKey> forms) {}
     private record ExportOptions(boolean nativeOnly, Path requests) {}
     private record FormArrays(int[] starts, int[] packed, float[] masses, byte[] encoded,
                               Method modifications) {}
@@ -104,11 +103,6 @@ public final class IntactPeptideMSFragger {
         Method result = type.getDeclaredMethod(name, parameters);
         result.setAccessible(true);
         return result;
-    }
-
-
-    private static Path location(Class<?> type) throws Exception {
-        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
     }
 
 
@@ -266,9 +260,9 @@ public final class IntactPeptideMSFragger {
                                                                    byte[] encoded) throws Exception {
         int[] starts = (int[]) field(digest, "b");
         byte[] lengths = (byte[]) field(digest, "c");
-        long limit = Runtime.getRuntime().maxMemory() / 4 / AUDIT_BYTES_PER_OCCURRENCE;
+        long limit = Runtime.getRuntime().maxMemory() / 4 / BYTES_PER_OCCURRENCE;
         if (starts.length > limit) {
-            throw new IllegalArgumentException("Native form audit needs a larger heap or smaller FASTA; occurrences="
+            throw new IllegalArgumentException("Native form export needs a larger heap or smaller FASTA; occurrences="
                                                + starts.length + ", owner budget=" + limit);
         }
         Map<String, List<Occurrence>> result = new HashMap<>();
@@ -307,7 +301,7 @@ public final class IntactPeptideMSFragger {
         field(forms, "b", null);
     }
 
-    private static Built build(x config, boolean sourceSpecific, boolean audit, ExecutorService workers) throws Exception {
+    private static Built build(x config, boolean sourceSpecific, boolean includeOccurrences, ExecutorService workers) throws Exception {
         t index = new t(config);
         index.a = new g(config);
         Parents parents = parents(index.a);
@@ -326,32 +320,12 @@ public final class IntactPeptideMSFragger {
             referenceCount = referenceOccurrences(digest, parents);
             eligible = appendParents(digest, config, index.a, encoded, parents, referenceCount);
         }
-        Map<String, List<Occurrence>> owners = audit ? captureOccurrences(digest, index.a, encoded) : null;
+        Map<String, List<Occurrence>> owners = includeOccurrences ? captureOccurrences(digest, index.a, encoded) : null;
         Object forms = expandForms(digest, config, workers);
         assignIndex(index, forms, encoded);
         Counts counts = new Counts(nativeCount, referenceCount, parents.starts().length,
                                    eligible, ((int[]) field(forms, "c")).length);
         return new Built(index, forms, counts, owners);
-    }
-
-    private static List<Path> caches(Path directory) throws Exception {
-        try (var paths = Files.list(directory)) {
-            return paths.filter(path -> path.getFileName().toString().endsWith(".pepindex")).sorted().toList();
-        }
-    }
-
-    private static void writeManifest(Path destination, Map<String, Object> value, boolean replace) throws Exception {
-        Path partial = Files.createTempFile(destination.getParent(), ".intact-index-", ".partial");
-        try {
-            Files.writeString(partial, JSON.toJson(value) + "\n", StandardCharsets.UTF_8);
-            if (replace) Files.move(partial, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            else {
-                if (Files.exists(destination)) throw new IllegalArgumentException("Refuse to overwrite index proof: " + destination);
-                Files.move(partial, destination, StandardCopyOption.ATOMIC_MOVE);
-            }
-        } finally {
-            Files.deleteIfExists(partial);
-        }
     }
 
     private static Counts writeNative(x config, ExecutorService workers) throws Exception {
@@ -360,53 +334,16 @@ public final class IntactPeptideMSFragger {
         return built.counts();
     }
 
-    private static void readNative(x config, Counts counts, ExecutorService workers) throws Exception {
-        t loaded = new t(config);
-        loaded.a(workers);
-        if (((int[]) field(loaded, "d")).length != counts.unique_forms()) {
-            throw new IllegalStateException("Native index readback changed the form census");
-        }
-    }
-
-    private static Prepared prepare(Path parameters, String engine) throws Exception {
-        Map<String, String> settings = parameters(parameters);
-        validateParameters(settings);
-        Path database = Path.of(settings.get("database_name")).toRealPath();
-        if (!caches(database.getParent()).isEmpty()) {
-            throw new IllegalArgumentException("Intact index preparation requires an exclusive directory without existing peptide indexes");
-        }
+    private static void prepare(Path parameters) throws Exception {
+        validateParameters(parameters(parameters));
         x config = new x(parameters.toString(), false);
         ExecutorService workers = Executors.newFixedThreadPool(config.b);
-        Path cache;
-        Counts counts;
         try {
-            Counts built = writeNative(config, workers);
-            List<Path> written = caches(database.getParent());
-            if (written.size() != 1) throw new IllegalStateException("Native writer did not publish exactly one prepared peptide index");
-            cache = written.get(0).toRealPath();
-            System.gc();
-            readNative(config, built, workers);
-            if (!caches(database.getParent()).equals(List.of(cache))) {
-                throw new IllegalStateException("Native index reader regenerated the prepared index");
-            }
-            counts = built;
+            Counts counts = writeNative(config, workers);
+            System.out.println("INTACT_INDEX_PREPARED\t" + counts.unique_forms());
         } finally {
             workers.shutdownNow();
         }
-        Path manifest = cache.resolveSibling(cache.getFileName() + ".json");
-        Map<String, Object> proof = new LinkedHashMap<>();
-        proof.put("status", "prepared");
-        proof.put("policy", "native_reference_digestion_and_intact_alphanovo_additions");
-        proof.put("engine", engine);
-        proof.put("adapter", location(IntactPeptideMSFragger.class).toString());
-        proof.put("parameters", parameters.toRealPath().toString());
-        proof.put("database", database.toString());
-        proof.put("cache", cache.toString());
-        proof.put("counts", counts);
-        proof.put("engine_index_reused", false);
-        writeManifest(manifest, proof, false);
-        System.out.println("INTACT_INDEX_PREPARED\t" + cache + "\t" + counts.unique_forms());
-        return new Prepared(cache, manifest, proof);
     }
 
     private static String sequence(byte[] encoded, int start, int length) {
@@ -431,7 +368,7 @@ public final class IntactPeptideMSFragger {
                 sites.add(position + 1);
                 acetyl = true;
             } else {
-                throw new IllegalArgumentException("Native form audit supports only methionine oxidation and protein N-terminal acetylation");
+                throw new IllegalArgumentException("Native form export supports only methionine oxidation and protein N-terminal acetylation");
             }
         }
         return new Chemistry(sites, acetyl);
@@ -503,7 +440,7 @@ public final class IntactPeptideMSFragger {
                 if (estimatedBytes > budget) throw new IllegalArgumentException("Native form requests exceed the heap budget");
             }
         }
-        return new RequestFilter(path.toRealPath().toString(), forms);
+        return new RequestFilter(forms);
     }
 
     private static FormArrays formArrays(Built built) throws Exception {
@@ -573,29 +510,15 @@ public final class IntactPeptideMSFragger {
 
     private static void exportForms(Path parameters, Path output, ExportOptions options) throws Exception {
         validateParameters(parameters(parameters));
-        if (Files.exists(output)) throw new IllegalArgumentException("Refuse to overwrite native form audit: " + output);
-        Path audit = output.resolveSibling(output.getFileName() + ".audit.json");
-        if (options.requests() != null && Files.exists(audit)) throw new IllegalArgumentException("Refuse to overwrite filtered form audit: " + audit);
+        if (Files.exists(output)) throw new IllegalArgumentException("Refuse to overwrite native form export: " + output);
         RequestFilter filter = options.requests() == null ? null : requestFilter(options.requests());
         x config = new x(parameters.toString(), false);
         ExecutorService workers = Executors.newFixedThreadPool(config.b);
         Path partial = Files.createTempFile(output.getParent(), ".intact-forms-", ".partial");
         try {
             Built built = build(config, !options.nativeOnly(), true, workers);
-            Exported exported = writeForms(partial, built, config, filter);
+            writeForms(partial, built, config, filter);
             Files.move(partial, output, StandardCopyOption.ATOMIC_MOVE);
-            if (filter != null) {
-                Map<String, Object> proof = new LinkedHashMap<>();
-                proof.put("status", "complete");
-                proof.put("counts", built.counts());
-                proof.put("requested_forms", filter.forms().size());
-                proof.put("exported_forms", exported.forms());
-                proof.put("exported_occurrences", exported.occurrences());
-                proof.put("requests", filter.path());
-                proof.put("parameters", parameters.toRealPath().toString());
-                proof.put("output", output.toRealPath().toString());
-                writeManifest(audit, proof, false);
-            }
             System.out.println("INTACT_FORMS_EXPORTED\t" + output + "\t" + JSON.toJson(built.counts()));
         } finally {
             workers.shutdownNow();
@@ -612,7 +535,7 @@ public final class IntactPeptideMSFragger {
                 if (Integer.parseInt(args[++position]) < 0) throw new IllegalArgumentException("Partial index must be nonnegative");
             } else if (requests == null && position == 3 && !args[position].startsWith("--")) {
                 requests = Path.of(args[position]).toAbsolutePath();
-            } else throw new IllegalArgumentException("Unknown native form audit option: " + args[position]);
+            } else throw new IllegalArgumentException("Unknown native form export option: " + args[position]);
         }
         return new ExportOptions(nativeOnly, requests);
     }
@@ -634,74 +557,14 @@ public final class IntactPeptideMSFragger {
             .contains(argument));
     }
 
-    private static String archiveLink(String source, Path destination) throws Exception {
-        Files.createLink(destination, Path.of(source));
-        return destination.toString();
-    }
-
-    private static void archive(Prepared prepared, String[] args) throws Exception {
-        String configured = System.getenv("ALPHANOVO_INTACT_PROOF_ROOT");
-        if (configured == null) return;
-        if (configured.isBlank()) throw new IllegalArgumentException("ALPHANOVO_INTACT_PROOF_ROOT must name a directory");
-        Path root = Path.of(configured).toAbsolutePath();
-        Files.createDirectories(root);
-        String name = "search";
-        if (args.length > 2 && args[args.length - 2].equals("--partial")) name = "part-" + args[args.length - 1];
-        Path directory = Files.createDirectory(root.toRealPath().resolve(name));
-        Map<String, Object> archived = new LinkedHashMap<>(prepared.proof());
-        for (String artifact : List.of("parameters", "database", "cache")) {
-            String original = (String) prepared.proof().get(artifact);
-            Path link = directory.resolve(Path.of(original).getFileName());
-            if (!artifact.equals("cache")) archived.put("source_" + artifact, original);
-            archived.put(artifact, archiveLink(original, link));
-        }
-        String cache = (String) archived.get("cache");
-        Path manifest = Path.of(cache + ".json");
-        writeManifest(manifest, archived, false);
-        System.out.println("INTACT_INDEX_ARCHIVED\t" + manifest);
-    }
-
-    private static void completeSearch(Prepared prepared, String[] args) throws Exception {
-        if (!caches(prepared.cache().getParent()).equals(List.of(prepared.cache()))) {
-            throw new IllegalStateException("MSFragger did not retain its prepared intact peptide index");
-        }
-        prepared.proof().put("status", "complete");
-        prepared.proof().put("engine_index_reused", true);
-        writeManifest(prepared.manifest(), prepared.proof(), true);
-        archive(prepared, args);
-        System.out.println("INTACT_INDEX_REUSED\t" + prepared.cache());
-    }
-
-    private static void verifyAssignments(String[] args) throws Exception {
-        if ("1".equals(System.getenv("ALPHANOVO_DDA_SEARCH_PHASE_ONLY"))) return;
-        boolean partial = args.length > 2 && args[args.length - 2].equals("--partial");
-        if (partial && "1".equals(System.getenv("ALPHANOVO_INTACT_MERGE_PENDING"))) return;
-        String python = System.getenv("ALPHANOVO_DDA_PYTHON");
-        if (python == null || python.isBlank()) {
-            throw new IllegalArgumentException("Intact searches require ALPHANOVO_DDA_PYTHON for pre-rescoring ownership validation");
-        }
-        Path parameters = Path.of(args[0]).toAbsolutePath();
-        List<String> command = new ArrayList<>(List.of(python, "-m", "scripts.dda_search.protein_assignments",
-            "--parameters", parameters.toString(), "--adapter", location(IntactPeptideMSFragger.class).toString(),
-            "--java-home", System.getProperty("java.home"), "--workdir", parameters.getParent().toString()));
-        int end = partial ? args.length - 2 : args.length;
-        for (int position = 1; position < end; position++) {
-            command.add("--raw");
-            command.add(args[position]);
-        }
-        int status = new ProcessBuilder(command).inheritIO().start().waitFor();
-        if (status != 0) throw new IllegalStateException("Native source ownership validation failed: " + status);
-    }
-
     public static void main(String[] args) throws Throwable {
-        String engine = location(x.class).toString();
         if (passThrough(args)) {
             MSFragger.main(args);
             return;
         }
         if (args[0].equals("--prepare-index")) {
             if (args.length != 2) throw new IllegalArgumentException("Usage: --prepare-index PARAMS");
-            prepare(Path.of(args[1]).toAbsolutePath(), engine);
+            prepare(Path.of(args[1]).toAbsolutePath());
             return;
         }
         if (args[0].equals("--export-forms")) {
@@ -713,10 +576,8 @@ public final class IntactPeptideMSFragger {
             throw new IllegalArgumentException("An intact peptide search requires an explicit MSFragger parameter file");
         }
         validateSearchArgs(args);
-        Prepared prepared = prepare(Path.of(args[0]).toAbsolutePath(), engine);
+        prepare(Path.of(args[0]).toAbsolutePath());
         System.gc();
         MSFragger.main(args);
-        completeSearch(prepared, args);
-        verifyAssignments(args);
     }
 }

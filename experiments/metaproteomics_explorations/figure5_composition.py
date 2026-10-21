@@ -1,4 +1,11 @@
-"""Genus PSM composition from the complete accepted Figure 5 population."""
+"""Compare genus composition between acquisitions in the same replicate series.
+
+Inputs are accepted peptide-spectrum matches, their genus assignments and the
+acquisition groups. Each acquisition's genus counts are divided by its total
+number of genus-assigned matches. Bray-Curtis distances compare those relative
+counts between acquisitions. Outputs include pairwise distances and the numbers
+of accepted and genus-assigned matches in each acquisition.
+"""
 
 from itertools import combinations
 from pathlib import Path
@@ -20,26 +27,26 @@ COHORT_GROUPS = (
 def genus_psm_braycurtis(
     observations: Path, lca: pd.DataFrame, cohort: pd.DataFrame
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Compare relative genus PSM composition within each acquisition series.
+    """Compare relative genus counts between acquisitions in each replicate series.
 
     Parameters
     ----------
-    observations : pathlib.Path
-        Provenance-bound pooled observations from completed native reporting,
-        already accepted at inclusive reported PSM Probability >= 0.99.
+    observations : Path
+        Accepted target peptide-spectrum matches from the pooled search,
+        passing the configured reported-probability threshold.
     lca : pandas.DataFrame
-        Complete distinct-peptide census with normalized identities, owner counts
-        and original all-hit-LCA genus annotations.
+        One entry per distinct normalized peptide, with its accepted-match count
+        and genus assignment from the shared ancestor of all protein hits.
     cohort : pandas.DataFrame
-        Declared acquisitions with unique ``sample`` and known ``group`` codes.
+        Acquisition names in ``sample`` and replicate-series labels in ``group``.
 
     Returns
     -------
     tuple of pandas.DataFrame
-        All within-series pairs (``group``, ``sample_a``, ``sample_b``,
-        ``braycurtis``), and per-run accepted/assigned PSM counts and fractions.
-        Counts are normalized within complete-hit, named-genus PSMs. A run with
-        no assigned PSMs raises because its composition is undefined.
+        Pairwise Bray-Curtis distances and per-acquisition counts/fractions of
+        accepted and genus-assigned peptide-spectrum matches. Composition uses
+        genus-assigned matches as its denominator. An acquisition without a genus
+        assignment cannot be compared and raises an error.
     """
     if cohort.empty or cohort["sample"].isna().any() or cohort["sample"].duplicated().any():
         raise ValueError("Composition requires distinct declared acquisitions")

@@ -16,10 +16,10 @@ from omegaconf import DictConfig, OmegaConf
 from alphanovo.cli.dia_search import (
     select_steps,
     submit_dia_search_pipeline,
-    submitit_executor,
     validate_selected_steps,
     validate_static_inputs,
 )
+from alphanovo.cli.search import submitit_executor
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import (

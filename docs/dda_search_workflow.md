@@ -1,0 +1,55 @@
+# DDA search workflow
+
+The DDA workflow follows the DIA workflow's Hydra configuration and Submitit stage dependencies:
+
+```mermaid
+flowchart LR
+    I[Inference array] --> F[Extend FASTA]
+    F --> S[MSFragger search and confidence estimation]
+    S --> A[Analyze accepted matches]
+```
+
+MSFragger digests reference proteins normally and searches each added AlphaNovo (AN) peptide as a whole sequence. AN decoys receive the same treatment. Source assignments are corrected before MSBooster and Percolator estimate confidence. A spectral-library generation stage is unnecessary for this DDA search.
+
+Run from the repository root:
+
+```bash
+uv run python -m scripts.dda_search \
+  dda_search/dataset=cross_species \
+  cross_species.species=E_coli
+```
+
+The cross-species profile uses the measured DDA acquisitions, HDF inputs, checkpoint and species proteomes used by the cross-species experiments. It defaults to `E_coli`; the profile lists the other supported species. Its output directory is separate from the entrapment experiment outputs.
+
+The workflow submits each stage with its own `workflow.stages.<stage>.launcher` settings and an `afterok` dependency on the preceding stage. Do not add Hydra's `-m` flag. Stage resources can be changed directly:
+
+```bash
+uv run python -m scripts.dda_search \
+  dda_search/dataset=cross_species \
+  workflow.stages.search.launcher.cpus_per_task=64 \
+  workflow.stages.search.launcher.mem_gb=128 \
+  msfragger.ram_gb=96
+```
+
+Inference arrays allow four concurrent GPU tasks by default. Keep partition choices and concurrency within the cluster's current limits.
+
+To use existing predictions, set `paths.predictions` and start at `extend_fasta`:
+
+```bash
+uv run python -m scripts.dda_search \
+  dda_search/dataset=cross_species \
+  'paths.predictions=[/path/to/*_predictions.csv]' \
+  workflow.from_stage=extend_fasta
+```
+
+`workflow.from_stage` selects that stage and everything downstream. `workflow.only_stage` selects one stage. The available values are `inference`, `extend_fasta`, `search` and `analysis`; combine neither selector with a non-default value of the other. Starting at a later stage requires its inputs to exist.
+
+`extend_fasta` checks predictions against all configured reference FASTAs using exact sequences, resolved sequence stretches around ambiguous positions, and up to two mass-equivalent substitutions by default. Adjust these through `filter`; include contaminants in `paths.reference_fastas` when they belong in the reference search.
+
+The search stage builds the target/decoy FASTA, FragPipe workflow and DDA manifest. The defaults follow the DDA entrapment setup: FragPipe 22 with MSFragger 4.1, MSBooster predictions, Percolator and Philosopher; mass calibration and ProteinProphet are disabled. Philosopher applies separate nominal 1% filters to peptide-spectrum matches, peptides and ions. The analysis counts target peptide-spectrum matches with reported `Probability >= 0.99` before peptide deduplication.
+
+Installed tool paths live under `tools`. `msfragger.workflow_template` supplies the base FragPipe workflow; `msfragger.workflow_overrides` changes individual fields. `msfragger.database_slices` controls database splitting, and `msfragger.ram_gb` sets FragPipe's RAM budget within the search allocation. `native_inventory` controls the workers used to restore peptide-source assignments. `paths.scratch_root` optionally places temporary search files on local scratch.
+
+Experiment code can prepare specialized candidate FASTAs and search populations, then use the same search worker with explicit `paths.target_decoy_fasta`, `paths.fragpipe_workflow` and `paths.fragpipe_manifest`. Experiment-specific discovery, entrapment estimates and Figure 5 analyses remain in their experiment modules.
+
+The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.

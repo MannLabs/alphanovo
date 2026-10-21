@@ -1,10 +1,9 @@
-"""Audit published UHGP membership archives and extract release-matched links.
+"""Join configured UHGP membership tables and extract linked proteins.
 
 Protein identifiers are literal FASTA first tokens; no sequence normalization,
 sequence similarity, or genome-level substitution is used for cluster membership.
 """
 
-import json
 import os
 import resource
 import time
@@ -22,8 +21,7 @@ import pyarrow.parquet as pq
 import typer
 from pyarrow import acero
 
-from experiments.metaproteomics_explorations import file_relations as files
-from experiments.metaproteomics_explorations.isobaric_taxonomy import _read_fasta_partition
+from alphanovo.utils import relations
 from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(add_completion=False)
@@ -31,65 +29,27 @@ app = typer.Typer(add_completion=False)
 
 @app.callback()
 def main() -> None:
-    """Run release provenance and authoritative membership operations."""
+    """Join catalogue memberships and extract their protein sequences."""
 
 
-def _write_json(path: Path, value: dict) -> None:
-    files.atomic_complete(path, value)
-
-
-def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> dict:
+def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> int:
     found = set()
-    duplicates = set()
-    records = 0
     selected = False
     with source.open() as handle, destination.open("w") as output:
         for line in handle:
             if line.startswith(">"):
-                records += 1
                 identifier = line[1:].split()[0]
                 selected = identifier in wanted
                 if selected:
                     if identifier in found:
-                        duplicates.add(identifier)
+                        raise ValueError(f"Multiple protein records for linked ID {identifier!r}: {source}")
                     found.add(identifier)
             if selected:
                 output.write(line)
-    return {
-        "scanned_records": records,
-        "requested": len(wanted),
-        "found": len(found),
-        "missing": sorted(wanted - found),
-        "duplicate_requested_ids": sorted(duplicates),
-    }
-
-
-def _searched_representative_audit(representatives: Path, baseline: Path, destination: Path) -> dict:
-    sequences = {}
-    requested = set()
-    for header, sequence in _read_fasta_partition(representatives, 0, 1):
-        identifier = header.split()[0]
-        requested.add(identifier)
-        sequences.setdefault(sequence, []).append(identifier)
-    found = set()
-    records = 0
-    witnesses = 0
-    with destination.open("w") as handle:
-        handle.write("representative_id\tsearched_protein_id\n")
-        for header, sequence in _read_fasta_partition(baseline, 0, 1):
-            records += 1
-            for representative in sequences.get(sequence, ()):
-                found.add(representative)
-                witnesses += 1
-                handle.write(f"{representative}\t{header.split()[0]}\n")
-    return {
-        "comparison": "Literal full-protein sequence equality, no I/L normalization",
-        "baseline_records_scanned": records,
-        "representatives_requested": len(requested),
-        "representatives_found": len(found),
-        "witnesses": witnesses,
-        "missing": sorted(requested - found),
-    }
+    missing = wanted - found
+    if missing:
+        raise ValueError(f"Missing linked protein IDs in {source}: {sorted(missing)[:5]}")
+    return len(found)
 
 
 def _membership_batches(path: Path) -> pacsv.CSVStreamingReader:
@@ -107,9 +67,9 @@ def _membership_batches(path: Path) -> pacsv.CSVStreamingReader:
     )
 
 
-def _membership_lookup(relation: files.Relation, column: str, memory_bytes: int) -> pa.Array | None:
+def _membership_lookup(relation: relations.Relation, column: str, memory_bytes: int) -> pa.Array | None:
     arrays, size = [], 0
-    for batch in files.scan_batches(relation, columns=[column]):
+    for batch in relations.scan_batches(relation, columns=[column]):
         size += batch.nbytes
         if size > memory_bytes // 8:
             return None
@@ -151,8 +111,8 @@ def _filtered_membership_batches(path: Path, lookup: pa.Array, column: str, thre
     return joined.to_reader(use_threads=threads > 1)
 
 
-def _projected(relation: files.Relation, schema: pa.Schema) -> Iterator[pa.RecordBatch]:
-    for batch in files.scan_batches(relation, columns=schema.names):
+def _projected(relation: relations.Relation, schema: pa.Schema) -> Iterator[pa.RecordBatch]:
+    for batch in relations.scan_batches(relation, columns=schema.names):
         yield batch.cast(schema)
 
 
@@ -162,7 +122,7 @@ def _membership_relation(
     column: str,
     layout: tuple[pa.Schema, tuple[str, ...]],
     destination: tuple[Path, int],
-) -> files.Relation:
+) -> relations.Relation:
     schema, keys = layout
     output, memory_bytes = destination
     threads = pa.cpu_count()
@@ -171,11 +131,11 @@ def _membership_relation(
     )
     with reader:
         batches = (pa.RecordBatch.from_arrays(batch.columns, schema=schema) for batch in reader)
-        return files.sort_relation(batches, schema, keys, output, memory_bytes=memory_bytes, unique=True)
+        return relations.sort_relation(batches, schema, keys, output, memory_bytes=memory_bytes, unique=True)
 
 
-def _count_groups(relation: files.Relation, key: str, *, self_rows: bool = False) -> Iterator[tuple[str, int, int]]:
-    for value, rows in groupby(files.scan_rows(relation), key=lambda row: row[key]):
+def _count_groups(relation: relations.Relation, key: str, *, self_rows: bool = False) -> Iterator[tuple[str, int, int]]:
+    for value, rows in groupby(relations.scan_rows(relation), key=lambda row: row[key]):
         count = matched = 0
         for row in rows:
             count += 1
@@ -185,14 +145,17 @@ def _count_groups(relation: files.Relation, key: str, *, self_rows: bool = False
 
 
 def _coverage_rows(
-    queries: files.Relation, originals: files.Relation, linked_originals: files.Relation, pairs: files.Relation
+    queries: relations.Relation,
+    originals: relations.Relation,
+    linked_originals: relations.Relation,
+    pairs: relations.Relation,
 ) -> Iterator[dict]:
     streams = [
         _count_groups(relation, "member_id", self_rows=relation is originals)
         for relation in (originals, linked_originals, pairs)
     ]
     current = [next(stream, None) for stream in streams]
-    for query in files.scan_rows(queries):
+    for query in relations.scan_rows(queries):
         member = query["member_id"]
         counts = []
         for index, stream in enumerate(streams):
@@ -222,13 +185,16 @@ def _coverage_rows(
         }
 
 
-def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, output: Path, memory_bytes: int) -> dict:
+def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and memory budget
+    *, membership90: Path, membership100: Path, eligible: Path, hits: Path, output: Path, memory_bytes: int
+) -> dict:
+    source90, source100 = membership90, membership100
     query_schema = pa.schema([("member_id", pa.string())])
     original_schema = pa.schema([("member_id", pa.string()), ("original_member_id", pa.string())])
     link_schema = pa.schema([(name, pa.string()) for name in ("member_id", "representative_id", "original_member_id")])
     with TemporaryDirectory(prefix="uhgp-membership-") as temporary:
         scratch = Path(temporary)
-        eligible_relation = files.sort_files(
+        eligible_relation = relations.sort_files(
             eligible,
             scratch / "eligible.parquet",
             ("norm",),
@@ -240,7 +206,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
         eligible_lookup = _membership_lookup(eligible_relation, "norm", memory_bytes)
 
         def hit_batches() -> Iterator[pa.RecordBatch]:
-            for batch in files.scan_batches(hits, columns=["norm", "protein_id"]):
+            for batch in relations.scan_batches(hits, columns=["norm", "protein_id"]):
                 selected = (
                     batch
                     if eligible_lookup is None
@@ -249,7 +215,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
                 if len(selected):
                     yield pa.RecordBatch.from_arrays(selected.columns, schema=hit_schema)
 
-        hit_relation = files.sort_relation(
+        hit_relation = relations.sort_relation(
             hit_batches(),
             hit_schema,
             ("norm", "member_id"),
@@ -257,7 +223,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             memory_bytes=memory_bytes,
             unique=True,
         )
-        selected = files.join(
+        selected = relations.join(
             hit_relation,
             eligible_relation,
             ("norm",),
@@ -266,22 +232,22 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             how="left_semi",
             memory_bytes=memory_bytes,
         )
-        queries = files.sort_relation(
+        queries = relations.sort_relation(
             selected, query_schema, ("member_id",), output / "queries.parquet", memory_bytes=memory_bytes, unique=True
         )
-        for batch in files.scan_batches(queries):
+        for batch in relations.scan_batches(queries):
             _require(
                 not batch.column(0).null_count and not pc.any(pc.equal(batch.column(0), "")).as_py(),
                 "Null or empty queried protein IDs",
             )
         membership100 = _membership_relation(
-            Path(audits[1]["membership_path"]),
+            source100,
             _membership_lookup(queries, "member_id", memory_bytes),
             "representative_id",
             (original_schema, ("member_id", "original_member_id")),
             (scratch / "membership100.parquet", memory_bytes),
         )
-        original_batches = files.join(
+        original_batches = relations.join(
             membership100,
             queries,
             ("member_id",),
@@ -290,7 +256,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             how="left_semi",
             memory_bytes=memory_bytes,
         )
-        originals = files.sort_relation(
+        originals = relations.sort_relation(
             original_batches,
             original_schema,
             ("member_id", "original_member_id"),
@@ -298,11 +264,11 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             memory_bytes=memory_bytes,
             unique=True,
         )
-        original_by_id = files.sort_files(
+        original_by_id = relations.sort_files(
             originals, scratch / "original_ids.parquet", ("original_member_id", "member_id"), memory_bytes=memory_bytes
         )
         wanted_schema = pa.schema([("original_member_id", pa.string())])
-        wanted = files.sort_relation(
+        wanted = relations.sort_relation(
             _projected(original_by_id, wanted_schema),
             wanted_schema,
             ("original_member_id",),
@@ -312,13 +278,13 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
         )
         member90_schema = pa.schema([("representative_id", pa.string()), ("original_member_id", pa.string())])
         membership90 = _membership_relation(
-            Path(audits[0]["membership_path"]),
+            source90,
             _membership_lookup(wanted, "original_member_id", memory_bytes),
             "original_member_id",
             (member90_schema, ("original_member_id", "representative_id")),
             (scratch / "membership90.parquet", memory_bytes),
         )
-        joined = files.join(
+        joined = relations.join(
             original_by_id,
             membership90,
             ("original_member_id",),
@@ -326,7 +292,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             link_schema,
             memory_bytes=memory_bytes,
         )
-        links = files.sort_relation(
+        links = relations.sort_relation(
             joined,
             link_schema,
             ("member_id", "representative_id", "original_member_id"),
@@ -335,7 +301,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             unique=True,
         )
         pair_schema = pa.schema([("member_id", pa.string()), ("representative_id", pa.string())])
-        pairs = files.sort_relation(
+        pairs = relations.sort_relation(
             _projected(links, pair_schema),
             pair_schema,
             tuple(pair_schema.names),
@@ -343,7 +309,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             memory_bytes=memory_bytes,
             unique=True,
         )
-        linked_originals = files.sort_relation(
+        linked_originals = relations.sort_relation(
             _projected(links, original_schema),
             original_schema,
             tuple(original_schema.names),
@@ -361,11 +327,11 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
                 ("status", pa.string()),
             ]
         )
-        files.write_rows(
+        relations.write_rows(
             output / "coverage.parquet", coverage_schema, _coverage_rows(queries, originals, linked_originals, pairs)
         )
         conflict_keys = pa.schema([("original_member_id", pa.string()), ("representative_id", pa.string())])
-        conflict_pairs = files.sort_relation(
+        conflict_pairs = relations.sort_relation(
             _projected(links, conflict_keys),
             conflict_keys,
             tuple(conflict_keys.names),
@@ -374,7 +340,7 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
             unique=True,
         )
         conflict_schema = pa.schema([("original_member_id", pa.string()), ("representative_count", pa.int64())])
-        files.write_rows(
+        relations.write_rows(
             output / "conflicts.parquet",
             conflict_schema,
             (
@@ -386,19 +352,15 @@ def _join_membership_tables(*, audits: list[dict], eligible: Path, hits: Path, o
         return {"queries": queries.rows, "distinct_pairs": pairs.rows}
 
 
-def _require_membership_catalogues(audits: list[dict]) -> None:
-    for audit, catalogue in zip(audits, ("uhgp-90", "uhgp-100"), strict=True):
-        if audit["complete"] is not True or audit["catalogue"] != catalogue:
-            raise ValueError(f"Invalid completed catalogue: {catalogue}")
-
-
 @app.command()
 def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
     hits: Path = typer.Option(..., exists=True, help="Mapping hits parquet with norm and protein_id"),
     eligible: Path = typer.Option(..., exists=True, help="Eligible peptide parquet with norm"),
-    mapping_completion: Path = typer.Option(..., exists=True),
-    audit90: Path = typer.Option(..., exists=True),
-    audit100: Path = typer.Option(..., exists=True),
+    membership90: Path = typer.Option(..., exists=True),
+    membership100: Path = typer.Option(..., exists=True),
+    fasta90: Path = typer.Option(..., exists=True),
+    mapped_members: Path = typer.Option(..., exists=True),
+    baseline: Path = typer.Option(..., exists=True),
     output: Path = typer.Option(...),
     threads: int = typer.Option(2, min=1),
     memory_gb: int = typer.Option(4, min=1),
@@ -407,64 +369,48 @@ def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource c
 
     Parameters
     ----------
-    hits : Path
-        Exact normalized UHGP100 mapping witnesses. Protein IDs remain literal.
-    eligible : Path
-        Eligible normalized peptide IDs; joins do not change observation ownership.
-    mapping_completion : Path
-        Completed mapping record with completed baseline and UHGP100 scans.
-    audit90, audit100 : Path
-        Successful archive audit records produced by ``audit-archive``.
+    hits, eligible : Path
+        Parquet tables of UHGP100 peptide matches and peptides absent from the baseline.
+    membership90, membership100 : Path
+        Configured unheaded TSVs with representative and original-member columns.
+    fasta90 : Path
+        Searched UHGP90 FASTA supplying linked representative sequences.
+    mapped_members : Path
+        UHGP100 proteins extracted by exact peptide mapping.
+    baseline : Path
+        Searched baseline FASTA, recorded with the scientific inputs.
     output : Path
-        Fresh output directory. Links retain each distinct original-member witness,
-        including multiple representatives per UHGP100 protein.
-    threads : int
-        Bounded Arrow parsing and join worker count.
-    memory_gb : int
-        Sort, join and optional membership lookup memory budget.
+        Fresh directory for membership links and linked protein sequences.
+    threads, memory_gb : int
+        Arrow worker count and sort/join working-memory budget.
 
     Notes
     -----
-    Published membership TSVs have no header. Column one is the catalogue
-    representative and column two is an original protein. Thus a direct lookup of
-    a UHGP100 representative in UHGP90 is insufficient to retain all links: every
-    original member must be joined. Identical original members may be assigned to
-    different UHGP90 representatives. Such distinct links are retained, not
-    resolved using sequence similarity.
+    Every UHGP100 original member is joined to UHGP90 column two. Distinct
+    original-member and representative links are retained, including conflicts;
+    sequence similarity does not substitute for catalogue membership.
     """
     start = time.monotonic()
-    if output.exists() and any(output.iterdir()):
-        raise ValueError(f"Use a fresh output directory: {output}")
-    audits = [json.loads(path.read_text()) for path in (audit90, audit100)]
-    mapping = json.loads(mapping_completion.read_text())
-    _require(
-        mapping["complete"] and mapping["baseline"]["complete"] and mapping["uhgp100"]["complete"],
-        "Both exact mapping scans must be complete",
-    )
-    _require_membership_catalogues(audits)
-    output.mkdir(parents=True)
+    output.mkdir(parents=True, exist_ok=False)
     arrow_threads = min(threads, len(os.sched_getaffinity(0)))
     pa.set_cpu_count(arrow_threads)
     pa.set_io_thread_count(arrow_threads)
     joined = _join_membership_tables(
-        audits=audits, eligible=eligible, hits=hits, output=output, memory_bytes=memory_gb * 1024**3
+        membership90=membership90,
+        membership100=membership100,
+        eligible=eligible,
+        hits=hits,
+        output=output,
+        memory_bytes=memory_gb * 1024**3,
     )
-    query_count = joined["queries"]
-    representatives = {row["representative_id"] for row in files.scan_rows(output / "links.parquet")}
-    members = {row["member_id"] for row in files.scan_rows(output / "queries.parquet")}
-    fasta90 = _extract_fasta(Path(audits[0]["inputs"]["fasta"]), representatives, output / "representatives.fasta")
-    mapped_members = Path(next(record for record in mapping["outputs"] if Path(record).name == "members.fasta"))
-    fasta100 = _extract_fasta(mapped_members, members, output / "members.fasta")
-    fasta100["sequence_source"] = "Exact-mapping extraction from the UHGP100 FASTA"
-    fasta100["source_input"] = str(mapped_members)
-    baseline = Path(mapping["baseline"]["reference"])
-    searched_representatives = _searched_representative_audit(
-        output / "representatives.fasta", baseline, output / "searched_representatives.tsv"
-    )
-    coverage = list(files.scan_rows(output / "coverage.parquet"))
+    representatives = {row["representative_id"] for row in relations.scan_rows(output / "links.parquet")}
+    members = {row["member_id"] for row in relations.scan_rows(output / "queries.parquet")}
+    _extract_fasta(fasta90, representatives, output / "representatives.fasta")
+    _extract_fasta(mapped_members, members, output / "members.fasta")
+    coverage = list(relations.scan_rows(output / "coverage.parquet"))
     status_counts = dict(Counter(row["status"] for row in coverage))
     counts = {
-        "queried_uhgp100_proteins": query_count,
+        "queried_uhgp100_proteins": joined["queries"],
         "original_member_witnesses": pq.ParquetFile(output / "originals.parquet").metadata.num_rows,
         "link_witnesses": pq.ParquetFile(output / "links.parquet").metadata.num_rows,
         "distinct_protein_representative_links": joined["distinct_pairs"],
@@ -475,46 +421,26 @@ def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource c
             row["representative_links"] > 1 for row in coverage
         ),
     }
-    report = {
-        "complete": True,
-        "all_queries_fully_linked": status_counts.get("complete", 0) == query_count,
-        "membership_sources": [audit["source_url"] for audit in audits],
-        "inputs": {
-            "hits": str(hits),
-            "eligible": str(eligible),
-            "mapping_completion": str(mapping_completion),
-            "audit90": str(audit90),
-            "audit100": str(audit100),
-            "membership90": audits[0]["membership_path"],
-            "membership100": audits[1]["membership_path"],
-            "fasta90": audits[0]["inputs"]["fasta"],
-            "members": str(mapped_members),
-            "baseline": str(baseline),
+    relations.atomic_complete(
+        output / "COMPLETE.json",
+        {
+            "complete": True,
+            "all_queries_fully_linked": status_counts.get("complete", 0) == joined["queries"],
+            "inputs": {
+                "hits": str(hits),
+                "eligible": str(eligible),
+                "membership90": str(membership90),
+                "membership100": str(membership100),
+                "fasta90": str(fasta90),
+                "members": str(mapped_members),
+                "baseline": str(baseline),
+            },
+            "query_status_counts": status_counts,
+            "counts": counts,
+            "seconds": time.monotonic() - start,
+            "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         },
-        "membership_schema": ["catalogue_representative_id", "original_protein_member_id"],
-        "membership_header": False,
-        "join": "UHGP100 column1=query; UHGP100 column2=UHGP90 column2; UHGP90 column1=representative",
-        "link_schema": ["member_id", "representative_id", "original_member_id"],
-        "duplicate_handling": "Identical witness triples deduplicated; distinct representatives and original members retained.",
-        "query_status_counts": status_counts,
-        "counts": counts,
-        "fasta90_identifier_audit": fasta90,
-        "fasta100_identifier_audit": fasta100,
-        "searched_representative_audit": searched_representatives,
-        "all_representatives_searched": not searched_representatives["missing"],
-        "seconds": time.monotonic() - start,
-        "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-    }
-    if (
-        fasta90["missing"]
-        or fasta90["duplicate_requested_ids"]
-        or fasta100["missing"]
-        or fasta100["duplicate_requested_ids"]
-    ):
-        report["complete"] = False
-        _write_json(output / "FAILED.json", report)
-        raise ValueError("Membership direction/FASTA identifier audit failed")
-    _write_json(output / "COMPLETE.json", report)
+    )
 
 
 if __name__ == "__main__":

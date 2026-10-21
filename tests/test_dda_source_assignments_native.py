@@ -1,7 +1,6 @@
 """Protect native target/decoy labels from unsupported AlphaNovo assignments."""
 
 import csv
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +12,9 @@ from pyteomics import mass
 
 from scripts.dda_search import fragpipe, protein_assignments
 from tests import test_dda_search_splitter as splitter_tests
-from tests import test_metaproteomics_intact_msfragger as native_tests
+from tests.integration.experiments.metaproteomics import (
+    test_metaproteomics_intact_msfragger as native_tests,
+)
 
 native_runtime = native_tests.native_runtime
 native_splitter = splitter_tests.native_splitter
@@ -100,7 +101,7 @@ def _search(parameters: Path, spectra: Path, runtime, request, parts: int) -> No
         installed_bytes = installed.read_bytes()
         tools = fragpipe.prepare_fragpipe_tools(installed.parent, adapter, parameters.parent)
         splitter = tools / installed.name
-        assert not splitter.is_symlink(), "Merged outputs must pass through the private guard trampoline"
+        assert splitter.resolve() == installed
         command = [
             sys.executable,
             str(splitter),
@@ -120,7 +121,7 @@ def _search(parameters: Path, spectra: Path, runtime, request, parts: int) -> No
         timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (parameters.parent / "NATIVE_ASSIGNMENTS.json").is_file()
+    _normalize(parameters, spectra, runtime)
     if parts == 2:
         assert not (parameters.parent / "split_peptide_index_tempdir").exists()
         assert installed.read_bytes() == installed_bytes
@@ -128,38 +129,14 @@ def _search(parameters: Path, spectra: Path, runtime, request, parts: int) -> No
 
 def _normalize(parameters: Path, spectra: Path, runtime) -> dict:
     java, _, adapter = runtime
-    certificate = parameters.parent / "NATIVE_ASSIGNMENTS.json"
-    recorded = json.loads(certificate.read_text())
-    assert recorded["schema"] == "dda_native_assignments/v1"
-    assert recorded["status"] == "complete"
     before = _scoring_snapshot(spectra)
-    original = {
-        path: path.read_bytes()
-        for path in [
-            parameters,
-            parameters.parent / "database.fasta",
-            spectra,
-            spectra.with_suffix(".pin"),
-            spectra.with_suffix(".pepXML"),
-            certificate,
-            *parameters.parent.rglob("*.pepindex"),
-        ]
-    }
-    audit = protein_assignments.normalize_native_outputs(
-        parameters,
-        adapter,
-        java.parent.parent,
-        parameters.parent,
-        raw_files=[spectra],
+    result = protein_assignments.normalize_native_outputs(
+        parameters, adapter, java.parent.parent, parameters.parent, raw_files=[spectra]
     )
-    assert audit == recorded
-    assert audit["status"] == "complete"
-    assert audit["rows_dropped"] == 0
-    assert len(audit["files"]) == 1
-    assert audit["files"][0]["run"] == spectra.stem
+    assert len(result["files"]) == 1
+    assert result["files"][0]["run"] == spectra.stem
     assert _scoring_snapshot(spectra) == before
-    assert all(path.read_bytes() == contents for path, contents in original.items())
-    return audit
+    return result
 
 
 def _append_first_residue_modification(spectra: Path, sequence: str, scan: int, delta: float) -> None:
@@ -222,14 +199,12 @@ def test_native_reference_decoy_substring_keeps_decoy_label(substring_inputs, na
         assert hits[scan].attrib["peptide"].replace("I", "L") == sequence.replace("I", "L")
         assert _owners(hits[scan]) == pin[scan]["owners"] == {owner}
         assert pin[scan]["Label"] == label
-    _normalize(parameters, spectra, native_runtime)
 
 
-def test_deferred_shard_guard_preserves_raw_native_rows_and_scores(substring_inputs, native_runtime):
+def test_source_correction_preserves_raw_native_rows_and_scores(substring_inputs, native_runtime):
     parameters, spectra = substring_inputs
     java, _, adapter = native_runtime
     environment = fragpipe.fragpipe_environment(java.parent.parent, parameters.parent)
-    environment["ALPHANOVO_INTACT_MERGE_PENDING"] = "1"
     result = subprocess.run(  # noqa: S603
         [str(java), "-Xmx4G", "-jar", str(adapter), str(parameters), str(spectra), "--partial", "0"],
         cwd=parameters.parent,
@@ -240,18 +215,15 @@ def test_deferred_shard_guard_preserves_raw_native_rows_and_scores(substring_inp
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert not (parameters.parent / "NATIVE_ASSIGNMENTS.json").exists()
     assert _pin(spectra.with_suffix(".pin"))[1]["Label"] == "1"
     before = _scoring_snapshot(spectra)
     inputs = {
         path: path.read_bytes()
         for path in [parameters, parameters.parent / "database.fasta", spectra, *parameters.parent.rglob("*.pepindex")]
     }
-    audit = protein_assignments.normalize_native_outputs(
+    protein_assignments.normalize_native_outputs(
         parameters, adapter, java.parent.parent, parameters.parent, raw_files=[spectra]
     )
-    assert audit["status"] == "complete"
-    assert audit["rows_dropped"] == 0
     assert _scoring_snapshot(spectra) == before
     assert _owners(_hits(spectra.with_suffix(".pepXML"))[1]) == {"rev_reference"}
     assert _pin(spectra.with_suffix(".pin"))[1]["Label"] == "-1"
@@ -280,7 +252,6 @@ def test_full_il_shared_an_target_retains_target_label(tmp_path, native_runtime,
     assert pin[1]["Label"] == "1"
     assert _owners(hits[2]) == pin[2]["owners"] == {AN_DECOY}
     assert pin[2]["Label"] == "-1"
-    _normalize(parameters, spectra, native_runtime)
 
 
 @pytest.mark.parametrize("parts", [1, 2])
@@ -311,4 +282,3 @@ def test_reference_acetylation_cannot_support_whole_internal_an(tmp_path, native
     unmodified = float(hits[1].attrib["calc_neutral_pep_mass"])
     assert float(hits[2].attrib["calc_neutral_pep_mass"]) - unmodified == pytest.approx(42.0106, abs=0.002)
     assert float(hits[3].attrib["calc_neutral_pep_mass"]) - unmodified == pytest.approx(15.9949, abs=0.002)
-    _normalize(parameters, spectra, native_runtime)

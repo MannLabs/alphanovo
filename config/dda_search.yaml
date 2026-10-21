@@ -1,24 +1,54 @@
 defaults:
-  - /hydra/launcher@workflow.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.inference.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.extend_fasta.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.search.launcher: submitit_slurm
+  - /hydra/launcher@workflow.stages.analysis.launcher: submitit_slurm
   - _self_
+  - dda_search/dataset: null
 
 paths:
-  target_decoy_fasta: ???
-  fragpipe_workflow: ???
-  fragpipe_manifest: ???
-  output_dir: ???
+  checkpoint: null
+  hdf_dir: null
+  predictions: []
+  reference_fastas: []
+  dda_files: []
+  output_dir: outputs/dda_search
+  scratch_root: null
+  target_decoy_fasta: null
+  fragpipe_workflow: null
+  fragpipe_manifest: null
 
 tools:
-  fragpipe: ???
-  tools_folder: ???
-  java_home: ???
-  msfragger: ???
-  ram_gb: ???
+  fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
+  tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
+  java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
+  msfragger: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools/MSFragger-4.1.jar
+  philosopher: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools/Philosopher/philosopher-v5.1.1
 
-resources:
-  cpus_per_task: ???
-  mem_gb: ???
-  timeout_min: ???
+inference:
+  hydra_overrides: []
+
+filter:
+  min_score: 0.9
+  use_anchor_bags: true
+  mass_equiv: true
+  mass_equiv_max_substitutions: 2
+  require_full_coverage: false
+  remove_precursor_penalty: false
+
+msfragger:
+  workflow_template: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
+  database_slices: 1
+  ram_gb: 48
+  experiment: dda
+  workflow_overrides:
+    msfragger.calibrate_mass: "0"
+    protein-prophet.run-protein-prophet: "false"
+    phi-report.dont-use-prot-proph-file: "true"
+    phi-report.filter: --psm 0.01 --pep 0.01 --ion 0.01
+    phi-report.pep-level-summary: "true"
+    phi-report.print-decoys: "true"
+    percolator.keep-tsv-files: "true"
 
 native_inventory:
   workers: 1
@@ -26,19 +56,57 @@ native_inventory:
   native_threads: 1
 
 workflow:
-  launcher:
-    partition: p.hpcl94c
-    nodes: 1
-    tasks_per_node: 1
-    cpus_per_task: ${resources.cpus_per_task}
-    mem_gb: ${resources.mem_gb}
-    timeout_min: ${resources.timeout_min}
-    gpus_per_node: 0
-    gpus_per_task: 0
-    name: dda-search
-    submitit_folder: ${paths.output_dir}_submitit/%j
-    setup:
-      - export SLURM_CPU_BIND=none
+  from_stage: inference
+  only_stage: null
+  hardware:
+    gpu_partition: p.hpcl91
+    cpu_partition: p.hpcl94c
+  stages:
+    inference:
+      launcher:
+        partition: ${workflow.hardware.gpu_partition}
+        timeout_min: 300
+        cpus_per_task: 10
+        gpus_per_node: 1
+        gpus_per_task: 1
+        mem_gb: 120
+        name: alphanovo-inference
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        array_parallelism: 4
+    extend_fasta:
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 60
+        cpus_per_task: 1
+        gpus_per_node: 0
+        gpus_per_task: 0
+        mem_gb: 16
+        name: extend-fasta
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+    search:
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        nodes: 1
+        tasks_per_node: 1
+        cpus_per_task: 32
+        mem_gb: 64
+        timeout_min: 240
+        gpus_per_node: 0
+        gpus_per_task: 0
+        name: msfragger-search
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+        setup:
+          - export SLURM_CPU_BIND=none
+    analysis:
+      launcher:
+        partition: ${workflow.hardware.cpu_partition}
+        timeout_min: 30
+        cpus_per_task: 1
+        gpus_per_node: 0
+        gpus_per_task: 0
+        mem_gb: 16
+        name: dda-analysis
+        submitit_folder: ${paths.output_dir}/logs/submitit/%j
 
 hydra:
   run:

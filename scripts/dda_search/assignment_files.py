@@ -16,11 +16,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from experiments.metaproteomics_explorations import file_relations as relations
+from alphanovo.constants.search import CACHE_BYTES, DEFAULT_MEMORY_BYTES, IPC_BATCH_BYTES
+from alphanovo.utils import relations
 
-DEFAULT_MEMORY_BYTES = 2 * 1024**3
-IPC_BATCH_BYTES = 4 * 1024**2
-CACHE_BYTES = 1024**3
 KEY = "ownership_lookup_key"
 GROUP_SCHEMA = pa.schema([("digest", pa.uint64()), ("start", pa.int64()), ("stop", pa.int64())])
 METADATA_FIELDS = ("previous", "following", "ntt", "nmc")

@@ -1,6 +1,5 @@
 """Private FragPipe runtimes and acquisition staging."""
 
-import json
 import os
 import re
 import shutil
@@ -9,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 COPY_CHUNK_BYTES = 8 * 1024 * 1024
-EXECUTION_LINE = re.compile(r"^([ \t]*([^=\r\n]+?)[ \t]*=)[^\r\n]*", re.MULTILINE)
+WORKFLOW_SETTING_PATTERN = re.compile(r"^([ \t]*([^=\r\n]+?)[ \t]*=)[^\r\n]*", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -55,21 +54,6 @@ def prepare_fragpipe_tools(tools: Path, adapter: Path, stage: Path) -> Path:
     for tool in sorted(tools.iterdir()):
         if tool.match("MSFragger*.jar"):
             continue
-        if tool.name in {"msfragger_pep_split.py", "msfragger_pep_split.pyz"}:
-            configuration = view / (tool.name + ".json")
-            paths = {"installed_splitter": str(tool.resolve())}
-            with configuration.open("x") as handle:
-                json.dump(paths, handle, indent=2, sort_keys=True)
-                handle.write("\n")
-            source_root = Path(__file__).resolve().parents[2]
-            with (view / tool.name).open("x") as handle:
-                handle.write(
-                    "import sys\nfrom pathlib import Path\n"
-                    f"sys.path.insert(0, {str(source_root)!r})\n"
-                    "from scripts.dda_search.splitter import run_splitter\n"
-                    f"run_splitter(Path({str(configuration)!r}))\n"
-                )
-            continue
         (view / tool.name).symlink_to(tool.resolve(), target_is_directory=tool.is_dir())
     (view / "MSFragger-4.1.jar").symlink_to(adapter.resolve(strict=True))
     return view
@@ -112,7 +96,7 @@ def fragpipe_command(runtime: FragPipeRuntime, adapter: Path, workflow: Path, ma
 
 
 def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path | None = None) -> dict[str, str]:
-    """Give the search its own Java home directory, temporary files and index proofs.
+    """Configure Java and temporary files for a FragPipe search.
 
     Parameters
     ----------
@@ -120,7 +104,7 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
         Installed JDK root and existing private search workspace.
     temporary_root : pathlib.Path or None, optional
         Private execution directory for temporary files. Defaults to the search
-        workspace; Java home and index proofs always remain in that workspace.
+        workspace.
 
     Returns
     -------
@@ -134,8 +118,6 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
     home.mkdir(mode=0o700, exist_ok=False)
     temporary.mkdir(mode=0o700, exist_ok=False)
     environment = os.environ.copy()
-    environment.pop("ALPHANOVO_DDA_SEARCH_PHASE_ONLY", None)
-    environment.pop("ALPHANOVO_INTACT_MERGE_PENDING", None)
     environment["JAVA_HOME"] = str(java_home)
     environment["PATH"] = os.pathsep.join((str(java_home / "bin"), environment["PATH"]))
     options = environment.get("JAVA_OPTS", "")
@@ -143,10 +125,6 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
     jdk_options = environment.get("JDK_JAVA_OPTIONS", "")
     environment["JDK_JAVA_OPTIONS"] = f'{jdk_options} -Djava.io.tmpdir="{temporary}"'.strip()
     environment["TMPDIR"] = str(temporary)
-    environment["ALPHANOVO_INTACT_PROOF_ROOT"] = str(stage / "intact_indices")
-    environment["ALPHANOVO_DDA_PYTHON"] = sys.executable
-    source_root = str(Path(__file__).resolve().parents[2])
-    environment["PYTHONPATH"] = os.pathsep.join((source_root, environment.get("PYTHONPATH", "")))
     return environment
 
 
@@ -169,7 +147,7 @@ def execution_phases(command: list[str], workflow: Path, stage: Path) -> list[di
     with workflow.open(newline="", encoding="utf-8") as handle:
         contents = handle.read()
     flags = {}
-    for match in EXECUTION_LINE.finditer(contents):
+    for match in WORKFLOW_SETTING_PATTERN.finditer(contents):
         key = match[2].strip()
         if ".run-" in key or ".run_" in key or key.startswith("run-"):
             if key in flags:
@@ -186,7 +164,7 @@ def execution_phases(command: list[str], workflow: Path, stage: Path) -> list[di
         definitions.append(("confidence", "confidence.workflow", flags | {"msfragger.run-msfragger": "false"}))
     phases = []
     for phase, filename, values in definitions:
-        rewritten = EXECUTION_LINE.sub(
+        rewritten = WORKFLOW_SETTING_PATTERN.sub(
             lambda match: match[1] + values[match[2].strip()] if match[2].strip() in values else match[0], contents
         )
         destination = stage / filename
@@ -212,7 +190,7 @@ def read_fragpipe_manifest(path: Path) -> list[Path]:
         Absolute existing DDA acquisition paths, in manifest order.
     """
     files = []
-    basenames, acquisitions = set(), set()
+    basenames = set()
     with path.open(newline="", encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
             row = line.rstrip("\r\n").split("\t")
@@ -223,10 +201,9 @@ def read_fragpipe_manifest(path: Path) -> list[Path]:
                 raise ValueError(f"{path}:{number}: acquisition path must be absolute")
             if not raw.is_file():
                 raise FileNotFoundError(f"{path}:{number}: require an existing regular acquisition file: {raw}")
-            if raw.stem in basenames or raw.resolve() in acquisitions:
+            if raw.stem in basenames:
                 raise ValueError(f"{path}:{number}: acquisition basenames must be unique: {raw.stem}")
             basenames.add(raw.stem)
-            acquisitions.add(raw.resolve())
             files.append(raw.resolve())
     if not files:
         raise ValueError("DDA acquisition manifest is empty")

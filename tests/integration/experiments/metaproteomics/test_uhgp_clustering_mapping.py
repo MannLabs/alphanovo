@@ -15,9 +15,6 @@ def frozen_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.
     monkeypatch.setenv("SLURM_JOB_ID", "test")
     population = tmp_path / "population"
     population.mkdir()
-    proof = tmp_path / "mapping_validation"
-    proof.mkdir()
-    (proof / "COMPLETE.json").write_text(json.dumps({"complete": True}))
     baseline = tmp_path / "searched.faa"
     baseline_proteins = [("microbial", "AAAAAAAK"), ("unmatched", "GGGG"), ("human", "PEPTIDEK")]
     baseline.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in baseline_proteins))

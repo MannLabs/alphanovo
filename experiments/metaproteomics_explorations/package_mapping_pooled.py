@@ -1,4 +1,11 @@
-"""Annotate every accepted PSM and build its complete package-mapping graph."""
+"""Prepare reference searches from all accepted peptide-spectrum matches.
+
+Inputs are accepted search reports and their original mzML acquisitions.
+Identified peptides are matched back to their measured fragments to mark
+resolved and unresolved residue order. The output keeps every accepted spectrum,
+its peptide/modifications and the reference searches derived from it. Shared
+searches are stored once while preserving links to all contributing spectra.
+"""
 
 import csv
 import importlib.metadata
@@ -11,6 +18,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from itertools import batched
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,10 +29,9 @@ import pyarrow.parquet as pq
 from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils import peptides
+from alphanovo.utils import peptides, relations
 from alphanovo.utils.entrapment import passes_percolator_probability
-from experiments.metaproteomics_explorations import file_relations as files
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
 from experiments.metaproteomics_explorations.mapping_contract import ACCEPTANCE
@@ -95,8 +102,8 @@ def _write_memberships(output: Path, runs: list[str], per_run: dict, cohort: dic
                     "appended": norm in members["appended"]["members"],
                 }
 
-    files.write_rows(evidence_path, MEMBERSHIP_SCHEMA, evidence_rows())
-    files.write_rows(
+    relations.write_rows(evidence_path, MEMBERSHIP_SCHEMA, evidence_rows())
+    relations.write_rows(
         query_path,
         QUERY_SCHEMA,
         (
@@ -123,10 +130,46 @@ def _worker_init(counter: Synchronized, cpus: list[int]) -> None:
     pa.set_io_thread_count(1)
 
 
-def _accepted_rows(  # noqa: C901 -- validate independent accepted-spectrum fields
-    path: Path, run: str, counts: dict, members: dict
-) -> Iterator[dict]:
-    """Translate a split pooled PSM stream into annotation rows."""
+def _spectrum_identity(row: dict, run: str, location: str) -> tuple[int, int]:
+    parts = row["Spectrum"].rsplit(".", 3)
+    if len(parts) != 4 or parts[0] != run:
+        raise ValueError(f"{location}: Spectrum does not identify run {run}")
+    scan, scan_again, charge = map(int, parts[1:])
+    if scan <= 0 or scan != scan_again or charge != int(row["Charge"]) or charge <= 0:
+        raise ValueError(f"{location}: scan/charge identity mismatch")
+    return scan, charge
+
+
+def _peptide_sequence(row: dict, location: str) -> tuple[str, str]:
+    sequence = row["Peptide"]
+    if not 7 <= len(sequence) <= 50 or len(sequence) != int(row["Peptide Length"]):
+        raise ValueError(f"{location}: invalid peptide length")
+    if set(sequence) - evidence.RESIDUE_MASS_UNITS.keys():
+        raise ValueError(f"{location}: unsupported peptide residue")
+    return sequence, peptides.normalize_peptide_sequence(sequence)
+
+
+def _mass_measurements(row: dict, location: str) -> dict:
+    observed_mass_da = float(row["Calibrated Observed Mass"])
+    calculated_mass_da = float(row["Calculated Peptide Mass"])
+    precursor_mz = float(row["Observed M/Z"])
+    retention_minutes = float(row["Retention"]) / 60
+    if (
+        any(not math.isfinite(value) or value <= 0 for value in (observed_mass_da, calculated_mass_da, precursor_mz))
+        or not math.isfinite(retention_minutes)
+        or retention_minutes < 0
+    ):
+        raise ValueError(f"{location}: nonphysical mass, m/z, or retention value")
+    return {
+        "observed_neutral_mass": observed_mass_da,
+        "calculated_neutral_mass": calculated_mass_da,
+        "precursor_mz": precursor_mz,
+        "rt": retention_minutes,
+    }
+
+
+def _accepted_rows(path: Path, run: str, counts: dict, members: dict) -> Iterator[dict]:
+    """Read accepted identifications for one acquisition from its search report."""
     csv.field_size_limit(sys.maxsize)
     seen = set()
     with path.open(encoding="utf-8", newline="") as stream:
@@ -135,45 +178,20 @@ def _accepted_rows(  # noqa: C901 -- validate independent accepted-spectrum fiel
         if missing:
             raise ValueError(f"{path}: missing annotation columns {sorted(missing)}")
         for line_number, row in enumerate(reader, 2):
+            location = f"{path}:{line_number}"
             source = _source_from_protein(row["Protein"])
             if source is None:
-                raise ValueError(f"{path}:{line_number}: split accepted PSM contains a decoy")
+                raise ValueError(f"{location}: split accepted PSM contains a decoy")
             if not passes_percolator_probability(row["Probability"]):
-                raise ValueError(f"{path}:{line_number}: split PSM fails the probability threshold")
+                raise ValueError(f"{location}: split PSM fails the probability threshold")
+            scan, charge = _spectrum_identity(row, run, location)
             spectrum = row["Spectrum"]
-            parts = spectrum.rsplit(".", 3)
-            if len(parts) != 4 or parts[0] != run:
-                raise ValueError(f"{path}:{line_number}: Spectrum does not identify run {run}")
-            scan, scan_again, charge = map(int, parts[1:])
-            if scan <= 0 or scan != scan_again or charge != int(row["Charge"]) or charge <= 0:
-                raise ValueError(f"{path}:{line_number}: scan/charge identity mismatch")
             if spectrum in seen:
-                raise ValueError(f"{path}:{line_number}: duplicate accepted Spectrum")
+                raise ValueError(f"{location}: duplicate accepted Spectrum")
             seen.add(spectrum)
-            sequence = row["Peptide"]
-            if not 7 <= len(sequence) <= 50 or len(sequence) != int(row["Peptide Length"]):
-                raise ValueError(f"{path}:{line_number}: invalid peptide length")
-            if set(sequence) - evidence.AA_UNITS.keys():
-                raise ValueError(f"{path}:{line_number}: unsupported peptide residue")
-            norm = peptides.normalize_peptide_sequence(sequence)
+            sequence, norm = _peptide_sequence(row, location)
             counts[source]["accepted"] += 1
             members[source].add(norm)
-            observed_mass = float(row["Calibrated Observed Mass"])
-            calculated_mass = float(row["Calculated Peptide Mass"])
-            precursor_mz = float(row["Observed M/Z"])
-            retention = float(row["Retention"]) / 60
-            values = {
-                "observed_neutral_mass": observed_mass,
-                "calculated_neutral_mass": calculated_mass,
-                "precursor_mz": precursor_mz,
-                "rt": retention,
-            }
-            if (
-                any(not math.isfinite(value) or value <= 0 for value in (observed_mass, calculated_mass, precursor_mz))
-                or not math.isfinite(retention)
-                or retention < 0
-            ):
-                raise ValueError(f"{path}:{line_number}: nonphysical mass, m/z, or retention value")
             yield {
                 "sample": run,
                 "source": source,
@@ -184,12 +202,54 @@ def _accepted_rows(  # noqa: C901 -- validate independent accepted-spectrum fiel
                 "sequence": sequence,
                 "norm": norm,
                 "_tmp_mods": row["Assigned Modifications"],
-                **values,
+                **_mass_measurements(row, location),
                 "protein_start": row["Protein Start"],
             }
 
 
-def _annotate_run(job: dict) -> dict:  # noqa: C901, PLR0915 -- bounded annotation and complete population validation
+def _annotate_psms(partial: Path, job: dict, counts: dict, members: dict) -> tuple[int, Counter]:
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
+    emitted = 0
+    last_progress = time.monotonic()
+    coverage = Counter()
+    with (
+        evidence.StrictIndexedMzML(job["mzml"], use_index=True, read_schema=False, iterative=True) as reader,
+        pq.ParquetWriter(partial, evidence.SPECTRUM_EVIDENCE_SCHEMA, compression="zstd") as writer,
+    ):
+        scans = evidence.native_index(reader)
+        accepted = _accepted_rows(Path(job["psm"]), job["sample"], counts, members)
+        for batch in batched(accepted, job["batch_size"], strict=False):
+            translated = list(evidence.translate_batch(list(batch), translator))
+            records, reads, peaks = evidence.annotate_batch(translated, reader, scans, job["profile"]["fragment_types"])
+            writer.write_table(pa.Table.from_pylist(records, schema=evidence.SPECTRUM_EVIDENCE_SCHEMA))
+            emitted += len(records)
+            coverage["spectrum_reads"] += reads
+            coverage["peak_reads"] += peaks
+            for record in records:
+                counts[record["source"]]["emitted"] += 1
+            now = time.monotonic()
+            if now - last_progress >= job["progress_seconds"]:
+                logger.info(
+                    "{}: annotated {:,} accepted PSMs on CPU {}",
+                    job["sample"],
+                    emitted,
+                    sorted(os.sched_getaffinity(0)),
+                )
+                last_progress = now
+    return emitted, coverage
+
+
+def _check_annotation_membership(job: dict, counts: dict, members: dict) -> None:
+    for source, source_counts in counts.items():
+        expected = job["memberships"][source]
+        if source_counts["accepted"] != expected["accepted"] or members[source] != set(expected["members"]):
+            raise ValueError(f"Annotated pooled membership differs from the streamed census: {job['sample']}/{source}")
+        if source_counts["emitted"] != source_counts["accepted"]:
+            raise ValueError(f"Annotation lost accepted observations: {job['sample']}/{source}")
+        source_counts["unique_normalized_peptides"] = len(members[source])
+
+
+def _annotate_run(job: dict) -> dict:
     run = job["sample"]
     started = time.perf_counter()
     output_path = Path(job["evidence_dir"]) / f"{run}.parquet"
@@ -198,59 +258,14 @@ def _annotate_run(job: dict) -> dict:  # noqa: C901, PLR0915 -- bounded annotati
         partial = Path(temporary) / f"{run}.parquet"
         if output_path.exists() or sidecar_path.exists():
             raise FileExistsError(f"Refusing to replace pooled evidence for {run}")
-        psm = job["psm"]
-        mzml = job["mzml"]
         counts = {source: {"accepted": 0, "emitted": 0} for source in ("catalogue", "appended")}
         members = {source: set() for source in counts}
-        translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
-        batch = []
-        emitted = 0
-        last_progress = time.monotonic()
-        coverage = Counter()
-        with evidence.StrictIndexedMzML(mzml, use_index=True, read_schema=False, iterative=True) as reader:
-            scans = evidence.native_index(reader)
-            with pq.ParquetWriter(partial, evidence.SCHEMA, compression="zstd") as writer:
-
-                def flush() -> None:
-                    nonlocal emitted, last_progress
-                    if not batch:
-                        return
-                    translated = list(evidence.translate_batch(batch, translator))
-                    records, reads, peaks = evidence.annotate_batch(
-                        translated, reader, scans, job["profile"]["fragment_types"]
-                    )
-                    writer.write_table(pa.Table.from_pylist(records, schema=evidence.SCHEMA))
-                    emitted += len(records)
-                    coverage["spectrum_reads"] += reads
-                    coverage["peak_reads"] += peaks
-                    for record in records:
-                        counts[record["source"]]["emitted"] += 1
-                    batch.clear()
-                    now = time.monotonic()
-                    if now - last_progress >= job["progress_seconds"]:
-                        logger.info(
-                            "{}: annotated {:,} accepted PSMs on CPU {}", run, emitted, sorted(os.sched_getaffinity(0))
-                        )
-                        last_progress = now
-
-                for row in _accepted_rows(Path(psm), run, counts, members):
-                    batch.append(row)
-                    if len(batch) >= job["batch_size"]:
-                        flush()
-                flush()
-        for source, source_counts in counts.items():
-            expected = job["memberships"][source]
-            if source_counts["accepted"] != expected["accepted"] or members[source] != set(expected["members"]):
-                raise ValueError(f"Annotated pooled membership differs from the streamed census: {run}/{source}")
-            if source_counts["emitted"] != source_counts["accepted"]:
-                raise ValueError(f"Annotation lost accepted observations: {run}/{source}")
-            source_counts.update(
-                unique_normalized_peptides=len(members[source]),
-            )
-        files._publish(partial, output_path, exclusive=True)
+        emitted, coverage = _annotate_psms(partial, job, counts, members)
+        _check_annotation_membership(job, counts, members)
+        relations._publish(partial, output_path, exclusive=True)
         payload = {
-            "schema": "anchor_mapping_evidence/v2",
-            "scientific_model": "spectrum_constrained_mass_intervals/v1",
+            "schema": "anchor_mapping_evidence",
+            "scientific_model": "spectrum_constrained_mass_intervals",
             "population": job["population"],
             "acceptance": ACCEPTANCE,
             "sample": run,
@@ -266,7 +281,7 @@ def _annotate_run(job: dict) -> dict:  # noqa: C901, PLR0915 -- bounded annotati
             "output": str(Path(output_path).resolve()),
         }
         try:
-            runner.write_json(sidecar_path, payload)
+            mapping_contract.write_json(sidecar_path, payload)
         except BaseException:
             output_path.unlink(missing_ok=True)
             raise
@@ -373,22 +388,24 @@ def _build_graph(  # noqa: PLR0913 -- explicit population and graph memory budge
     memory_gb: int,
 ) -> tuple[dict, dict, int, dict]:
     alphabet = Alphabet()
-    with queries.GraphBuilder(preparation, memory_gb=memory_gb) as graph:
+    with queries.PeptideQueryBuilder(preparation, memory_gb=memory_gb) as graph:
         for result in results:
             run = result["sample"]
             path = Path(result["evidence"])
             file_id = graph.add_file(result["evidence"])
             with pq.ParquetFile(path) as parquet:
                 offset = 0
-                for batch in parquet.iter_batches(batch_size=queries.BATCH_SIZE, columns=list(runner.EVIDENCE_FIELDS)):
+                for batch in parquet.iter_batches(
+                    batch_size=queries.EVIDENCE_BATCH_SIZE_ROWS, columns=list(mapping_contract.EVIDENCE_FIELDS)
+                ):
                     rows = batch.to_pylist()
                     for row in rows:
-                        runner.validate_evidence_row(row, run, profile)
+                        mapping_contract.validate_evidence_row(row, run, profile)
                     graph.ingest(file_id, [(offset + index, row) for index, row in enumerate(rows)], alphabet)
                     offset += len(rows)
                 if offset != parquet.metadata.num_rows:
                     raise ValueError(f"Evidence parquet was not completely consumed: {run}")
-        result = graph.finish(queries._Progress(progress_seconds))
+        result = graph.finish(queries.QueryPreparationProgress(progress_seconds))
     measured = result["population"]
     if measured["owners"] != population["accepted_psms"] or measured["norms"] != population["peptide_count"]:
         raise ValueError("Prepared owner population differs from the dynamically measured pooled census")

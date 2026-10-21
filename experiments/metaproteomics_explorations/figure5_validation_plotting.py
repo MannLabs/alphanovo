@@ -20,13 +20,13 @@ from experiments.metaproteomics_explorations import figure5_plotting as plotting
 from experiments.metaproteomics_explorations.manuscript import manuscript_style
 
 COLORS = plotting.COLORS | {"ink": "#252525"}
-PT = plot_settings.font_sizes["small"]
+BODY_FONT_SIZE_PT = plot_settings.font_sizes["small"]
 RECOVERY_LEGEND = [
     {"label": "Exact full-length recovery", "color": COLORS["primary"], "linestyle": "solid"},
     {"label": "Additional compatible-only support", "color": COLORS["compatible"], "linestyle": "solid"},
 ]
-SVG = "http://www.w3.org/2000/svg"
-XLINK = "http://www.w3.org/1999/xlink"
+SVG_NAMESPACE_URI = "http://www.w3.org/2000/svg"
+XLINK_NAMESPACE_URI = "http://www.w3.org/1999/xlink"
 LETTER_LAYOUT = (
     ("crossfit_design", "a", 0.025, 0.0),
     ("candidate_recovery", "b", 0.0, 1.5),
@@ -284,7 +284,7 @@ def _clustering_text(values: dict) -> tuple:
 
 
 def _draw_clustering(output: Path, table: pd.DataFrame) -> dict[str, dict]:
-    """Use measured text reserves and the smallest fitting frozen width preset."""
+    """Measure text space and use the smallest shared width that fits."""
     values = _population(table)
     eligible = values["eligible"]
     medium = plot_settings.font_sizes["medium"]
@@ -405,13 +405,13 @@ def _census_panel(  # noqa: PLR0913 -- explicit native geometry and complete pep
     width_mm: float,
 ) -> dict:
     """Draw labelled count bars against an explicit complete peptide population."""
-    line = plotting._text_extent_mm("Hg", PT, 1)[1]
+    line = plotting._text_extent_mm("Hg", BODY_FONT_SIZE_PT, 1)[1]
     gap, pad = line / 2, plot_settings.linewidths["small"] * 25.4 / 72
     title_size = plot_settings.font_sizes["large"]
     title_height = plotting._text_extent_mm(title, title_size, 1)[1]
     pitch = (len(series) + 0.8) * line
     footer = f"Counts (% of all {denominator:,} distinct AN+ peptides)"
-    note_height = plotting._text_extent_mm(note, PT, 1)[1]
+    note_height = plotting._text_extent_mm(note, BODY_FONT_SIZE_PT, 1)[1]
     height_mm = 2 * pad + title_height + gap + len(rows) * pitch + gap + note_height + line
     count_text = {}
     for row in rows:
@@ -419,8 +419,8 @@ def _census_panel(  # noqa: PLR0913 -- explicit native geometry and complete pep
             percent = 100 * row[name] / denominator
             share = f"{percent:.1f}%" if percent == 0 or percent >= 0.1 else f"{percent:.2g}%"
             count_text[row["category"], name] = f"{row[name]:,} ({share})"
-    label_width = max(plotting._text_extent_mm(row["display"], PT, 1)[0] for row in rows)
-    count_width = max(plotting._text_extent_mm(text, PT, 1)[0] for text in count_text.values())
+    label_width = max(plotting._text_extent_mm(row["display"], BODY_FONT_SIZE_PT, 1)[0] for row in rows)
+    count_width = max(plotting._text_extent_mm(text, BODY_FONT_SIZE_PT, 1)[0] for text in count_text.values())
     bar_start = label_width + gap
     bar_width = width_mm - 2 * pad - bar_start - count_width - gap
     if bar_width <= 0:
@@ -446,7 +446,7 @@ def _census_panel(  # noqa: PLR0913 -- explicit native geometry and complete pep
         ax.set_axis_off()
         for index, row in enumerate(rows):
             centre = (index + 0.5) * pitch
-            ax.text(0, centre, row["display"], va="center", fontsize=PT, color=COLORS["ink"])
+            ax.text(0, centre, row["display"], va="center", fontsize=BODY_FONT_SIZE_PT, color=COLORS["ink"])
             for offset, (name, color) in enumerate(series):
                 y = centre + (offset - (len(series) - 1) / 2) * line * 1.1
                 ax.barh(y, row[name] / maximum * bar_width, left=bar_start, height=line * 0.7, color=color)
@@ -456,7 +456,7 @@ def _census_panel(  # noqa: PLR0913 -- explicit native geometry and complete pep
                     count_text[row["category"], name],
                     ha="right",
                     va="center",
-                    fontsize=PT,
+                    fontsize=BODY_FONT_SIZE_PT,
                     color=COLORS["ink"],
                 )
         fig.text(
@@ -464,11 +464,11 @@ def _census_panel(  # noqa: PLR0913 -- explicit native geometry and complete pep
             (pad + line) / height_mm,
             note,
             va="bottom",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
             color=COLORS["ink"],
             linespacing=1,
         )
-        fig.text(pad / width_mm, pad / height_mm, footer, va="bottom", fontsize=PT, color=COLORS["ink"])
+        fig.text(pad / width_mm, pad / height_mm, footer, va="bottom", fontsize=BODY_FONT_SIZE_PT, color=COLORS["ink"])
         record = _save_rows(fig, output, stem, rows)
     return record | {"denominator": denominator, "series": [name for name, _ in series], "definition": note}
 
@@ -652,7 +652,7 @@ def _spectrum(example: dict, output: Path, colors: dict) -> dict:
             0.91,
             f"Scan {example['scan']} · precursor {example['precursor_mz']:.4f} m/z · charge {example['charge']}+",
             va="top",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
         )
         ax = fig.add_axes((0.09, 0.24, 0.87, 0.55))
         ax.vlines(peaks, 0, intensity, color=colors["neutral"], linewidth=plot_settings.linewidths["small"])
@@ -668,7 +668,7 @@ def _spectrum(example: dict, output: Path, colors: dict) -> dict:
             textcoords="axes fraction",
             ha="center",
             va="top",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
             color=colors["primary"],
             arrowprops=arrows,
         )
@@ -679,28 +679,28 @@ def _spectrum(example: dict, output: Path, colors: dict) -> dict:
             textcoords="axes fraction",
             ha="center",
             va="top",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
             color=colors["ink"],
             arrowprops=arrows,
         )
         ax.set(xlim=(min(0, peaks.min()), peaks.max() * 1.015), ylim=(-25, 145), yticks=[0, 100])
-        ax.set_xlabel("m/z", fontsize=PT, labelpad=1)
-        ax.set_ylabel("Relative intensity (%)", fontsize=PT, labelpad=1)
-        ax.tick_params(labelsize=PT, width=plot_settings.linewidths["small"], length=2, pad=1)
+        ax.set_xlabel("m/z", fontsize=BODY_FONT_SIZE_PT, labelpad=1)
+        ax.set_ylabel("Relative intensity (%)", fontsize=BODY_FONT_SIZE_PT, labelpad=1)
+        ax.tick_params(labelsize=BODY_FONT_SIZE_PT, width=plot_settings.linewidths["small"], length=2, pad=1)
         for spine in ax.spines.values():
             spine.set_linewidth(plot_settings.linewidths["small"])
         fig.text(
             0.006,
             0.065,
             "Measured fragment is a positive constraint, not a missing-peak argument.",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
             va="bottom",
         )
         fig.text(
             0.006,
             0.015,
             "Alternative position is hypothetical; precursor and baseline screen also apply.",
-            fontsize=PT,
+            fontsize=BODY_FONT_SIZE_PT,
             va="bottom",
         )
         checked = plotting._save(fig, output / "example_spectrum")
@@ -843,7 +843,11 @@ def _add_svg(destination: etree._Element, path: Path | BytesIO, x: float, y: flo
             node.attrib["id"] = identifiers[node.attrib["id"]]
         for name, value in list(node.attrib.items()):
             replaced = re.sub("url\\(#([^)]*)\\)", lambda match: "url(#" + identifiers[match.group(1)] + ")", value)
-            if name in ("href", "{" + XLINK + "}href") and replaced.startswith("#") and (replaced[1:] in identifiers):
+            if (
+                name in ("href", "{" + XLINK_NAMESPACE_URI + "}href")
+                and replaced.startswith("#")
+                and (replaced[1:] in identifiers)
+            ):
                 replaced = "#" + identifiers[replaced[1:]]
             node.attrib[name] = replaced
     source.attrib.update({"x": f"{x:.8f}", "y": f"{y:.8f}"})
@@ -864,8 +868,8 @@ def _assemble(panels: dict, output: Path, svg_renderer: Path, legend: dict) -> d
     if width / 72 * 25.4 > 183 or height / 72 * 25.4 > 170:
         raise ValueError("Supplementary composition exceeds publication dimensions")
     svg = etree.Element(
-        "{" + SVG + "}svg",
-        nsmap={None: SVG, "xlink": XLINK},
+        "{" + SVG_NAMESPACE_URI + "}svg",
+        nsmap={None: SVG_NAMESPACE_URI, "xlink": XLINK_NAMESPACE_URI},
         width=f"{width}pt",
         height=f"{height}pt",
         viewBox=f"0 0 {width} {height}",

@@ -1,15 +1,26 @@
-"""Run the Figure 5 raw-input analysis and its main figure and consolidated supplement."""
+"""Build Figure 5 from saved predictions, measured spectra and protein references.
+
+The configured steps select discovery peptides, run reference-only and expanded
+searches, count accepted matches, assign taxonomy, check held-out recovery and
+reference explanations, then draw the main figure and supplement. Large steps
+run inside SLURM jobs; the same configuration supplies their paths and resources.
+
+Run from the repository root::
+
+    uv run python -m experiments.metaproteomics_explorations.figure5_workflow --help
+"""
 
 import os
 import shlex
 import subprocess
-import sys
 from enum import StrEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import typer
 from loguru import logger
+from pyprojroot import find_root
 
 from experiments.metaproteomics_explorations import figure5_clustering as clustering
 from experiments.metaproteomics_explorations import figure5_inputs as inputs
@@ -23,7 +34,7 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 
 class Stage(StrEnum):
-    """Explicit execution boundaries for scoped retries in a fresh generation."""
+    """Processing steps that can run in separate SLURM jobs."""
 
     ALL = "all"
     PREPARE = "prepare"
@@ -35,7 +46,7 @@ class Stage(StrEnum):
 
 
 def allocation(config: dict) -> None:
-    """Reject heavy work outside an allocation or above its CPU/memory bounds."""
+    """Check that the requested CPUs and memory fit the current SLURM job."""
     if not os.environ.get("SLURM_JOB_ID"):
         raise ValueError("Run scientific stages inside SLURM; use the submit command from a login node")
     resources = config["resources"]
@@ -53,7 +64,7 @@ def _raw(config: dict) -> dict:
 
 
 def prepare(config: dict) -> None:
-    """Extract raw owners, screen complete references and prepare eleven batches."""
+    """Read saved predictions, select discovery peptides and prepare the searches."""
     raw = inputs.read_json(inputs.prepare_inputs(config))
     root = Path(config["output_root"])
     output = root / "sequence_preparation"
@@ -63,8 +74,7 @@ def prepare(config: dict) -> None:
 
 
 def search(config: dict, name: str | None = None) -> None:
-    """Run separate complete native search/rescoring populations sequentially."""
-    inputs.validate_search_resources(config, name)
+    """Run each selected database search and its confidence estimation."""
     prepared = inputs.read_json(Path(config["output_root"]) / "PREPARED.json")
     names = [row["name"] for row in prepared["searches"]]
     if name is not None:
@@ -77,7 +87,7 @@ def search(config: dict, name: str | None = None) -> None:
 
 
 def report(config: dict) -> None:
-    """Apply inclusive reported Probability >= 0.99 before report aggregation."""
+    """Count target peptide-spectrum matches with reported Probability >= 0.99."""
     root = Path(config["output_root"])
     prepared = inputs.read_json(root / "PREPARED.json")
     for row in prepared["searches"]:
@@ -86,7 +96,7 @@ def report(config: dict) -> None:
 
 
 def map_taxonomy(config: dict) -> None:
-    """Annotate qualifying owners and map every configured reference record."""
+    """Map accepted peptide matches to the configured protein references and taxa."""
     root = Path(config["output_root"])
     resources = config["resources"]
     output = root / "taxonomy"
@@ -109,14 +119,15 @@ def map_taxonomy(config: dict) -> None:
 
 
 def validate(config: dict) -> None:
-    """Recompute held-out recovery and pooled reference-clustering assessments."""
+    """Check held-out peptide recovery and reference explanations for AlphaNovo matches."""
     root = Path(config["output_root"])
+    screening.prepare_reference(config)
     validation.run_reinjection(config, root, output=root / "validation" / "reinjection")
     clustering.run(config, _raw(config), output=root / "validation" / "pooled")
 
 
 def render(config: dict) -> None:
-    """Render the main figure and consolidated supplement."""
+    """Draw the main figure and supplement from the completed result tables."""
     root = Path(config["output_root"])
     rendering.render(
         results_root=root / "reporting" / "summary",
@@ -134,10 +145,9 @@ def render(config: dict) -> None:
 
 
 def execute(config: dict, stage: Stage, *, search_name: str | None = None) -> None:
-    """Execute the explicit stage sequence with one bounded allocation."""
+    """Run the selected processing steps in the current allocation."""
     if stage != Stage.RENDER:
         allocation(config)
-    inputs.private_scratch(config)
     if search_name is not None and stage != Stage.SEARCH:
         raise ValueError("--search-name is valid only for --stage search")
     functions = {
@@ -149,12 +159,16 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None) -> No
         Stage.RENDER: render,
     }
     stages = list(functions) if stage == Stage.ALL else [stage]
-    for selected in stages:
-        logger.info("Figure 5 stage: {}", selected)
-        if selected == Stage.SEARCH:
-            search(config, search_name)
-        else:
-            functions[selected](config)
+    scratch = Path(config["scratch_root"])
+    scratch.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="figure5-", dir=scratch) as temporary:
+        configuration = {**config, "scratch_root": temporary}
+        for selected in stages:
+            logger.info("Figure 5 stage: {}", selected)
+            if selected == Stage.SEARCH:
+                search(configuration, search_name)
+            else:
+                functions[selected](configuration)
 
 
 @app.command("run")
@@ -164,7 +178,7 @@ def run_cli(
     search_name: Annotated[str | None, typer.Option()] = None,
     search_index: Annotated[int | None, typer.Option(min=0, max=10, hidden=True)] = None,
 ) -> None:
-    """Run raw inputs through finished figures, or one explicit retry boundary."""
+    """Run the analysis or one selected processing step."""
     configuration = inputs.load_config(config)
     if search_index is not None:
         if stage != Stage.SEARCH or search_name is not None:
@@ -176,7 +190,7 @@ def run_cli(
 
 @app.command("check")
 def check_cli(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Check raw paths, cohort ownership and resource limits without computation."""
+    """Check configured input paths, acquisition splits and requested resources."""
     configuration = inputs.load_config(config)
     populations = inputs.search_populations(inputs.read_cohort(Path(configuration["cohort"])))
     for population in populations:
@@ -192,19 +206,20 @@ def submit_cli(
     search_name: Annotated[str | None, typer.Option()] = None,
     search_parallelism: Annotated[int, typer.Option(min=1, max=11)] = 1,
 ) -> None:
-    """Submit one CPU allocation running the same explicit local stage sequence."""
+    """Submit the selected processing steps as a CPU SLURM job."""
     configuration = inputs.load_config(config)
     if search_name is not None and stage != Stage.SEARCH:
         raise ValueError("--search-name is valid only for --stage search")
     if search_parallelism != 1 and (stage != Stage.SEARCH or search_name is not None):
         raise ValueError("--search-parallelism requires stage search without --search-name")
-    if stage == Stage.SEARCH:
-        inputs.validate_search_resources(configuration, search_name)
     resources = configuration["resources"]
     logs = Path(configuration["output_root"]) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     command = [
-        sys.executable,
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
         "-m",
         "experiments.metaproteomics_explorations.figure5_workflow",
         "run",
@@ -224,8 +239,9 @@ def submit_cli(
         f"--mem={resources['memory_gb']}G",
         f"--time={resources['timeout_minutes']}",
         f"--partition={configuration['slurm']['partition']}",
+        f"--threads-per-core={configuration['slurm']['threads_per_core']}",
         f"--output={logs / '%j.log'}",
-        f"--chdir={Path(__file__).resolve().parents[2]}",
+        f"--chdir={find_root('pyproject.toml', start=Path(__file__).resolve().parent)}",
         "--job-name=figure5",
     ]
     if configuration["slurm"]["account"] is not None:

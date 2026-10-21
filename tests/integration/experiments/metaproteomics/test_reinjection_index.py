@@ -1,26 +1,17 @@
 """Sharding must preserve the complete reference domain and occurrence ownership."""
 
 import json
-import stat
-from dataclasses import asdict, replace
-from pathlib import Path
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from alphabase.constants.atom import MASS_PROTON
 
-from experiments.metaproteomics_explorations import file_relations, reference_files
 from experiments.metaproteomics_explorations import reinjection_index as index
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 
 
-@pytest.fixture(autouse=True)
-def close_readers():
-    yield
-    index._close_indexes()
-
-
-def fixture_index(tmp_path, shards, native_digest):
+def fixture_index(tmp_path, shards):
     reference = tmp_path / "reference.faa"
     reference.write_bytes(
         b">first description\nPEPTIDEK\n>second\nMPEPTIDEK\n>third\nPEPTLDEK\n>fourth\nPEPTIDEK\n>last\nPEPTIDEK\n"
@@ -35,24 +26,13 @@ def fixture_index(tmp_path, shards, native_digest):
         destination = root / "partitions" / str(shard)
         destination.mkdir(parents=True)
         database = destination / "reference.json"
-        coverage = index.build_partition(
+        index.build_partition(
             partition_manifest,
             shard,
             database,
             settings,
-            native_digest=native_digest(settings),
             memory_bytes=64 * 1024**2,
         )
-        value = {
-            "binding": {
-                "partitioning": str(partition_manifest),
-                "settings": asdict(settings),
-                "shard": shard,
-            },
-            "outputs": {"index": str(database)},
-            "coverage": coverage,
-        }
-        (destination / "COMPLETE.json").write_text(json.dumps(value))
     path = index.merge_partitions(partition_manifest, root, settings)
     names, sites, mass = screen._chemistry("PEPTIDEK", "", "", settings, protein_nterm=True)
     fragments = screen._fragments("PEPTIDEK", names, sites)
@@ -75,13 +55,14 @@ def fixture_index(tmp_path, shards, native_digest):
 
 
 @pytest.mark.parametrize("shards", [1, 2, 3, 7])
-def test_all_occurrences_and_terminal_clipping_survive_partitioning(tmp_path, shards, native_digest):
-    reference, path, observation, settings = fixture_index(tmp_path, shards, native_digest)
+def test_all_occurrences_and_terminal_clipping_survive_partitioning(tmp_path, shards):
+    reference, path, observation, settings = fixture_index(tmp_path, shards)
     serial = tmp_path / "serial.json"
-    screen.build_reference_index([reference], serial, settings, native_digest=native_digest(settings))
+    screen.build_reference_index([reference], serial, settings)
     with screen.ReferenceIndex(serial) as reader:
         expected = reader.screen(observation, settings, full_chemistry=True)
-    actual = index.screen_complete_reference(observation, path, settings)
+    with screen.ReferenceIndex(path) as reader:
+        actual = reader.screen(observation, settings, full_chemistry=True)
     assert actual["status"] == expected["status"] == "complete_hit"
     assert actual["package_status"] == expected["package_status"] == "complete_hit"
 
@@ -97,92 +78,10 @@ def test_all_occurrences_and_terminal_clipping_survive_partitioning(tmp_path, sh
         "0:last",
     }
     assert actual["coverage"]["reference_occurrences"] == expected["coverage"]["reference_occurrences"]
-    connections = tuple(index._opened(path).partitions)
-    index.finalize_reference(path)
-    for connection in connections:
-        with pytest.raises(ValueError, match="closed"):
-            list(connection.mass_rows(0, 10000))
-    assert index.merge_partitions(path.parent / "partitioning" / "PARTITIONS.json", path.parent, settings) == path
 
 
-def test_self_consistent_partial_manifest_cannot_report_reference_absence(tmp_path, native_digest):
-    _, path, observation, settings = fixture_index(tmp_path, 2, native_digest)
-    manifest = json.loads(path.read_text())
-    manifest["partitions"] = manifest["partitions"][:1]
-    for field in ("proteins", "occurrences"):
-        manifest[field] = manifest["partitions"][0]["metadata"][field]
-    path.write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match="do not cover"):
-        index.screen_complete_reference(observation, path, settings)
-
-
-def test_numeric_lookup_rejects_offsets_that_do_not_cover_actual_row_groups(tmp_path, native_digest):
-    _, path, _, _ = fixture_index(tmp_path, 1, native_digest)
-    lookup = json.loads(path.read_text())["partitions"][0]["metadata"]["lookups"]["mass"]
-    lookup["row_group_offsets"][0] = 1
-    with pytest.raises(ValueError, match="offsets"):
-        reference_files.NumericFile(lookup)
-
-
-@pytest.fixture
-def publication_reference(tmp_path):
-    reference = tmp_path / "publication_reference.faa"
-    reference.write_text(">reference\nMPEPTIDEK\n")
-    return reference
-
-
-def test_failed_durability_barrier_never_publishes_completed_index(
-    publication_reference, tmp_path, monkeypatch, native_digest
-):
-    destination = tmp_path / "failed.json"
-
-    def fail_sync(_descriptor):
-        raise OSError("durability barrier unavailable")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(file_relations.os, "fsync", fail_sync)
-        with pytest.raises(OSError):
-            screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
-    assert not destination.exists()
-
-
-def test_concurrent_publication_never_overwrites_another_index(
-    publication_reference, tmp_path, monkeypatch, native_digest
-):
-    competitor = tmp_path / "competitor.json"
-    screen.build_reference_index([publication_reference], competitor, native_digest=native_digest())
-    expected = competitor.read_bytes()
-    destination = tmp_path / "destination.json"
-    real_sync = file_relations.os.fsync
-
-    def publish_competitor(descriptor):
-        real_sync(descriptor)
-        destination.hardlink_to(competitor)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(file_relations.os, "fsync", publish_competitor)
-        with pytest.raises(FileExistsError):
-            screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
-    assert destination.read_bytes() == expected
-
-
-def test_index_byte_budget_failure_cannot_publish_reference_absence(publication_reference, tmp_path, native_digest):
-    complete = screen.build_reference_index(
-        [publication_reference], tmp_path / "complete.json", native_digest=native_digest()
-    )
-    destination = tmp_path / "over_budget.json"
-    with pytest.raises(MemoryError):
-        screen.build_reference_index(
-            [publication_reference],
-            destination,
-            native_digest=native_digest(),
-            max_index_bytes=min(Path(record).stat().st_size for record in complete["files"].values()),
-        )
-    assert not destination.exists()
-
-
-def test_reused_immutable_reader_keeps_precursors_and_fragments_owner_local(tmp_path, native_digest):
-    _, path, first, settings = fixture_index(tmp_path, 1, native_digest)
+def test_reused_immutable_reader_keeps_precursors_and_fragments_owner_local(tmp_path):
+    _, path, first, settings = fixture_index(tmp_path, 1)
     sequence = "GGGGGGGK"
     names, sites, mass = screen._chemistry(sequence, "", "", settings, protein_nterm=True)
     fragments = screen._fragments(sequence, names, sites)
@@ -208,12 +107,12 @@ def test_reused_immutable_reader_keeps_precursors_and_fragments_owner_local(tmp_
 
 
 @pytest.fixture
-def occurrence_prefilter_index(tmp_path, native_digest):
+def occurrence_prefilter_index(tmp_path):
     reference = tmp_path / "occurrences.faa"
     reference.write_text(">terminal\nPEPCIDEK\n>clipped\nMPEPCIDEK\n>internal\nAAAAAKPEPCIDEK\n>duplicate\nPEPCIDEK\n")
     destination = tmp_path / "occurrences.json"
     settings = screen.ScreenSettings()
-    screen.build_reference_index([reference], destination, settings, native_digest=native_digest(settings))
+    screen.build_reference_index([reference], destination, settings)
     return destination, settings
 
 
@@ -226,7 +125,7 @@ def test_fragment_prefilter_preserves_fixed_chemistry_and_all_allowed_occurrence
     sequence = "PEPCIDEK"
     mods, sites, mass = screen._chemistry(
         sequence,
-        screen.ACETYL if acetyl else "",
+        screen.ACETYLATION_MODIFICATION if acetyl else "",
         "0" if acetyl else "",
         settings,
         protein_nterm=True,
@@ -305,8 +204,8 @@ def test_fragment_prefilter_does_not_borrow_equal_mass_owners(occurrence_prefilt
     assert actual == []
 
 
-def test_expired_index_prefilter_cannot_certify_absence(tmp_path, native_digest):
-    _, path, observation, settings = fixture_index(tmp_path, 1, native_digest)
+def test_expired_index_prefilter_cannot_certify_absence(tmp_path):
+    _, path, observation, settings = fixture_index(tmp_path, 1)
     with screen.ReferenceIndex(path) as reader:
         result = reader.screen(observation, settings, deadline=float("-inf"))
     assert result["status"] == "incomplete"
@@ -315,9 +214,9 @@ def test_expired_index_prefilter_cannot_certify_absence(tmp_path, native_digest)
 
 @pytest.fixture(
     params=[
-        ("SAAAAAAK", screen.ACETYL, "0", True, "EAAAAAAK", "", ""),
-        ("M" + "A" * 24 + "K", screen.OXIDATION, "1", False, "F" + "A" * 24 + "K", "", ""),
-        ("F" + "A" * 24 + "K", "", "", False, "M" + "A" * 24 + "K", screen.OXIDATION, "1"),
+        ("SAAAAAAK", screen.ACETYLATION_MODIFICATION, "0", True, "EAAAAAAK", "", ""),
+        ("M" + "A" * 24 + "K", screen.OXIDATION_MODIFICATION, "1", False, "F" + "A" * 24 + "K", "", ""),
+        ("F" + "A" * 24 + "K", "", "", False, "M" + "A" * 24 + "K", screen.OXIDATION_MODIFICATION, "1"),
     ],
     ids=["acetyl_source", "oxidized_source", "oxidized_reference"],
 )
@@ -357,7 +256,7 @@ def test_full_chemistry_preserves_bridges_outside_backbone_rewrites(chemical_bri
 
 
 @pytest.mark.parametrize("charge", [2, 5])
-def test_index_full_chemistry_matches_direct_occurrence_witnesses(chemical_bridge, tmp_path, charge, native_digest):
+def test_index_full_chemistry_matches_direct_occurrence_witnesses(chemical_bridge, tmp_path, charge):
     observation, forms, settings, expected = chemical_bridge
     mass = screen._chemistry(
         observation.sequence, observation.mods, observation.mod_sites, settings, protein_nterm=observation.protein_nterm
@@ -366,7 +265,7 @@ def test_index_full_chemistry_matches_direct_occurrence_witnesses(chemical_bridg
     reference = tmp_path / "chemical.faa"
     reference.write_text(f">target\n{expected[0]}\n")
     database = tmp_path / "chemical.json"
-    screen.build_reference_index([reference], database, settings, native_digest=native_digest(settings))
+    screen.build_reference_index([reference], database, settings)
     direct = screen.screen_complete_pairwise(
         observation,
         [replace(form, reference_id="0:target") for form in forms],
@@ -377,32 +276,3 @@ def test_index_full_chemistry_matches_direct_occurrence_witnesses(chemical_bridg
     assert actual["status"] == direct["status"] == "complete_hit"
     assert actual["witnesses"] == direct["witnesses"]
     assert actual["package_status"] == direct["package_status"] == "complete_no_hit"
-
-
-@pytest.mark.parametrize("barrier", ["directory_sync", "private_cleanup"])
-def test_post_link_failure_removes_only_owned_publication(
-    publication_reference, tmp_path, monkeypatch, barrier, native_digest
-):
-    destination = tmp_path / "uncommitted.json"
-    real_sync = file_relations.os.fsync
-
-    def sync(descriptor):
-        if stat.S_ISDIR(file_relations.os.fstat(descriptor).st_mode):
-            raise OSError("directory durability unavailable")
-        real_sync(descriptor)
-
-    real_cleanup = reference_files.tempfile.TemporaryDirectory.cleanup
-
-    def fail_cleanup(temporary):
-        real_cleanup(temporary)
-        if Path(temporary.name).name.startswith("metaproteomics-reference-"):
-            raise OSError("private cleanup unavailable")
-
-    with monkeypatch.context() as patch:
-        if barrier == "directory_sync":
-            patch.setattr(file_relations.os, "fsync", sync)
-        else:
-            patch.setattr(reference_files.tempfile.TemporaryDirectory, "cleanup", fail_cleanup)
-        with pytest.raises(OSError):
-            screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
-    assert not destination.exists()

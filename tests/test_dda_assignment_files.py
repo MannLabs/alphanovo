@@ -10,6 +10,7 @@ from threading import Barrier
 import pyarrow as pa
 import pytest
 
+from alphanovo.constants.search import CACHE_BYTES
 from scripts.dda_search import assignment_files, protein_assignments
 
 INDEX_SCHEMA = pa.schema([("form", pa.string()), ("protein", pa.string())])
@@ -375,8 +376,8 @@ def test_inventory_readers_reuse_independent_thread_lifetimes(tmp_path):
         assert len({record[0] for record in results}) == 2
         assert [record[1] for record in results] == [["f"], ["f"]]
         assert len(readers.readers) == 2
-        assert all(reader.cache_budget.limit == assignment_files.CACHE_BYTES // 2 for reader in readers.readers)
-        assert sum(reader.cache_budget.peak for reader in readers.readers) <= assignment_files.CACHE_BYTES
+        assert all(reader.cache_budget.limit == CACHE_BYTES // 2 for reader in readers.readers)
+        assert sum(reader.cache_budget.peak for reader in readers.readers) <= CACHE_BYTES
     assert all(reader.closed for reader in readers.readers)
     assert all(reader.cache_budget.used == 0 for reader in readers.readers)
     with pytest.raises(ValueError, match="phase is closed"):

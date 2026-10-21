@@ -1,4 +1,4 @@
-"""Semantic coverage and resume regressions for the public package scan."""
+"""Check peptide matches, reference coverage and resuming completed scans."""
 
 import json
 import subprocess
@@ -14,7 +14,7 @@ from experiments.metaproteomics_explorations import isobaric_taxonomy
 from experiments.metaproteomics_explorations import mapping_contract as runner
 from experiments.metaproteomics_explorations import package_mapping_scan as scanner
 from experiments.metaproteomics_explorations import package_mapping_shared as shared
-from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY
+from experiments.metaproteomics_explorations.package_mapping_queries import POLICY, SEQUENCE_MATCHING_RELATION
 
 
 @pytest.fixture
@@ -67,9 +67,9 @@ def prepared(tmp_path: Path) -> Path:
     runner.write_json(
         directory / "PREPARATION.json",
         {
-            "schema": "package_mapping_preparation/v1",
+            "schema": "package_mapping_preparation",
             "complete": True,
-            "scientific_model": MODEL,
+            "scientific_model": SEQUENCE_MATCHING_RELATION,
             "policy": POLICY,
             "files": {"queries.parquet": str(query_path)},
             "references": references,
@@ -109,9 +109,9 @@ def test_rejects_unsearchable_sequence_query(prepared: Path) -> None:
         scanner.query_coverage(path)
 
 
-@pytest.mark.parametrize("batch_size", [2, scanner._ROW_BATCH])
+@pytest.mark.parametrize("batch_size", [2, scanner.QUERY_BATCH_SIZE_QUERIES])
 def test_query_coverage_preserves_canonical_rows_and_kind_filter(prepared: Path, monkeypatch, batch_size: int) -> None:
-    monkeypatch.setattr(scanner, "_ROW_BATCH", batch_size)
+    monkeypatch.setattr(scanner, "QUERY_BATCH_SIZE_QUERIES", batch_size)
     path = prepared / "queries.parquet"
     assert scanner.query_coverage(path)["counts"] == {
         "total": 8,
@@ -128,7 +128,7 @@ def test_query_coverage_preserves_canonical_rows_and_kind_filter(prepared: Path,
 
 
 def test_query_coverage_counts_unsearchable_bags(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(scanner, "_ROW_BATCH", 2)
+    monkeypatch.setattr(scanner, "QUERY_BATCH_SIZE_QUERIES", 2)
     rows = [
         (1, "sequence", "ACDE", True),
         (2, "bag", 'A[é]"\\\n\t\x01', False),
@@ -186,14 +186,7 @@ def test_all_records_survive_partitions_chunks_and_shared_indices(prepared: Path
         (4, "il"),
     }
     assert partitioned["complete"]
-    index = runner.read_json(partitioned["shared_execution"]["index"])
-    assert {shard["index_owner_pid"] for shard in partitioned["shards"]} == {index["owner_pid"]}
-    assert index["owner_pid"] not in {shard["pid"] for shard in partitioned["shards"]}
-    assert partitioned["cpu"]["workers"] == 2
-    assert index["native_threads"] == 1
     plan = partitioned["memory_plan"]
-    assert plan == index["memory_plan"] == runner.read_json(tmp_path / "partitioned/WORK.json")["memory_plan"]
-    assert all(shard["memory_plan"] == plan for shard in partitioned["shards"])
     assert plan["chunk_residues"] <= plan["max_record_residues"]
     assert whole["chunk_residues"] < whole["memory_plan"]["requested_chunk_residues"]
     assert plan["index_construction_bound_bytes"] <= plan["index_owner_bytes"]
@@ -242,7 +235,6 @@ def test_probe_and_orphan_shards_never_claim_complete_coverage(prepared: Path, t
     assert resumed["complete"]
     assert resumed["resumed_partitions"] == len(completed["shards"])
     assert [shard["output"] for shard in resumed["shards"]] == [shard["output"] for shard in completed["shards"]]
-    assert resumed["shared_indices"] == completed["shared_indices"]
     for reference in scanner.REFERENCES:
         assert _hits(resumed, reference) == _hits(completed, reference)
     # A later subset invocation must not relabel itself complete based on prior work.
@@ -275,17 +267,6 @@ def test_matching_uniref_requires_full_header_taxonomy(prepared: Path, tmp_path:
     assert "TaxID=0" in error
     assert not runner.read_json(output / "SCAN.json")["complete"]
     assert not scanner._paths(output, "uniref100", 0)[1].exists()
-
-
-def test_resume_rejects_changed_shared_index(prepared: Path, tmp_path: Path) -> None:
-    output = tmp_path / "scan"
-    complete = shared.scan(prepared, output, workers=1, memory_gb=4, partitions=1)
-    index_path = Path(complete["shared_indices"][0])
-    index = runner.read_json(index_path)
-    index["sequence_queries"] -= 1
-    runner.write_json(index_path, index)
-    with pytest.raises(ValueError):
-        shared.scan(prepared, output, workers=1, memory_gb=4, partitions=1)
 
 
 @pytest.mark.parametrize("failure", ["index", "protein", "header"])

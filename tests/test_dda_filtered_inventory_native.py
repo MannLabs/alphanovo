@@ -1,4 +1,4 @@
-"""Prove filtered exports retain exact native chemistry and every source occurrence."""
+"""Match searched chemistry and complete peptide sources in filtered exports."""
 
 import json
 import subprocess
@@ -10,7 +10,9 @@ from lxml import etree
 
 from scripts.dda_search import protein_assignments
 from tests import test_dda_assignment_join as join_tests
-from tests import test_metaproteomics_intact_msfragger as native_tests
+from tests.integration.experiments.metaproteomics import (
+    test_metaproteomics_intact_msfragger as native_tests,
+)
 
 native_runtime = native_tests.native_runtime
 authentic_cases = join_tests.authentic_cases
@@ -44,7 +46,9 @@ def test_filtered_export_is_exact_native_subset_with_complete_owner_arrays(tmp_p
     assert result.returncode == 0, result.stdout + result.stderr
     forms = [json.loads(line) for line in complete.read_text().splitlines()]
     keys = {
-        protein_assignments._key(form["sequence"], acetyl=form["acetyl"], oxidation=form["oxidation_sites"])
+        protein_assignments._peptide_form_key(
+            form["sequence"], acetyl=form["acetyl"], oxidation=form["oxidation_sites"]
+        )
         for form in forms
         if form["sequence"].replace("I", "L") == "MMACDLLLK"
     }
@@ -58,7 +62,10 @@ def test_filtered_export_is_exact_native_subset_with_complete_owner_arrays(tmp_p
     expected = [
         form
         for form in forms
-        if protein_assignments._key(form["sequence"], acetyl=form["acetyl"], oxidation=form["oxidation_sites"]) in keys
+        if protein_assignments._peptide_form_key(
+            form["sequence"], acetyl=form["acetyl"], oxidation=form["oxidation_sites"]
+        )
+        in keys
     ]
     actual = [json.loads(line) for line in output.read_text().splitlines()]
     assert actual == expected
@@ -76,16 +83,10 @@ def test_filtered_export_is_exact_native_subset_with_complete_owner_arrays(tmp_p
         assert {native_tests.AN_ID, f"rev_{native_tests.AN_ID}", "reference_nterm", "reference_shared"} <= owners
         assert "a|alphanovo_substring" not in owners
         assert {owner["start0"] for owner in occurrences if owner["protein_id"] == "reference_repeated"} == {0, 9}
-    audit = json.loads(output.with_name(output.name + ".audit.json").read_text())
-    assert audit["counts"]["unique_forms"] == len(forms)
-    assert audit["exported_forms"] == len(actual)
-    assert audit["exported_occurrences"] == sum(len(form["occurrences"]) for form in actual)
-    assert audit["requests"] == str((requests).resolve())
-    assert audit["requested_forms"] == len(keys)
 
 
 @pytest.mark.parametrize("request_text", ["", '["AAAAAAAA",false,[]]\n'])
-def test_empty_filtered_export_still_certifies_full_native_census(tmp_path, native_runtime, request_text):
+def test_empty_filtered_export_does_not_create_matching_forms(tmp_path, native_runtime, request_text):
     parameters = native_tests._inputs(tmp_path, [("reference", "MMPEPTIDER")])
     complete, output, requests = (tmp_path / name for name in ("complete.jsonl", "filtered.jsonl", "requests.jsonl"))
     result = _export(native_runtime, parameters, complete)
@@ -94,9 +95,6 @@ def test_empty_filtered_export_still_certifies_full_native_census(tmp_path, nati
     result = _export(native_runtime, parameters, output, requests)
     assert result.returncode == 0, result.stdout + result.stderr
     assert output.read_bytes() == b""
-    audit = json.loads(output.with_name(output.name + ".audit.json").read_text())
-    assert audit["counts"]["unique_forms"] == len(complete.read_text().splitlines()) > 0
-    assert audit["exported_forms"] == 0
 
 
 @pytest.mark.parametrize(
@@ -111,19 +109,19 @@ def test_empty_filtered_export_still_certifies_full_native_census(tmp_path, nati
         '["MMPEPTLDER",false,[]]\n["MMPEPTLDER",false,[]]\n',
     ],
 )
-def test_invalid_filter_fails_before_certifying_absence(tmp_path, native_runtime, request_text):
+def test_invalid_peptide_or_modification_requests_fail(tmp_path, native_runtime, request_text):
     parameters = native_tests._inputs(tmp_path, [("reference", "MMPEPTIDER")])
     output, requests = tmp_path / "filtered.jsonl", tmp_path / "requests.jsonl"
     requests.write_text(request_text)
     result = _export(native_runtime, parameters, output, requests)
     assert result.returncode != 0
-    assert not output.with_name(output.name + ".audit.json").exists()
+    assert not output.exists()
 
 
 def test_parallel_inventory_preserves_native_populations_and_restores_whole_an_owners(
     tmp_path, native_runtime, authentic_cases, monkeypatch
 ):
-    monkeypatch.setattr(protein_assignments, "CHUNK_BYTES", 128)
+    monkeypatch.setattr(protein_assignments, "FASTA_CHUNK_BYTES", 128)
     entries = [
         *join_tests._native_parents(authentic_cases),
         ("a|alphanovo_restored", "NGAGEGK"),
@@ -136,7 +134,7 @@ def test_parallel_inventory_preserves_native_populations_and_restores_whole_an_o
         stage = tmp_path / f"workers-{workers}"
         parameters = native_tests._inputs(stage, entries, use_all_mods_in_first_search="0")
         raw = join_tests._raw_outputs(stage, authentic_cases)
-        proof = protein_assignments.normalize_native_outputs(
+        result = protein_assignments.normalize_native_outputs(
             parameters,
             adapter,
             java.parent.parent,
@@ -146,25 +144,16 @@ def test_parallel_inventory_preserves_native_populations_and_restores_whole_an_o
             inventory_heap_gb=2,
             inventory_native_threads=1,
         )
-        assert proof["rows_dropped"] == 0
-        assert len(proof["inventory"]["chunks"]) > 2
-        results.append((proof, [raw.with_suffix(suffix).read_bytes() for suffix in (".pin", ".pepXML")]))
+        assert len(result["inventory"]["chunks"]) > 2
+        results.append((result, [raw.with_suffix(suffix).read_bytes() for suffix in (".pin", ".pepXML")]))
     serial, parallel = (result[0] for result in results)
     assert results[0][1] == results[1][1]
-    assert (
-        Path(serial["inventory"]["offered_forms"]).read_bytes()
-        == Path(parallel["inventory"]["offered_forms"]).read_bytes()
-    )
     assert serial["requests"] == parallel["requests"]
     assert serial["label_counts"] == parallel["label_counts"]
     assert serial["rejected_owners"] == parallel["rejected_owners"]
     for baseline, accelerated in zip(serial["inventory"]["chunks"], parallel["inventory"]["chunks"], strict=True):
         assert baseline["counts"] == accelerated["counts"]
-    owners = {
-        row["protein"]
-        for line in Path(parallel["inventory"]["offered_forms"]).read_text().splitlines()
-        if (row := json.loads(line))["form"][0] == "NGAGEGK"
-    }
+    owners = join_tests.assignment_tests._pin(raw.with_suffix(".pin"))[5]["owners"]
     assert "a|alphanovo_restored" in owners
     assert "a|alphanovo_substring" not in owners
 
@@ -190,7 +179,7 @@ def test_parallel_acquisitions_preserve_complete_union_requests_and_exact_output
             _acquisition_outputs(stage, cases, name)
             for cases, name in ((authentic_cases, "first"), (authentic_cases[:2], "second"))
         ]
-        proof = protein_assignments.normalize_native_outputs(
+        result = protein_assignments.normalize_native_outputs(
             parameters,
             adapter,
             java.parent.parent,
@@ -201,7 +190,7 @@ def test_parallel_acquisitions_preserve_complete_union_requests_and_exact_output
             inventory_native_threads=1,
         )
         outputs = [raw.with_suffix(suffix).read_bytes() for raw in raw_files for suffix in (".pin", ".pepXML")]
-        results.append((proof, outputs))
+        results.append((result, outputs))
     serial, parallel = [value[0] for value in results]
     assert results[0][1] == results[1][1]
     assert serial["requests"] == parallel["requests"]
@@ -209,10 +198,6 @@ def test_parallel_acquisitions_preserve_complete_union_requests_and_exact_output
     assert serial["requests"]["pepxml_hits"] == 7
     assert serial["label_counts"] == parallel["label_counts"]
     assert serial["rejected_owners"] == parallel["rejected_owners"]
-    assert (
-        Path(serial["inventory"]["offered_forms"]).read_bytes()
-        == Path(parallel["inventory"]["offered_forms"]).read_bytes()
-    )
     assert [row["run"] for row in parallel["files"]] == ["first", "second"]
     assert parallel["profile"]["acquisition_workers"] == 2
     for first, second in zip(serial["files"], parallel["files"], strict=True):
@@ -256,5 +241,3 @@ def test_failed_acquisition_worker_preserves_every_original_native_file(
             inventory_native_threads=1,
         )
     assert all(path.read_bytes() == contents for path, contents in before.items())
-    assert not (tmp_path / "NATIVE_ASSIGNMENTS.json").exists()
-    assert not (tmp_path / "native_assignment_inventory.jsonl").exists()

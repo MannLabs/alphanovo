@@ -16,29 +16,31 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from pyteomics.auxiliary import HierarchicalOffsetIndex
 from pyteomics.mzml import PreIndexedMzML
 
+from alphanovo.constants.search import MASS_UNITS_PER_DA
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.mass_equivalent import AA_MASS
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from experiments.metaproteomics_explorations import mapping_contract
 
-SCALE = 1_000_000_000
-
-
-CAM = "Carbamidomethyl@C"
+CARBAMIDOMETHYL_MODIFICATION = "Carbamidomethyl@C"
 
 
-OXIDATION = "Oxidation@M"
+OXIDATION_MODIFICATION = "Oxidation@M"
 
 
-ACETYLATION = "Acetyl@Any_N-term"
+ACETYLATION_MODIFICATION = "Acetyl@Any_N-term"
 
 
-MOD_UNITS = {CAM: 57_021_460_000, OXIDATION: 15_994_900_000, ACETYLATION: 42_010_600_000}
+MODIFICATION_MASS_UNITS = {
+    CARBAMIDOMETHYL_MODIFICATION: 57_021_460_000,
+    OXIDATION_MODIFICATION: 15_994_900_000,
+    ACETYLATION_MODIFICATION: 42_010_600_000,
+}
 
 
-AA_UNITS = {aa: round(mass * SCALE) for aa, mass in AA_MASS.items()}
+RESIDUE_MASS_UNITS = {aa: round(mass * MASS_UNITS_PER_DA) for aa, mass in AA_MASS.items()}
 
 
-WATER_UNITS = round(MASS_H2O * SCALE)
+WATER_MASS_UNITS = round(MASS_H2O * MASS_UNITS_PER_DA)
 
 
 CALCULATED_MASS_TOLERANCE_DA = 0.001
@@ -61,19 +63,19 @@ PSM_COLUMNS = {
 }
 
 
-NATIVE_SCAN = re.compile(r"(?:^|\s)scan=(\d+)(?:\s|$)")
+NATIVE_SCAN_PATTERN = re.compile(r"(?:^|\s)scan=(\d+)(?:\s|$)")
 
 
-POSITIONAL_MOD = re.compile(r"(\d+)([A-Z])\(([+-]?\d+(?:\.\d+)?)\)")
+POSITIONAL_MODIFICATION_PATTERN = re.compile(r"(\d+)([A-Z])\(([+-]?\d+(?:\.\d+)?)\)")
 
 
-TERMINAL_MOD = re.compile(r"N-term\(([+-]?\d+(?:\.\d+)?)\)")
+TERMINAL_MODIFICATION_PATTERN = re.compile(r"N-term\(([+-]?\d+(?:\.\d+)?)\)")
 
 
-SCHEMA = pa.schema(runner.EVIDENCE_FIELDS)
+SPECTRUM_EVIDENCE_SCHEMA = pa.schema(mapping_contract.EVIDENCE_FIELDS)
 
 
-EXPECTED_PARAMS = {
+EXPECTED_SEARCH_PARAMETERS = {
     "precursor_mass_lower": "-20",
     "precursor_mass_upper": "20",
     "precursor_mass_units": "1",
@@ -127,7 +129,7 @@ def read_settings(path: Path | str) -> dict[str, str]:
 
 
 def _validate_effective_settings(params: dict[str, str], params_path: Path) -> None:
-    for key, expected in EXPECTED_PARAMS.items():
+    for key, expected in EXPECTED_SEARCH_PARAMETERS.items():
         if params.get(key) != expected:
             raise ValueError(f"Unsupported frozen search profile: {params_path}: {key}={params.get(key)!r}")
     for key, value in params.items():
@@ -139,12 +141,12 @@ def _validate_effective_settings(params: dict[str, str], params_path: Path) -> N
 
 def make_profile(settings: dict, fragment_types: list[str] | tuple[str, ...]) -> dict:
     return {
-        "mass_scale": SCALE,
-        "aa_mass_units": AA_UNITS,
-        "water_mass_units": WATER_UNITS,
-        "cam_mass_units": MOD_UNITS[CAM],
-        "oxidation_mass_units": MOD_UNITS[OXIDATION],
-        "acetylation_mass_units": MOD_UNITS[ACETYLATION],
+        "mass_scale": MASS_UNITS_PER_DA,
+        "aa_mass_units": RESIDUE_MASS_UNITS,
+        "water_mass_units": WATER_MASS_UNITS,
+        "cam_mass_units": MODIFICATION_MASS_UNITS[CARBAMIDOMETHYL_MODIFICATION],
+        "oxidation_mass_units": MODIFICATION_MASS_UNITS[OXIDATION_MODIFICATION],
+        "acetylation_mass_units": MODIFICATION_MASS_UNITS[ACETYLATION_MODIFICATION],
         "max_variable_mods": 3,
         "interval_tolerance_da": 0.02,
         "precursor_ppm": 20.0,
@@ -167,7 +169,7 @@ def _validate_raw_modifications(row: dict, sequence: str) -> None:
         raw = raw_modification.strip()
         if not raw:
             continue
-        match = POSITIONAL_MOD.fullmatch(raw)
+        match = POSITIONAL_MODIFICATION_PATTERN.fullmatch(raw)
         if match:
             site, aa, mass = int(match[1]), match[2], float(match[3])
             if not 1 <= site <= len(sequence) or sequence[site - 1] != aa:
@@ -176,7 +178,7 @@ def _validate_raw_modifications(row: dict, sequence: str) -> None:
             if expected is None or abs(mass - expected) > 0.0001:
                 raise ValueError(f"Unsupported assigned chemistry: {row['spectrum']}: {raw}")
         else:
-            terminal = TERMINAL_MOD.fullmatch(raw)
+            terminal = TERMINAL_MODIFICATION_PATTERN.fullmatch(raw)
             if not terminal or abs(float(terminal[1]) - 42.0106) > 0.0001:
                 raise ValueError(f"Unsupported terminal chemistry: {row['spectrum']}: {raw}")
 
@@ -184,9 +186,9 @@ def _validate_raw_modifications(row: dict, sequence: str) -> None:
 def _add_fixed_cam(sequence: str, assigned: dict[int, str]) -> None:
     for site, aa in enumerate(sequence, 1):
         if aa == "C":
-            if site in assigned and assigned[site] != CAM:
+            if site in assigned and assigned[site] != CARBAMIDOMETHYL_MODIFICATION:
                 raise ValueError(f"Conflicting fixed CAM at {site}")
-            assigned[site] = CAM
+            assigned[site] = CARBAMIDOMETHYL_MODIFICATION
 
 
 def _assigned_modifications(row: dict, sequence: str) -> dict[int, str]:
@@ -199,12 +201,12 @@ def _assigned_modifications(row: dict, sequence: str) -> dict[int, str]:
     for mod, site in zip(mods, sites, strict=True):
         if site in assigned:
             raise ValueError(f"Duplicate modification at site {site}: {row['spectrum']}")
-        if mod == CAM:
+        if mod == CARBAMIDOMETHYL_MODIFICATION:
             valid = 1 <= site <= len(sequence) and sequence[site - 1] == "C"
-        elif mod == OXIDATION:
+        elif mod == OXIDATION_MODIFICATION:
             valid = 1 <= site <= len(sequence) and sequence[site - 1] == "M"
             variable_count += 1
-        elif mod == ACETYLATION:
+        elif mod == ACETYLATION_MODIFICATION:
             # Query chemistry comes from the accepted peptidoform. Protein-terminal
             # eligibility is checked at each reference hit, not its exported primary assignment.
             valid = site == 0
@@ -221,7 +223,7 @@ def _assigned_modifications(row: dict, sequence: str) -> dict[int, str]:
 
 
 def _validate_mass_measurements(row: dict, residue_masses: list[int]) -> float:
-    reconstructed = (sum(residue_masses) + WATER_UNITS) / SCALE
+    reconstructed = (sum(residue_masses) + WATER_MASS_UNITS) / MASS_UNITS_PER_DA
     for name in ("observed_neutral_mass", "calculated_neutral_mass", "precursor_mz"):
         if not math.isfinite(row[name]) or row[name] <= 0:
             raise ValueError(f"Invalid {name}: {row['spectrum']}")
@@ -242,9 +244,9 @@ def translate_batch(rows: list[dict], translator: MSFraggerModificationTranslato
         ordered = sorted(assigned.items())
         row["mods"] = ";".join(mod for _, mod in ordered)
         row["mod_sites"] = ";".join(str(site) for site, _ in ordered)
-        residue_masses = [AA_UNITS[aa] for aa in sequence]
+        residue_masses = [RESIDUE_MASS_UNITS[aa] for aa in sequence]
         for site, mod in ordered:
-            residue_masses[max(0, site - 1)] += MOD_UNITS[mod]
+            residue_masses[max(0, site - 1)] += MODIFICATION_MASS_UNITS[mod]
         delta = _validate_mass_measurements(row, residue_masses)
         row["residue_mass_units"] = residue_masses
         row["mass_reconstruction_error_da"] = delta
@@ -254,7 +256,7 @@ def translate_batch(rows: list[dict], translator: MSFraggerModificationTranslato
 def native_index(reader: PreIndexedMzML) -> dict[int, str]:
     scans = {}
     for native_id in reader.default_index:
-        match = NATIVE_SCAN.search(native_id)
+        match = NATIVE_SCAN_PATTERN.search(native_id)
         if not match:
             raise ValueError(f"Unparseable native mzML spectrum ID: {native_id}")
         scan = int(match[1])
@@ -350,7 +352,7 @@ def annotate_batch(
         boundaries = [0] + [i + 1 for i, covered in enumerate(bonds) if covered] + [len(row["sequence"])]
         intervals = [row["norm"][a:b] for a, b in pairwise(boundaries)]
         masses = [sum(row["residue_mass_units"][a:b]) for a, b in pairwise(boundaries)]
-        record = {name: row[name] for name in SCHEMA.names if name in row}
+        record = {name: row[name] for name in SPECTRUM_EVIDENCE_SCHEMA.names if name in row}
         record.update(
             pattern=bag.to_string(), bond_mask=bonds, interval_sequences=intervals, interval_mass_units=masses
         )

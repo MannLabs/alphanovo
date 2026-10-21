@@ -91,7 +91,7 @@ def _plain(value: object) -> object:
 
 
 def _read_examples(path: Path) -> Iterator[dict]:
-    """Read full observation-owned candidates one at a time, after peptide aggregation."""
+    """Read candidate examples with their measured spectra, one at a time."""
     with path.open() as source:
         for line in source:
             yield json.loads(line)
@@ -206,7 +206,6 @@ def _write_summary_tables(  # noqa: PLR0913 -- explicit scientific inputs and st
     output: Path,
     peptides: pd.DataFrame,
     population: pd.DataFrame,
-    root: Path,
     spectral: dict,
 ) -> int:
     an_plus = int(population.accepted_an_plus.sum())
@@ -339,6 +338,7 @@ def run(root: Path = typer.Option(...)) -> None:
         ],
     )
     observations = pd.read_parquet(root / "spectra/observations.parquet")
+    observations = observations.loc[observations.norm.isin(peptides.index)].copy()
     local = pd.read_parquet(root / "spectra/local.parquet")
     eligible = set(peptides.index)
     _require(
@@ -347,10 +347,12 @@ def run(root: Path = typer.Option(...)) -> None:
     )
     expected_owners = {}
     for batch in pq.ParquetFile(root / "population/observations.parquet").iter_batches(
-        columns=["observation_id", "norm", "arm", "accepted"]
+        columns=["observation_id", "norm", "arm", "accepted", "appended_assignment"]
     ):
         table = batch.to_pandas()
-        accepted = table.loc[table.norm.isin(eligible) & table.arm.eq("AN+") & table.accepted]
+        accepted = table.loc[
+            table.norm.isin(eligible) & table.arm.eq("AN+") & table.accepted & table.appended_assignment
+        ]
         expected_owners.update(zip(accepted.observation_id, accepted.norm, strict=True))
     actual_owners = dict(zip(observations.observation_id, observations.norm, strict=True))
     _require(
@@ -370,7 +372,6 @@ def run(root: Path = typer.Option(...)) -> None:
         output=output,
         peptides=peptides,
         population=population,
-        root=root,
         spectral=spectral,
     )
     example_data = _example_data(root, peptides, loci)
@@ -384,7 +385,8 @@ def run(root: Path = typer.Option(...)) -> None:
             "all_expected_observations_accounted": True,
             "acceptance": REPORTED_PSM_ACCEPTANCE,
             "scientific_coverage_complete": bool(
-                observations.status.isin(["complete_hit", "complete_no_hit"]).all()
+                spectral["scientific_coverage_complete"]
+                and observations.status.isin(["complete_hit", "complete_no_hit"]).all()
                 and observations.chemical_domain_exhausted.eq(other=True).all()
             ),
             "outputs": {

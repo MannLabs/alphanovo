@@ -32,6 +32,10 @@ Main paths:
 
 When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
 
+Before changing a manuscript-linked analysis, read its Results, Methods and
+relevant supplementary sections. Distinguish the settings behind existing
+results from newly requested changes.
+
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
 
 ## Environment and project management
@@ -60,10 +64,12 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Submit jobs in parallel unless explicitly told to run them sequentially.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
+- Document experiment launch commands in module-level docstrings; READMEs are also suitable. Use existing Hydra/Submitit entry points instead of a custom relaunch wrapper.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests
 
+- Run commit hooks normally; a request to commit does not authorize bypassing them.
 - No co-authorship: do not add yourself as a co-author on commits or PR descriptions.
 - Use conventional commit syntax: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc., followed by a lowercase description.
   - Example: `fix: use product for peptide confidence score`.
@@ -83,6 +89,13 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 ## Code style
 
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
+- Use direct scientific descriptions; omit deployment terminology.
+- Call prediction scores "scores"; omit the "native" qualifier.
+- Write READMEs for humans: explain the purpose, define key terms, and show the main entry point. Leave technical details in the code; omit tables that repeat config filenames and one-off run reports.
+- Prefer reusable launcher configurations and a shared debug setup over one-off experiment or data-preparation launchers.
+- Keep DIA and DDA workflows parallel: shared inference and FASTA preparation,
+  engine-specific search and analysis, and per-stage configurations and launchers.
+- Keep experiment configs as overrides of shared defaults; omit settings that already match those defaults.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
@@ -90,23 +103,45 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Follow TigerStyle naming: use concrete nouns and verbs, spell out abbreviations,
+  and put units and qualifiers after the quantity they describe.
+- Refactor complex scientific functions instead of suppressing Ruff's cyclomatic
+  complexity checks. Scientific code has the same readability requirements.
+- Minimize inline Ruff suppressions. Keep an exception only when it has a
+  specific justification and the alternative would make the code less clear.
+- Keep shared constants under `alphanovo/constants/` in modules with single-word
+  filenames; import them directly rather than through implementation modules.
+- Use `pyprojroot` for repository discovery instead of fixed parent counts. Anchor discovery to the source file when it must work outside the repository's working directory.
+- Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
+- Run saved inference configurations through `scripts.inference`; use analysis indexes only to locate evaluation outputs.
+- Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
 - For metaproteomics analysis, prefer native operations in existing dependencies
   over custom data-processing frameworks, without adding dependencies.
 - For experiment inputs and artifacts, load configured paths directly and record
   those paths in configuration and artifact records. Do not add file-content
   hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link
   alias rejection unless explicitly requested. Keep scientific validation separate
-  from file provenance.
+  from file provenance. Use explicit stage dependencies instead of runtime audit
+  files, repeated input scans or producer revalidation. Keep tests focused on
+  scientific calculations and matching behavior.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
-- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
-- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
+- Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers. Do not document migration or reuse of old local experiment artifacts unless explicitly requested.
+- Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly. Specify inference decoder directions explicitly and reject `null` rather than inferring them from the model.
 - Avoid defensive defaults that hide data, model, or training problems.
+- Do not use `???` configuration placeholders. Supply meaningful defaults or require inputs explicitly through CLI arguments.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
+- Name experiment modules and result types for their concrete task or contents; avoid generic names such as `run.py`, `data.py` and `PanelData`.
 
 ## Docstrings
 
 Use NumPy-style docstrings for public functions, classes, and methods.
+
+Explain unfamiliar scientific helpers in their module-level docstrings: inputs,
+intermediate steps, outputs and limits, in plain English. Avoid unexplained
+mathematical shorthand. Define necessary terms in the README and prefer concrete
+spectra, peptides, modifications and files over terms such as owners, domains,
+contracts and witnesses when describing the workflow.
 
 If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
 
@@ -152,11 +187,14 @@ make test-cluster                # GPU and distributed lanes on SLURM
 
 Testing guidelines:
 
+- Put tests that import and exercise `experiments` modules in `tests/unit/experiments/` or `tests/integration/experiments/`, according to their scope. Use `metaproteomics/` for metaproteomics tests.
 - Make extensive use of fixtures instead of setup/teardown blocks or repeated local setup.
-- Every test should assert meaningful production behavior.
-- For experiment-only figures, the user reviews layout, labels and styling visually;
-  do not add automated figure or visual tests. Keep automated coverage focused on
-  scientific filtering, counts, ownership and reusable search/mapping behavior.
+- Every test should assert meaningful behavior. Avoid retesting external library implementations; test the project's integration behavior.
+- Avoid tests that only restate configuration values or repeat validation already covered elsewhere.
+- Do not add tests for figure rendering, styling, layout, exports or plotting
+  workflows. Verify figures by rendering and inspecting them; retain tests for
+  scientific calculations and source-data integrity, including filtering, counts,
+  ownership and reusable search/mapping behavior.
   Minimize test additions without reducing behavioral coverage: extend fixtures
   and parametrized cases, consolidate redundant tests, and avoid elaborate figure
   fixtures or mocked orchestration suites.
@@ -200,9 +238,6 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 ## Figures
 
-Figure 5's food panel lists named species only; omit pooled Other plants and Other animals categories.
-Pair search yield with held-out reference building in a/b and replicate design with genus composition in c/d; follow this order in the manuscript Results.
-
 The sizes and bands below come from the target journal's artwork requirements:
 https://www.nature.com/nature/for-authors/final-submission
 
@@ -240,11 +275,11 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
-  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
-  artifact that has to be taken apart before it can be used.
-  Figure 5 main and its consolidated supplement retain `a`–`g` in separate editable
-  assembly-lettering layers, distinct from the unlettered individual data panels.
+- **Panels are lettered in assembled figures.** Keep lettering as editable text
+  separate from individual data panels.
+- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
+  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
+  legend per figure family, not one per panel.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour

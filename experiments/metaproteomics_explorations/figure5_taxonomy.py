@@ -1,4 +1,12 @@
-"""Rebuild Figure 5 taxonomy from the accepted intact-peptide search population."""
+"""Assign taxa to the peptides identified in the Figure 5 augmented search.
+
+Accepted peptide-spectrum matches are read from the search reports and matched
+back to their original mzML spectra. Observed fragments mark which residue orders
+are resolved. The resulting peptide searches are matched against the configured
+protein FASTAs, then matching taxa are summarized by their shared ancestor.
+Outputs include per-peptide taxonomy, species peptide counts and food-species
+counts used by the figures.
+"""
 
 import csv
 import json
@@ -16,11 +24,10 @@ import typer
 from alphabase.peptide.fragment import get_charged_frag_types
 from loguru import logger
 
-from alphanovo.utils import peptides
+from alphanovo.utils import peptides, relations
 from alphanovo.utils.entrapment import passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
-from experiments.metaproteomics_explorations import file_relations as files
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import package_mapping_figures as figure_data
 from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
@@ -75,12 +82,12 @@ def _root(run_root: Path, output: Path | None) -> Path:
 
 def _reporting(run_root: Path) -> tuple[dict, dict, dict]:
     prepared_path = run_root / "PREPARED.json"
-    prepared = runner.read_json(prepared_path)
+    prepared = mapping_contract.read_json(prepared_path)
     if prepared["status"] != "complete":
         raise ValueError("Figure 5 taxonomy requires completed frozen search preparation")
     completion_path = run_root / "reporting/summary/COMPLETE.json"
-    completion = runner.read_json(completion_path)
-    if completion["schema"] != "figure5_intact_results/v1" or completion["status"] != "complete":
+    completion = mapping_contract.read_json(completion_path)
+    if completion["schema"] != "figure5_intact_results" or completion["status"] != "complete":
         raise ValueError("Figure 5 taxonomy requires completed native search reporting")
     if completion["inputs"]["prepared"] != str(prepared_path):
         raise ValueError("Native reporting belongs to another search preparation")
@@ -92,10 +99,9 @@ def _reporting(run_root: Path) -> tuple[dict, dict, dict]:
 
 def _raw_references(inputs: Path, prepared: dict, search: dict) -> tuple[dict, str]:
     identity = str(inputs)
-    raw = runner.read_json(Path(identity))
+    raw = mapping_contract.read_json(Path(identity))
     if (
-        raw["schema"] != "figure5_raw_inputs/v1"
-        or raw["status"] != "complete"
+        raw["status"] != "complete"
         or raw["execution"] != "fresh_raw_inputs"
         or raw["acceptance"] != ACCEPTANCE
         or prepared["raw_inputs"] != identity
@@ -111,8 +117,6 @@ def _raw_references(inputs: Path, prepared: dict, search: dict) -> tuple[dict, s
     if acquisitions != {row["sample"]: row["mzml"] for row in raw["runs"]}:
         raise ValueError("Prepared native acquisitions differ from the complete raw-input cohort")
     sources = raw["sources"]
-    if search["native_parameters"] != sources["search.parameters"]:
-        raise ValueError("Native taxonomy chemistry differs from its raw parameter input")
     references = {
         name: sources[key]
         for name, key in {
@@ -144,17 +148,17 @@ def _annotation_profile(settings: dict, output: Path) -> tuple[dict, dict]:
         ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"], 2
     )
     configuration = output / "ANNOTATION.json"
-    runner.write_json(
+    mapping_contract.write_json(
         configuration,
         {
-            "schema": "anchor_annotation_configuration/v1",
+            "schema": "anchor_annotation_configuration",
             "fragment_types": fragment_types,
             "derivation": "Existing prediction-export annotation policy: full a/x/b/y/c/z and neutral-loss series, charges one and two.",
         },
     )
     effective = {key: value for key, value in settings.items() if key not in {"database_name", "num_threads"}}
     profile = evidence.make_profile(effective, fragment_types)
-    runner.validate_profile(profile, runner.mass_profile())
+    mapping_contract.validate_profile(profile, mapping_contract.mass_profile())
     return profile, {"fragment_configuration": str(configuration)}
 
 
@@ -235,14 +239,14 @@ def _stream_observations(  # noqa: PLR0913 -- explicit cohort, source ownership 
                         counts[source]["accepted"] += 1
                         counts[source]["members"].add(norm)
                 census.write_table(pa.Table.from_pylist(census_rows, schema=census_schema))
-        census = files.read_table(
+        census = relations.read_table(
             Path(scratch) / "spectrum_census.parquet",
             memory_bytes=memory_bytes,
         )
         if len(census.group_by(census_schema.names).aggregate([])) != len(census):
             raise ValueError("Pooled taxonomy has duplicate accepted spectrum owners")
         for run in runs:
-            files._publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
+            relations._publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
     return per_run, cohort
 
 
@@ -292,25 +296,30 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     batch_size: int = 256,
     progress_seconds: float = 60,
 ) -> dict:
-    """Prepare complete package queries from fresh accepted PSMs and original peaks.
+    """Prepare peptide reference searches from accepted identifications and spectra.
 
     Parameters
     ----------
-    run_root, output : pathlib.Path
-        Frozen relaunch root and optional taxonomy destination.
-    inputs : pathlib.Path
-        Current raw-input receipt binding the full reference and taxonomy files.
-    workers, batch_size : int
-        Allocated physical CPUs and maximum observations per annotation batch.
+    run_root : Path
+        Analysis directory containing the completed search reports.
+    output : Path or None
+        Taxonomy output directory; None uses ``run_root / "taxonomy"``.
+    inputs : Path
+        JSON listing acquisitions, protein FASTAs and taxonomy files.
+    workers : int
+        Number of allocated physical CPUs for spectrum annotation.
+    batch_size : int
+        Maximum peptide-spectrum matches annotated together.
     memory_gb : int
-        Memory budget for native query-graph sorting and joins.
+        Memory budget for sorting peptide queries and their spectrum links.
     progress_seconds : float
-        Logging heartbeat interval.
+        Time between progress messages.
 
     Returns
     -------
     dict
-        Complete package-query preparation binding the new reporting population.
+        Query file paths, accepted-spectrum and distinct-peptide counts, and
+        the reference/taxonomy paths used for the searches.
     """
     if batch_size < 1:
         raise ValueError("Annotation batch_size must be positive")
@@ -391,11 +400,11 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     )
 
     inputs_path = output / "INPUTS.json"
-    runner.write_json(
+    mapping_contract.write_json(
         inputs_path,
         {
-            "schema": "figure5_intact_taxonomy_inputs/v1",
-            "scientific_model": queries.MODEL,
+            "schema": "figure5_intact_taxonomy_inputs",
+            "scientific_model": queries.SEQUENCE_MATCHING_RELATION,
             "acceptance": ACCEPTANCE,
             "population": population,
             "queries": query_identity,
@@ -415,9 +424,9 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         },
     )
     manifest = {
-        "schema": "package_mapping_preparation/v1",
+        "schema": "package_mapping_preparation",
         "complete": True,
-        "scientific_model": queries.MODEL,
+        "scientific_model": queries.SEQUENCE_MATCHING_RELATION,
         "acceptance": ACCEPTANCE,
         "policy": queries.POLICY,
         "files": graph_files,
@@ -431,7 +440,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         "forms": forms,
         "elapsed_seconds": time.perf_counter() - started,
     }
-    runner.write_json(preparation_directory / "PREPARATION.json", manifest)
+    mapping_contract.write_json(preparation_directory / "PREPARATION.json", manifest)
     logger.info(
         "Prepared {} accepted observations and {} normalized peptides",
         population["accepted_psms"],
@@ -441,10 +450,10 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
 
 
 def _prepared(output: Path) -> None:
-    preparation = runner.read_json(output / "preparation/PREPARATION.json")
+    preparation = mapping_contract.read_json(output / "preparation/PREPARATION.json")
     if (
         preparation["complete"] is not True
-        or preparation["scientific_model"] != queries.MODEL
+        or preparation["scientific_model"] != queries.SEQUENCE_MATCHING_RELATION
         or preparation["policy"] != queries.POLICY
         or preparation["acceptance"] != ACCEPTANCE
     ):
@@ -461,30 +470,29 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
     chunk_residues: int = 67108864,
     progress_seconds: float = 60,
 ) -> dict:
-    """Map every prepared query across all declared reference records.
+    """Search every prepared peptide against the configured reference proteins.
 
     Parameters
     ----------
     run_root : Path
-        Completed native search generation.
-    output : Path or None, optional
-        Taxonomy directory; defaults to the generation's taxonomy directory.
-    workers : int, default 32
-        Requested CPU-pinned workers, rejected if the memory plan cannot fit.
+        Analysis directory containing the accepted search results.
+    output : Path or None
+        Taxonomy directory; None uses ``run_root / "taxonomy"``.
+    workers : int
+        Number of allocated CPU workers.
     memory_gb : int
-        Required total scan allocation in GiB, including shared index ownership
-        and worker reference/matcher/output buffers.
-    partitions : int, default 2560
-        Maximum whole-record byte partitions per reference.
-    chunk_residues : int, default 67108864
-        Requested residue target, reduced by the resolved memory allowance.
-    progress_seconds : float, default 60
-        Minimum progress-report interval.
+        Total memory budget for peptide queries, protein chunks and matches.
+    partitions : int
+        Maximum number of whole-protein file ranges per reference.
+    chunk_residues : int
+        Target protein residues per in-memory chunk; reduced to fit memory.
+    progress_seconds : float
+        Time between progress messages.
 
     Returns
     -------
     dict
-        Complete all-reference scan receipt, including its resolved memory plan.
+        Match-file paths, reference/query completion counts and resource use.
     """
     output = _root(run_root, output)
     _prepared(output)
@@ -504,9 +512,7 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
 
 
 def _food_counts(data: Path, food_catalogue: Path) -> dict:
-    catalogue = runner.read_json(food_catalogue)
-    if catalogue["schema"] != "figure5_food_catalogue/v1":
-        raise ValueError("Food association requires the frozen reviewed Figure 5 catalogue")
+    catalogue = mapping_contract.read_json(food_catalogue)
     selection_identity = catalogue["inputs"]["reviewed_selection"]
     ontology_paths = [source["path"] for source in catalogue["sources"]]
     selection = pd.read_csv(selection_identity)
@@ -559,25 +565,29 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
     progress_seconds: float = 60,
     food_catalogue: Path,
 ) -> dict:
-    """Reduce all hits to fresh LCA and publish renderer-compatible taxonomy data.
+    """Combine protein matches into peptide taxonomy and species-count tables.
 
     Parameters
     ----------
-    run_root, output : pathlib.Path
-        Frozen relaunch root and optional taxonomy destination.
-    scratch_root : pathlib.Path
-        Allocated temporary storage for bounded reduction scratch data.
-    threads, memory_gb : int
-        Reduction CPU count and bounded external-sort memory; taxonomy needs extra RAM.
+    run_root : Path
+        Analysis directory containing the accepted search results.
+    output : Path or None
+        Taxonomy directory; None uses ``run_root / "taxonomy"``.
+    scratch_root : Path
+        Directory for temporary sorting files.
+    threads : int
+        Number of processing threads.
+    memory_gb : int
+        Memory budget for combining matches and assigning taxa.
     progress_seconds : float
-        Logging heartbeat interval.
-    food_catalogue : pathlib.Path
-        Frozen finite reviewed FoodOn catalogue provenance manifest.
+        Time between progress messages.
+    food_catalogue : Path
+        Configured list of food species included in the figure.
 
     Returns
     -------
     dict
-        Completed scientific outputs binding fresh reporting, full scan and taxonomy.
+        Output paths for peptide taxonomy, species counts and food-species counts.
     """
     output = _root(run_root, output)
     _prepared(output)
@@ -587,18 +597,16 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         output / "preparation",
         output / "scan",
         output / "reduction",
-        scratch_root=scratch_root,
-        threads=threads,
-        memory_gb=memory_gb,
+        {"memory_gb": memory_gb, "scratch_root": scratch_root, "threads": threads},
         progress_seconds=progress_seconds,
     )
     data = output / "data"
     figure_data.build_figure_data(output / "preparation", output / "reduction", data)
     food = _food_counts(data, food_catalogue)
     record = {
-        "schema": "figure5_intact_taxonomy/v1",
+        "schema": "figure5_intact_taxonomy",
         "status": "complete",
-        "scientific_model": queries.MODEL,
+        "scientific_model": queries.SEQUENCE_MATCHING_RELATION,
         "acceptance": ACCEPTANCE,
         "policy": queries.POLICY,
         "complete": True,
@@ -614,7 +622,7 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         },
         "outputs": {label: str(data / name) for label, name in OUTPUTS.items()},
     }
-    runner.write_json(output / "COMPLETE.json", record)
+    mapping_contract.write_json(output / "COMPLETE.json", record)
     return record
 
 
@@ -628,7 +636,7 @@ def prepare_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation cont
     batch_size: int = 256,
     progress_seconds: float = 60,
 ) -> None:
-    """Prepare fresh accepted-spectrum queries inside a Slurm allocation."""
+    """Prepare peptide searches from accepted identifications in a Slurm allocation."""
     prepare(
         run_root,
         output,
@@ -650,7 +658,7 @@ def map_command(  # noqa: PLR0913 -- explicit CLI destination and exhaustive sca
     chunk_residues: int = 67108864,
     progress_seconds: float = 60,
 ) -> None:
-    """Scan every prepared query across every full reference record without a hit cap."""
+    """Search every prepared peptide against every reference protein."""
     map_queries(
         run_root,
         output,
@@ -672,7 +680,7 @@ def reduce_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation contr
     progress_seconds: float = 60,
     food_catalogue: Path = typer.Option(..., exists=True, dir_okay=False),
 ) -> None:
-    """Publish fresh complete LCA, source contributions and frozen-catalogue food counts."""
+    """Write peptide taxonomy, source/species counts and food-species counts."""
     reduce(
         run_root,
         output,
