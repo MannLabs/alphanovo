@@ -1,6 +1,5 @@
 """Build contaminant-screened foreign and shuffled entrapment FASTAs."""
 
-import hashlib
 import json
 import random
 import tempfile
@@ -41,14 +40,6 @@ CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"
 DEFAULT_CONTAMINANT_FASTAS = (CONTAMINANT_DIR / "crap_ccp.fasta", CONTAMINANT_DIR / "haogroup_universal.fasta")
 
 app = typer.Typer(add_completion=False)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _proteome_path(species: str, proteome_dir: Path) -> Path:
@@ -359,11 +350,8 @@ def _receipt_inputs(
 ) -> dict[str, object]:
     return {
         "target_proteome": str(target_proteome),
-        "target_proteome_sha256": _sha256(target_proteome),
         "target_predictions": str(target_predictions),
-        "target_predictions_sha256": _sha256(target_predictions),
         "contaminant_fastas": [str(path) for path in contaminant_fastas],
-        "contaminant_fastas_sha256": [_sha256(path) for path in contaminant_fastas],
     }
 
 
@@ -450,7 +438,6 @@ def build_foreign_panel(  # noqa: PLR0913
         "inputs": {
             **_receipt_inputs(target_proteome, target_predictions, contaminant_fastas),
             "entrap_predictions": str(entrap_predictions),
-            "entrap_predictions_sha256": _sha256(entrap_predictions),
             "target_universe_predictions": [str(path) for path in universe_paths],
             "target_universe_peptides": len(target_prediction_universe),
         },
@@ -573,7 +560,7 @@ def _build_filtered_shuffles(
     active_targets = set(target_peptides)
     rejection_counts: defaultdict[str, int] = defaultdict(int)
     dropped_targets: set[str] = set()
-    audit: list[dict[str, object]] = []
+    iterations: list[dict[str, object]] = []
 
     with tempfile.TemporaryDirectory(prefix="entrapment-shuffle-filter-") as temp_dir:
         directory = Path(temp_dir)
@@ -597,7 +584,7 @@ def _build_filtered_shuffles(
             exhausted_targets = {
                 target for target in rejected_targets if rejection_counts[target] >= MAX_SHUFFLE_FILTER_ATTEMPTS
             }
-            audit.append(
+            iterations.append(
                 {
                     "iteration": iteration + 1,
                     "candidate_count": len(candidates),
@@ -613,7 +600,7 @@ def _build_filtered_shuffles(
             active_targets.difference_update(exhausted_targets)
             dropped_targets.update(exhausted_targets)
             if not (rejected_targets - exhausted_targets):
-                return sorted(candidates.items()), audit, sorted(dropped_targets)
+                return sorted(candidates.items()), iterations, sorted(dropped_targets)
 
     raise RuntimeError("Shuffled entrapment filtering did not converge after 100 iterations")
 
@@ -657,7 +644,7 @@ def build_shuffled_panel(  # noqa: PLR0913
     target_scores = {peptide: all_scores[peptide] for peptide in target_peptides}
     universe_paths = _universe_paths(target, universe_root, prediction_root, universe_subdir)
     target_prediction_universe = _peptide_universe(universe_paths)
-    pairs, shuffle_audit, dropped_targets = _build_filtered_shuffles(
+    pairs, shuffle_iterations, dropped_targets = _build_filtered_shuffles(
         target_peptides,
         target_scores,
         target_prediction_universe,
@@ -686,7 +673,7 @@ def build_shuffled_panel(  # noqa: PLR0913
         "dropped_unshufflable_targets": dropped_targets,
         "target_filter": _result_receipt(target_result),
         "target_universe_screen": _universe_screen_receipt(),
-        "shuffle_filter_iterations": shuffle_audit,
+        "shuffle_filter_iterations": shuffle_iterations,
         "shuffle_seed": SHUFFLED_SEED,
         "inputs": {
             **_receipt_inputs(target_proteome, target_predictions, contaminant_fastas),
