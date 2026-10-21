@@ -66,7 +66,7 @@ def study_labels(study: dict) -> dict[str, str]:
 
 
 def validate_direction_budget(panel: PairedSpectrumCorrectness, family: str, study: dict) -> None:
-    """Reject mislabeled common-baseline predictions using completed-job settings."""
+    """Require the declared decoder directions and common beam budget."""
     if family != "inference/directions" or "direction_comparison" not in study:
         return
     for dataset, settings in panel.metadata.items():
@@ -77,13 +77,13 @@ def validate_direction_budget(panel: PairedSpectrumCorrectness, family: str, stu
 
 
 def validate_inference_checkpoints(panel: PairedSpectrumCorrectness, family: str) -> None:
-    """Require inference comparisons to reuse their reference checkpoint identity."""
+    """Require inference comparisons to select the same checkpoint path."""
     if not family.startswith("inference/"):
         return
     for dataset, settings in panel.metadata.items():
-        checkpoint = settings[panel.reference]["manifest_checkpoint"]
+        checkpoint = settings[panel.reference]["checkpoint"]
         for alias, values in settings.items():
-            if values["manifest_checkpoint"] != checkpoint:
+            if values["checkpoint"] != checkpoint:
                 raise ValueError(f"Inference checkpoint differs from the reference: {dataset}/{alias}.")
 
 
@@ -136,18 +136,3 @@ def panel_groups(study: dict) -> list[tuple[str, str, list[str], dict, str]]:
         }
         groups.append(("inference/beam_search", name, datasets, search, "baseline"))
     return groups
-
-
-def selection_ready(selection: InferenceSelection, datasets: list[str]) -> bool:
-    """Allow a labelled preview to omit pending work while keeping failures visible."""
-    if not selection.manifest.exists():
-        return False
-    record = json.loads(selection.manifest.read_text())
-    jobs = [
-        job
-        for job in record["jobs"]
-        if job["variant"] == selection.variant and job["profile"] == selection.profile and job["dataset"] in datasets
-    ]
-    if sorted(job["dataset"] for job in jobs) != sorted(datasets):
-        raise ValueError(f"The selected manifest does not cover the declared panel: {selection.manifest}")
-    return all((Path(job["destination"]) / "execution.json").exists() for job in jobs)

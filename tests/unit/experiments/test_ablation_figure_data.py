@@ -52,7 +52,6 @@ def evaluation_factory(tmp_path, alphabet):
         destination = tmp_path / "outputs" / (output_name or variant) / "species"
         destination.mkdir(parents=True)
         checkpoint = destination.parent / "final.ckpt"
-        checkpoint.write_bytes(b"completed checkpoint identity")
         config_text = compose_job(variant, "holdouts", dataset, str(checkpoint), destination)
         if n_peaks is not None:
             config = OmegaConf.create(config_text)
@@ -66,7 +65,6 @@ def evaluation_factory(tmp_path, alphabet):
             "destination": str(destination),
         }
         record = {"jobs": [job], "datasets": [dataset], "checkpoints": {variant: str(checkpoint)}}
-        (destination / "execution.json").write_text(json.dumps({"returncode": 0}))
         results = destination / "results"
         results.mkdir()
         rows = [
@@ -85,8 +83,6 @@ def evaluation_factory(tmp_path, alphabet):
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-        recall = 0.8 if negative else 1.0
-        (results / "species_metrics.csv").write_text(f",value\ntest/mass_precision_recall_pep_recall,{recall}\n")
         manifest = destination.parent / "manifest.json"
         manifest.write_text(json.dumps(record))
         return InferenceSelection(manifest, variant)
@@ -107,24 +103,23 @@ def test_panel_aligns_spectra_and_preserves_source_backbones(evaluation_factory,
     assert alphabet.encode("QPEPTIDE", "Deamidated@Q", "1") == alphabet.encode("EPEPTIDE", "", "")
 
 
-def test_failed_inference_outputs_cannot_enter_the_comparison(evaluation_factory):
-    selection = evaluation_factory()
-    record = json.loads(selection.manifest.read_text())
-    directory = Path(record["jobs"][0]["destination"])
-    (directory / "execution.json").write_text(json.dumps({"returncode": 1}))
-    with pytest.raises(ValueError, match="Incomplete evaluation"):
-        load_aligned_panel({"baseline": selection}, name="failed")
-
-
-def test_saved_inference_must_use_the_selected_checkpoint_path(evaluation_factory):
+def test_panel_reads_the_configured_outputs_and_checkpoint(evaluation_factory):
     selection = evaluation_factory()
     record = json.loads(selection.manifest.read_text())
     directory = Path(record["jobs"][0]["destination"])
     config = OmegaConf.load(directory / "config.yaml")
-    config.inference.model.checkpoint = str(directory / "another.ckpt")
+    results = directory.parent / "selected-results"
+    (directory / "results").rename(results)
+    config.inference.output_path = str(results)
+    config.inference.model.checkpoint = str(directory / "selected.ckpt")
+    config.ablation.name = "selected"
+    config.inference_ablation.name = "selected"
+    config.debug.enable = True
+    config.inference.compute_metrics = False
     OmegaConf.save(config, directory / "config.yaml")
-    with pytest.raises(ValueError, match="does not match its declared inputs"):
-        load_aligned_panel({"baseline": selection}, name="mismatched")
+    panel = load_aligned_panel({"baseline": selection}, name="selected")
+    assert panel.correctness.all()
+    assert panel.metadata["species"]["baseline"]["checkpoint"] == config.inference.model.checkpoint
 
 
 @pytest.mark.parametrize("failure", ["missing_spectrum", "wrong_modification"])

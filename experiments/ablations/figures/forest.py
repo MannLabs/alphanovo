@@ -153,8 +153,6 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...]) -> list[D
     list of DisplayRow
         All declared ablations in their canonical display order.
     """
-    if not report["complete"] or report["pending"]:
-        raise ValueError("Canonical figures require every declared comparison to be complete.")
     if not 2 <= len(cohorts) <= 5 or len({panel for panel, _ in cohorts}) != len(cohorts):
         raise ValueError("Declare between two and five unique cohort columns.")
     parsed = {}

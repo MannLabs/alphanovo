@@ -53,7 +53,7 @@ def inference_process(monkeypatch):
     calls = []
 
     def run(command, *, cwd, check):
-        calls.append((command, cwd))
+        calls.append((command, cwd, check))
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setenv("SLURM_JOB_ID", "123")
@@ -109,23 +109,24 @@ def test_cli_executes_saved_config_without_an_analysis_index(prepared_evaluation
     config = Path(record["jobs"][0]["destination"]) / "config.yaml"
     result = CliRunner().invoke(app, ["run", "--config", str(config)])
     assert result.exit_code == 0, result.output
-    command, cwd = inference_process[0]
+    command, cwd, check = inference_process[0]
     assert command[:6] == ["uv", "run", "--no-sync", "python", "-m", "scripts.inference"]
     assert command[command.index("--config-path") + 1] == str(config.parent)
     assert cwd == executors.REPOSITORY
-    status = json.loads((config.parent / "execution.json").read_text())
-    assert status["returncode"] == 0
-    assert status["slurm_job_id"] == "123"
+    assert check is True
 
 
-def test_executor_records_subprocess_failure(prepared_evaluations, inference_process, monkeypatch):
+def test_executor_propagates_subprocess_failure(prepared_evaluations, inference_process, monkeypatch):
     record, _index = prepared_evaluations
     config = Path(record["jobs"][0]["destination"]) / "config.yaml"
-    monkeypatch.setattr(executors.subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 7))
+
+    def fail(command, **_kwargs):
+        raise subprocess.CalledProcessError(7, command)
+
+    monkeypatch.setattr(executors.subprocess, "run", fail)
     with pytest.raises(subprocess.CalledProcessError) as failure:
         executors.execute_inference(config)
     assert failure.value.returncode == 7
-    assert json.loads((config.parent / "execution.json").read_text())["returncode"] == 7
 
 
 def test_hydra_dispatch_executes_a_saved_config(prepared_evaluations, inference_process):
@@ -135,7 +136,8 @@ def test_hydra_dispatch_executes_a_saved_config(prepared_evaluations, inference_
         task = compose(config_name="launch", overrides=["task=inference", f"+task.config_path={config}"])
     call(task.task)
     assert len(inference_process) == 1
-    assert json.loads((config.parent / "execution.json").read_text())["returncode"] == 0
+    command, _cwd, _check = inference_process[0]
+    assert command[command.index("--config-path") + 1] == str(config.parent)
 
 
 def test_executor_requires_a_slurm_allocation(prepared_evaluations, inference_process, monkeypatch):

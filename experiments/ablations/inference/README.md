@@ -63,9 +63,10 @@ uv run --no-sync python -m experiments.ablations.launch --multirun \
   "hydra.sweep.dir=$study_root/launcher"
 ```
 
-The executor validates each config and calls native inference through `uv run`.
-It writes `runner.log` and `execution.json` beside the config, with predictions
-and metrics under `results/`. To run one config inside an existing allocation:
+The executor calls inference through `uv run` and propagates failures directly.
+It writes `runner.log` beside the config; predictions and metrics use the config's
+`inference.output_path`. Analysis reads the selected configs and predictions,
+trusting the checkpoint and input paths. To run one config inside an existing allocation:
 
 ```bash
 uv run --no-sync python -m experiments.ablations.inference.evaluate_checkpoints run \

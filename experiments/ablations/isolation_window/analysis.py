@@ -1,4 +1,4 @@
-"""Paired inference analysis with authoritative source references."""
+"""Paired inference analysis with source references."""
 
 import csv
 import json
@@ -16,7 +16,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.bootstrap import percentile_interval
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
-from experiments.ablations.figures.inference_results import _completed_job
+from experiments.ablations.figures.inference_results import load_inference_config
 
 MODES = ("ppm", "window")
 OPERATING_POINTS = ("score_ge_zero", "all_emitted")
@@ -31,7 +31,7 @@ class PairedDataset:
     Parameters
     ----------
     name, regime : str
-        Manifest dataset identity and acquisition regime.
+        Dataset name and acquisition regime.
     spectrum_ids, backbones : numpy.ndarray
         Unique source spectrum IDs and unmodified I/L-normalized backbones.
     scores, emitted, correct : numpy.ndarray
@@ -62,7 +62,7 @@ def _reference_rows(path: Path) -> list[dict]:
 
 
 def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
-    """Encode authoritative labels while retaining their unmodified backbone.
+    """Encode source labels while retaining their unmodified backbone.
 
     Parameters
     ----------
@@ -91,12 +91,12 @@ def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
             backbones[identifier] = sequence.replace("I", "L")
             references[identifier] = (alphabet.cls_idx, *tokens, alphabet.eos_idx)
     if not backbones:
-        raise ValueError(f"No authoritative source references: {dataset['name']}")
+        raise ValueError(f"No source references: {dataset['name']}")
     return backbones, references
 
 
 def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute ungated mass correctness after exact saved-truth verification.
+    """Compute ungated mass correctness after matching saved and source labels.
 
     Parameters
     ----------
@@ -105,7 +105,7 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
     alphabet : Alphabet
         Actual inference alphabet, including chemical aliases.
     references : dict
-        Authoritative full reference tokens indexed by spectrum ID.
+        Source reference tokens indexed by spectrum ID.
 
     Returns
     -------
@@ -139,7 +139,7 @@ def _scientific_settings(config: dict, mode: str) -> dict:
     inference = dict(config["inference"])
     if inference.pop("precursor_match_mode") != mode:
         raise ValueError(f"Manifest profile does not use its declared precursor mode: {mode}")
-    for name in ("model", "peak_path", "output_path"):
+    for name in ("peak_path", "output_path"):
         inference.pop(name)
     return {key: config[key] for key in ("model", "preprocessing", "augmentation", "loaders", "data")} | {
         "inference": inference,
@@ -147,10 +147,10 @@ def _scientific_settings(config: dict, mode: str) -> dict:
     }
 
 
-def _prediction_rows(job: dict) -> tuple[list[dict], str]:
-    files = list((Path(job["destination"]) / "results").glob("*_predictions.csv"))
+def _prediction_rows(output: Path) -> tuple[list[dict], str]:
+    files = list(output.glob("*_predictions.csv"))
     if len(files) != 1:
-        raise ValueError(f"Expected one prediction file: {job['destination']}")
+        raise ValueError(f"Expected one prediction file: {output}")
     with files[0].open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     if not rows or any(int(row["beam_rank"]) != 0 for row in rows):
@@ -161,19 +161,19 @@ def _prediction_rows(job: dict) -> tuple[list[dict], str]:
     return rows, str(files[0])
 
 
-def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDataset:
+def _dataset_pair(dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDataset:
     backbones, references = source_references(dataset, alphabet)
     order = sorted(backbones)
     scores, emitted, correct, settings = [], [], [], {}
     measurement = None
     for mode in MODES:
         job = jobs[(dataset["name"], mode)]
-        config = _completed_job(record, job)
+        config = load_inference_config(job)
         current = _scientific_settings(config, mode)
         if measurement is not None and current != measurement:
             raise ValueError(f"Paired settings differ beyond precursor_match_mode: {dataset['name']}")
         measurement = current
-        rows, prediction_path = _prediction_rows(job)
+        rows, prediction_path = _prediction_rows(Path(config["inference"]["output_path"]))
         positions = {int(row["spec_idx"]): row for row in rows}
         if set(positions) != set(order):
             raise ValueError(f"Exact prediction/source spectrum coverage differs: {dataset['name']}/{mode}")
@@ -197,17 +197,15 @@ def _dataset_pair(record: dict, dataset: dict, jobs: dict, alphabet: Alphabet) -
         np.column_stack(correct),
         {
             "dataset": dataset,
-            "checkpoint": record["checkpoints"]["baseline"],
+            "checkpoint": measurement["inference"]["model"]["checkpoint"],
             "settings": measurement,
             "modes": settings,
-            "exact_spectrum_pairing": True,
-            "exact_source_truth_pairing": True,
         },
     )
 
 
 def load_pairs(manifest: Path) -> list[PairedDataset]:
-    """Load completed paired baseline profiles with matching source references.
+    """Load paired baseline predictions and align them with source references.
 
     Parameters
     ----------
@@ -231,7 +229,10 @@ def load_pairs(manifest: Path) -> list[PairedDataset]:
     if set(jobs) != expected or not expected:
         raise ValueError("Require both baseline metadata profiles for every manifested dataset.")
     alphabet = Alphabet()
-    return [_dataset_pair(record, dataset, jobs, alphabet) for dataset in record["datasets"]]
+    pairs = [_dataset_pair(dataset, jobs, alphabet) for dataset in record["datasets"]]
+    if len({pair.metadata["checkpoint"] for pair in pairs}) != 1:
+        raise ValueError("Metadata comparison requires one selected baseline checkpoint across datasets.")
+    return pairs
 
 
 def _validate_pair(pair: PairedDataset) -> None:

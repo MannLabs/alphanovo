@@ -55,7 +55,7 @@ def export_inputs(manifest: Path, output: Path) -> int:
     Parameters
     ----------
     manifest : pathlib.Path
-        Validated native inference manifest; source files are opened read-only.
+        Analysis index listing source files, which are opened read-only.
     output : pathlib.Path
         Explicit CSV destination. Existing files are never overwritten, and a
         partially written CSV is removed if metadata extraction fails.

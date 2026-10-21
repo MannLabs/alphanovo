@@ -1,7 +1,6 @@
 """Precursor exports preserve source metadata, repeated acquisitions and order."""
 
 import csv
-import hashlib
 import json
 
 import h5py
@@ -63,7 +62,7 @@ def precursor_source(tmp_path, request):
 
 def test_metadata_and_row_order_survive_export_without_source_changes(tmp_path, precursor_source):
     source, manifest, columns = precursor_source()
-    before = hashlib.sha256(source.read_bytes()).hexdigest()
+    before = source.read_bytes()
     output = tmp_path / "publication/precursors.csv"
 
     assert export_inputs(manifest, output) == 6
@@ -79,7 +78,7 @@ def test_metadata_and_row_order_survive_export_without_source_changes(tmp_path, 
             assert {name: row[name] for name in columns} == {
                 name: str(values[index]) for name, values in columns.items()
             }
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+    assert source.read_bytes() == before
 
 
 def test_missing_windows_are_rejected_without_synthesizing_metadata(tmp_path, precursor_source):

@@ -20,7 +20,6 @@ from experiments.ablations.figures.statistics import absolute_bootstrap
 from experiments.ablations.figures.study_inputs import (
     panel_groups,
     read_study,
-    selection_ready,
     study_labels,
     validate_direction_budget,
     validate_inference_checkpoints,
@@ -36,7 +35,7 @@ def absolute_groups(study: dict) -> list[tuple[str, str, list[str], dict[str, In
     Parameters
     ----------
     study : dict
-        Exact evaluation manifests and dataset cohorts from the frozen study.
+        Selected evaluation manifests and dataset cohorts.
 
     Returns
     -------
@@ -52,18 +51,10 @@ def absolute_groups(study: dict) -> list[tuple[str, str, list[str], dict[str, In
     return [*groups, *nontryptic]
 
 
-def _collect_statistics(study: dict, *, allow_partial: bool) -> tuple[list, list, list, dict[str, np.ndarray]]:
-    rows, sources, pending, draws = [], [], [], {}
+def _collect_statistics(study: dict) -> tuple[list, list, dict[str, np.ndarray]]:
+    rows, sources, draws = [], [], {}
     for index, (family, name, datasets, selections, reference) in enumerate(absolute_groups(study)):
-        ready = {alias: selection for alias, selection in selections.items() if selection_ready(selection, datasets)}
-        missing = sorted(set(selections) - set(ready))
-        if missing:
-            pending.append({"family": family, "panel": name, "variants": missing})
-            if not allow_partial:
-                raise RuntimeError(f"Final absolute figures require every evaluation: {family}, {name}, {missing}.")
-        if reference not in ready:
-            raise RuntimeError(f"Absolute figures require a completed reference: {family}, {name}, {reference}.")
-        panel = load_aligned_panel(ready, name=name, datasets=datasets, reference=reference)
+        panel = load_aligned_panel(selections, name=name, datasets=datasets, reference=reference)
         validate_inference_checkpoints(panel, family)
         validate_direction_budget(panel, family, study)
         result = absolute_bootstrap(
@@ -84,7 +75,7 @@ def _collect_statistics(study: dict, *, allow_partial: bool) -> tuple[list, list
         )
         draws[key] = result.replicates
         logger.info("Computed absolute recall: {}, {}", family, name)
-    return rows, sources, pending, draws
+    return rows, sources, draws
 
 
 def _write_statistics(report: dict, draws: dict[str, np.ndarray], output_root: Path) -> None:
@@ -97,7 +88,7 @@ def _write_statistics(report: dict, draws: dict[str, np.ndarray], output_root: P
     np.savez_compressed(output_root / "paired_replicates.npz", **draws)
 
 
-def analyze_absolute(study_path: Path, output_root: Path, *, allow_partial: bool) -> dict:
+def analyze_absolute(study_path: Path, output_root: Path) -> dict:
     """Write absolute intervals from exact prediction sources and shared draws.
 
     Parameters
@@ -106,9 +97,6 @@ def analyze_absolute(study_path: Path, output_root: Path, *, allow_partial: bool
         Selected checkpoints, manifests and bootstrap settings.
     output_root : pathlib.Path
         Fresh artifact directory containing a new statistics subdirectory.
-    allow_partial : bool
-        Whether missing ablations may remain explicitly pending; each reference
-        must be available to establish the shared spectrum population.
 
     Returns
     -------
@@ -122,13 +110,11 @@ def analyze_absolute(study_path: Path, output_root: Path, *, allow_partial: bool
     output_root = validate_output_root(output_root, [])
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "absolute.log")
-    rows, sources, pending, draws = _collect_statistics(study, allow_partial=allow_partial)
+    rows, sources, draws = _collect_statistics(study)
     report = {
         "created_at": datetime.now(UTC).isoformat(),
         "study": str(study_path.resolve()),
         "measure": MEASURE,
-        "complete": not pending,
-        "pending": pending,
         "bootstrap": study["bootstrap"],
         "direction_total_beams": 20 if "direction_comparison" in study else 10,
         "test_regimes": TEST_REGIMES,

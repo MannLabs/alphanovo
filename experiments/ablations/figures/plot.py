@@ -83,7 +83,7 @@ def refresh_absolute(
         Fresh root for statistics and the figure.
     """
     study, output_root = Path(study), validate_output_root(Path(output_root), [])
-    absolute_analysis.analyze_absolute(study, output_root, allow_partial=False)
+    absolute_analysis.analyze_absolute(study, output_root)
     render_analysis(output_root / "statistics" / "analysis.json", output_root / "figures")
     logger.info("Rendered absolute ablation recall to {}", output_root)
 

@@ -1,58 +1,12 @@
 """Recorded acquisition measurements preserve spectrum and label alignment."""
 
 import json
-import shutil
 
-import h5py
-import numpy as np
 import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
-from experiments.ablations.isolation_window.acquisition_metadata import compare_hdf, finalize
-
-
-@pytest.fixture
-def hdf_window_copy(tmp_path):
-    original, windows = (tmp_path / name for name in ("original.hdf", "windows.hdf"))
-    with h5py.File(original, "w") as handle:
-        handle.attrs["source"] = "recorded spectra"
-        handle.create_dataset("library/precursor_df/spec_idx", data=[21, 7])
-        handle.create_dataset("library/precursor_df/sequence", data=[b"PEPTIDE", b"ALANINE"])
-        mz = handle.create_dataset("library/fragment_mz_df/b_z1", data=[100.0, np.nan, 300.0])
-        mz.attrs["unit"] = "m/z"
-        handle.create_dataset("library/fragment_intensity_df/b_z1", data=[1.0, 0.0, 0.25])
-    shutil.copyfile(original, windows)
-    with h5py.File(windows, "a") as handle:
-        for column, values in {
-            "isolation_window_target_mz": [500.0, 600.0],
-            "isolation_window_lower_offset": [0.5, 1.0],
-            "isolation_window_upper_offset": [1.0, 0.5],
-        }.items():
-            handle.create_dataset(f"library/precursor_df/{column}", data=values)
-    return original, windows
-
-
-def test_hdf_window_copy_preserves_peak_arrays_labels_and_attributes_exactly(hdf_window_copy):
-    assert compare_hdf(*hdf_window_copy)["original_columns_and_spectral_arrays_exact"]
-
-
-@pytest.mark.parametrize(
-    ("dataset", "replacement"),
-    [("fragment_mz_df/b_z1", [100.0, np.nan, 300.00001]), ("precursor_df/spec_idx", [7, 21])],
-)
-def test_hdf_window_copy_rejects_changed_peaks_or_spectrum_order(hdf_window_copy, dataset, replacement):
-    with h5py.File(hdf_window_copy[1], "a") as handle:
-        handle[f"library/{dataset}"][:] = replacement
-    with pytest.raises(ValueError, match="HDF values differ"):
-        compare_hdf(*hdf_window_copy)
-
-
-def test_hdf_window_copy_rejects_changed_peak_units(hdf_window_copy):
-    with h5py.File(hdf_window_copy[1], "a") as handle:
-        handle["library/fragment_mz_df/b_z1"].attrs["unit"] = "ppm"
-    with pytest.raises(ValueError, match="HDF attribute differs"):
-        compare_hdf(*hdf_window_copy)
+from experiments.ablations.isolation_window.acquisition_metadata import finalize
 
 
 @pytest.fixture

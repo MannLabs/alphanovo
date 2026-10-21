@@ -50,15 +50,15 @@ def paired_manifest(tmp_path, alphabet):
         "files": [str(source)],
     }
     checkpoint = tmp_path / "checkpoint/final.ckpt"
-    checkpoint.parent.mkdir()
-    checkpoint.write_bytes(b"same explicitly selected inference checkpoint")
     jobs = []
     for mode in ("ppm", "window"):
         directory = tmp_path / mode
-        (directory / "results").mkdir(parents=True)
+        output = directory / "predictions"
+        output.mkdir(parents=True)
         profile = f"metadata_{mode}"
-        text = compose_job("baseline", profile, dataset, str(checkpoint), directory)
-        (directory / "config.yaml").write_text(text)
+        config = OmegaConf.create(compose_job("baseline", profile, dataset, str(checkpoint), directory))
+        config.inference.output_path = str(output)
+        OmegaConf.save(config, directory / "config.yaml")
         jobs.append(
             {
                 "variant": "baseline",
@@ -67,7 +67,6 @@ def paired_manifest(tmp_path, alphabet):
                 "destination": str(directory),
             }
         )
-        (directory / "execution.json").write_text(json.dumps({"returncode": 0}))
         rows = []
         for index, (sequence, mod, site) in enumerate(zip(sequences, mods, sites, strict=True)):
             truth = [alphabet.cls_idx, *alphabet.encode(sequence, mod, site), alphabet.eos_idx]
@@ -82,7 +81,7 @@ def paired_manifest(tmp_path, alphabet):
             )
         if mode == "window":
             rows.reverse()
-        with (directory / "results/species_predictions.csv").open("w", newline="") as handle:
+        with (output / "species_predictions.csv").open("w", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
@@ -145,7 +144,7 @@ def test_undefined_precision_replicates_are_counted_and_invalidate_interval(pair
     assert draws.shape[0] == 2000
 
 
-def test_hdf_pairing_uses_authoritative_unmodified_backbones_and_ungated_correctness(paired_manifest):
+def test_hdf_pairing_uses_source_backbones_and_ungated_correctness(paired_manifest):
     pair = load_pairs(paired_manifest)[0]
     assert pair.spectrum_ids.tolist() == [10, 11, 12]
     assert pair.backbones.tolist() == ["PEPTLDE", "RNKELNNGRL", "MASS"]
@@ -154,24 +153,53 @@ def test_hdf_pairing_uses_authoritative_unmodified_backbones_and_ungated_correct
     assert pair.metadata["modes"]["ppm"]["correct_negative_score"] == 1
 
 
-def test_paired_modes_require_identical_scientific_settings(paired_manifest):
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [("inference.isotope_error_range", [0, 3]), ("inference.model.checkpoint", "/other/checkpoint.ckpt")],
+)
+def test_paired_modes_require_identical_scientific_settings(paired_manifest, setting, value):
     config_path = paired_manifest.parent / "window/config.yaml"
     config = OmegaConf.load(config_path)
-    config.inference.isotope_error_range = [0, 3]
+    OmegaConf.update(config, setting, value)
     OmegaConf.save(config, config_path)
     with pytest.raises(ValueError, match="settings differ beyond precursor_match_mode"):
         load_pairs(paired_manifest)
 
 
+def test_datasets_require_one_selected_baseline_checkpoint(paired_manifest):
+    record = json.loads(paired_manifest.read_text())
+    record["datasets"].append({**record["datasets"][0], "name": "other_species"})
+    for job in list(record["jobs"]):
+        directory = paired_manifest.parent / "other_species" / job["profile"]
+        directory.mkdir(parents=True)
+        config = OmegaConf.load(f"{job['destination']}/config.yaml")
+        config.inference.model.checkpoint = str(paired_manifest.parent / "other.ckpt")
+        OmegaConf.save(config, directory / "config.yaml")
+        record["jobs"].append({**job, "dataset": "other_species", "destination": str(directory)})
+    paired_manifest.write_text(json.dumps(record))
+
+    with pytest.raises(ValueError, match="one selected baseline checkpoint across datasets"):
+        load_pairs(paired_manifest)
+
+
 def test_paired_analysis_retains_sources_and_operating_point_definitions(paired_manifest):
+    checkpoint = str(paired_manifest.parent / "selected.ckpt")
+    for mode in ("ppm", "window"):
+        config_path = paired_manifest.parent / mode / "config.yaml"
+        config = OmegaConf.load(config_path)
+        config.inference.model.checkpoint = checkpoint
+        OmegaConf.save(config, config_path)
     report_path = analyze(paired_manifest, paired_manifest.parent / "analysis")
     report = json.loads(report_path.read_text())
     assert report_path.name == "analysis.json"
-    assert report["checkpoint"] == str(paired_manifest.parent / "checkpoint/final.ckpt")
+    assert report["checkpoint"] == checkpoint
     dataset = report["datasets"][0]
+    assert dataset["checkpoint"] == checkpoint
     assert dataset["n_spectra"] == 3
     assert dataset["n_backbones"] == 3
-    assert dataset["modes"]["ppm"]["predictions"] == str(paired_manifest.parent / "ppm/results/species_predictions.csv")
+    assert dataset["modes"]["ppm"]["predictions"] == str(
+        paired_manifest.parent / "ppm/predictions/species_predictions.csv"
+    )
     with (report_path.parent / "operating_points.csv").open(newline="") as handle:
         points = list(csv.DictReader(handle))
     assert [(point["operating_point"], int(point["n_correct"])) for point in points] == [

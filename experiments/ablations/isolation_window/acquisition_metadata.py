@@ -21,11 +21,11 @@ app = typer.Typer(no_args_is_help=True)
 
 
 SPECIES = {
-    "Monodelphis_domestica": ("nontryptic", 9109),
-    "Chromera_Velia": ("nontryptic", 11920),
-    "Oryzias_latipes": ("nontryptic", 26786),
-    "Phaeodactylum_tricornutum": ("tryptic", 19671),
-    "N_crassa": ("phospho", 15507),
+    "Monodelphis_domestica": "nontryptic",
+    "Chromera_Velia": "nontryptic",
+    "Oryzias_latipes": "nontryptic",
+    "Phaeodactylum_tricornutum": "tryptic",
+    "N_crassa": "phospho",
 }
 
 
@@ -58,42 +58,6 @@ def normalized_raw_name(value: str) -> str:
     return value.replace("+", "").casefold()
 
 
-def arrays_equal(left: np.ndarray, right: np.ndarray) -> bool:
-    """Compare arrays exactly, permitting NaNs only in matching positions."""
-    if left.dtype.kind in "fc":
-        return bool(np.array_equal(left, right, equal_nan=True))
-    return bool(np.array_equal(left, right))
-
-
-def compare_hdf(original: Path, windows: Path) -> dict:
-    """Require identical HDF objects and values apart from added window columns."""
-    allowed = {f"library/precursor_df/{column}" for column in WINDOW_COLUMNS}
-    checked = []
-    with h5py.File(original, "r") as left, h5py.File(windows, "r") as right:
-        left_names, right_names = [], []
-        left.visit(left_names.append)
-        right.visit(right_names.append)
-        if set(right_names) - set(left_names) != allowed or set(left_names) - set(right_names):
-            raise ValueError("HDF mirror differs by more than the added isolation columns")
-        for name in ["/", *left_names]:
-            one, two = left[name], right[name]
-            if set(one.attrs) != set(two.attrs):
-                raise ValueError(f"HDF attribute keys differ: {name}")
-            for key in one.attrs:
-                if not arrays_equal(np.asarray(one.attrs[key]), np.asarray(two.attrs[key])):
-                    raise ValueError(f"HDF attribute differs: {name}:{key}")
-            if not isinstance(one, h5py.Dataset):
-                continue
-            if one.shape != two.shape or one.dtype != two.dtype:
-                raise ValueError(f"HDF shape or dtype differs: {name}")
-            selections = [()] if one.ndim == 0 else [slice(i, i + 65536) for i in range(0, len(one), 65536)]
-            for selection in selections:
-                if not arrays_equal(one[selection], two[selection]):
-                    raise ValueError(f"HDF values differ: {name}")
-            checked.append({"name": name, "shape": list(one.shape), "dtype": str(one.dtype)})
-    return {"original_columns_and_spectral_arrays_exact": True, "datasets": checked}
-
-
 def load_precursors(path: Path, dataset: str) -> pd.DataFrame:
     """Read precursor and window metadata without loading spectral arrays."""
     with h5py.File(path, "r") as handle:
@@ -102,17 +66,19 @@ def load_precursors(path: Path, dataset: str) -> pd.DataFrame:
     for column in frame.select_dtypes(include="object"):
         frame[column] = frame[column].map(lambda value: value.decode() if isinstance(value, bytes) else value)
     frame.insert(0, "dataset", dataset)
-    frame.insert(1, "regime", SPECIES[dataset][0])
+    frame.insert(1, "regime", SPECIES[dataset])
     frame.insert(2, "row_index", np.arange(len(frame)))
     frame["normalized_raw_name"] = frame.raw_name.map(normalized_raw_name)
     return frame
 
 
-def validate_precursors(frame: pd.DataFrame) -> dict:
-    """Validate complete metadata and report preserved acquisition multiplicities."""
+def validate_precursors(frame: pd.DataFrame) -> None:
+    """Validate unique spectrum-label indices and usable acquisition metadata."""
+    if frame.empty:
+        raise ValueError("Require precursor metadata for at least one spectrum-label entry.")
     species = frame.dataset.iloc[0]
-    if len(frame) != SPECIES[species][1] or frame.spec_idx.duplicated().any():
-        raise ValueError(f"Incorrect cohort size or duplicate inference indices: {species}")
+    if frame.spec_idx.duplicated().any():
+        raise ValueError(f"Duplicate inference indices: {species}")
     for column in (*WINDOW_COLUMNS, "rt", "precursor_mz", "precursor_mz_observed", "charge"):
         if not np.isfinite(frame[column]).all():
             raise ValueError(f"Nonfinite {column}: {species}")
@@ -121,37 +87,15 @@ def validate_precursors(frame: pd.DataFrame) -> dict:
     names = frame[["metadata_project_name", "raw_name", "normalized_raw_name"]].drop_duplicates()
     if names.duplicated(["metadata_project_name", "normalized_raw_name"]).any():
         raise ValueError(f"Raw-name normalization collision: {species}")
-    keys = ["metadata_project_name", "normalized_raw_name", "source_spec_idx"]
-    multiplicities = frame.groupby(keys, sort=False).size()
-    duplicates = frame[frame.duplicated(keys, keep=False)]
-    agreement = {}
-    for column in ("rt", "charge", "precursor_mz_observed", *WINDOW_COLUMNS):
-        grouped = duplicates.groupby(keys)[column]
-        agreement[column] = int((grouped.min() != grouped.max()).sum())
-    return {
-        "n_spectrum_labels": len(frame),
-        "unique_acquisition_keys": len(multiplicities),
-        "duplicate_acquisition_keys": int((multiplicities > 1).sum()),
-        "n_labels_on_repeated_acquisitions": len(duplicates),
-        "maximum_multiplicity": int(multiplicities.max()),
-        "duplicate_keys_with_differing_values": agreement,
-        "spectrum_labels_and_order_preserved": True,
-    }
 
 
-def theoretical_mass_check(frame: pd.DataFrame) -> dict:
+def theoretical_mass_check(frame: pd.DataFrame) -> None:
     """Recalculate label masses independently from sequences and modifications."""
     reference = frame[["sequence", "mods", "mod_sites", "charge", "nAA"]].copy()
     update_precursor_mz(reference)
     delta = reference.precursor_mz.to_numpy() - frame.precursor_mz.to_numpy()
     if not np.all(np.abs(delta) <= 1e-9):
         raise ValueError(f"Stored precursor_mz disagrees with label masses: {np.max(np.abs(delta))}")
-    return {
-        "mass_calculation": "alphabase.peptide.precursor.update_precursor_mz",
-        "absolute_tolerance_th": 1e-9,
-        "maximum_absolute_difference_th": float(np.max(np.abs(delta))),
-        "tolerance_reason": "Floating-point summation ordering only; below the precision of all stored m/z values.",
-    }
 
 
 def acquisition_tasks(frame: pd.DataFrame, copy_plan: dict, staged_root: Path) -> list[dict]:
@@ -187,23 +131,18 @@ def acquisition_tasks(frame: pd.DataFrame, copy_plan: dict, staged_root: Path) -
 
 
 @app.command()
-def prepare(original_cell: Path, window_cell: Path, staged_root: Path, output: Path) -> None:
-    """Check spectral preservation and prepare recorded acquisition scan extraction."""
-    original_cell, window_cell, staged_root = (path.resolve() for path in (original_cell, window_cell, staged_root))
-    datasets = [{"path": str(path)} for path in (original_cell, window_cell, staged_root)]
+def prepare(window_cell: Path, staged_root: Path, output: Path) -> None:
+    """Prepare recorded acquisition scan extraction for the selected window HDFs."""
+    window_cell, staged_root = (path.resolve() for path in (window_cell, staged_root))
+    datasets = [{"path": str(path)} for path in (window_cell, staged_root)]
     output = validate_output_root(output, datasets)
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "preparation.log")
-    frames, cohorts = [], {}
+    frames = []
     for dataset in SPECIES:
-        original, windows = (base / "hdf" / f"{dataset}.hdf" for base in (original_cell, window_cell))
-        comparison = compare_hdf(original, windows)
-        frame = load_precursors(windows, dataset)
-        cohorts[dataset] = {
-            **validate_precursors(frame),
-            "spectral_preservation": comparison,
-            "theoretical_mass": theoretical_mass_check(frame),
-        }
+        frame = load_precursors(window_cell / "hdf" / f"{dataset}.hdf", dataset)
+        validate_precursors(frame)
+        theoretical_mass_check(frame)
         frame["observed_offset_th"] = frame.precursor_mz_observed - frame.isolation_window_target_mz
         frame["theoretical_offset_th"] = frame.precursor_mz - frame.isolation_window_target_mz
         frames.append(frame)
@@ -213,7 +152,6 @@ def prepare(original_cell: Path, window_cell: Path, staged_root: Path, output: P
     copy_plan = json.loads((staged_root / "copy_plan.json").read_text())
     tasks = acquisition_tasks(spectra, copy_plan, staged_root)
     (output / "acquisition_tasks.json").write_text(json.dumps(tasks, indent=2) + "\n")
-    (output / "cohorts.json").write_text(json.dumps(cohorts, indent=2) + "\n")
 
 
 def _run_raw_task(raw_python: Path, output: Path, task: int) -> None:

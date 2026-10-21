@@ -8,6 +8,7 @@ apply the precursor-mismatch penalty.
 Plan the `metadata` study with the [inference workflow](../inference/README.md),
 execute its saved configurations and pass the resulting analysis index as
 `--manifest`. Use the same GPU for both modes of each dataset.
+The analysis reads predictions from each saved configuration's `inference.output_path`.
 [Input preparation](inputs.md) covers recorded window bounds and scan alignment.
 
 For labelled spectra, `analyze_predictions` reports precision, recall and coverage
@@ -23,7 +24,7 @@ uv run --no-sync python -m experiments.ablations.isolation_window.analyze_predic
   --output /path/to/alphanovo_paper/supplementary_data/isolation_window/analysis
 ```
 
-The analysis verifies spectrum pairing and recomputes peptide mass correctness.
+The analysis pairs spectra and recomputes peptide mass correctness.
 `operating_points.csv` supplies recall, precision and correct-spectrum counts;
 `paired_spectra.csv` retains the paired spectrum-level results. `differences.csv`
 and `paired_replicates.npz` supply the manuscript's paired bootstrap intervals.

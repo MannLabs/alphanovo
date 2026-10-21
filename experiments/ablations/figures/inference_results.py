@@ -2,7 +2,6 @@
 
 import csv
 import json
-import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,15 +64,6 @@ class PairedSpectrumCorrectness:
     correctness: np.ndarray
     metadata: dict
     reference: str = "baseline"
-
-
-def numeric_metric(value: str) -> float:
-    """Parse scalar representations emitted by the existing metrics CSV writer."""
-    wrapped = re.fullmatch(r"(?:tensor|np\.float\d+)\(([^,)]+)(?:,.*)?\)", value)
-    result = float(wrapped.group(1) if wrapped else value)
-    if not math.isfinite(result):
-        raise ValueError(f"Nonfinite recorded metric: {value}")
-    return result
 
 
 def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray, tuple[tuple[int, ...], ...]]:
@@ -159,32 +149,27 @@ def validate_measurement_settings(reference: dict, current: dict, variant: str) 
         raise ValueError(f"Measurement settings differ for {variant}.")
 
 
-def _completed_job(record: dict, job: dict) -> dict:
-    directory = Path(job["destination"])
-    config_text = (directory / "config.yaml").read_text()
-    execution = json.loads((directory / "execution.json").read_text())
-    dataset = next(item for item in record["datasets"] if item["name"] == job["dataset"])
-    if execution["returncode"] != 0:
-        raise ValueError(f"Incomplete evaluation: {directory}")
-    config = OmegaConf.to_container(OmegaConf.create(config_text), resolve=True)
-    if (
-        config["ablation"]["name"] != job["variant"]
-        or config["inference_ablation"]["name"] != job["profile"]
-        or config["inference"]["model"]["checkpoint"] != record["checkpoints"][job["variant"]]
-        or config["inference"]["peak_path"] != dataset["path"]
-        or config["inference"]["output_path"] != str(directory / "results")
-    ):
-        raise ValueError(f"Evaluation configuration does not match its declared inputs: {directory}")
-    if config["debug"]["enable"] or not config["inference"]["compute_metrics"]:
-        raise ValueError(f"Comparison requires full metric-enabled inference: {directory}")
-    return config
+def load_inference_config(job: dict) -> dict:
+    """Load the selected evaluation's resolved inference settings.
+
+    Parameters
+    ----------
+    job : dict
+        Analysis index entry containing the evaluation's ``destination``.
+
+    Returns
+    -------
+    dict
+        Settings from the evaluation directory's ``config.yaml``.
+    """
+    return OmegaConf.to_container(OmegaConf.load(Path(job["destination"]) / "config.yaml"), resolve=True)
 
 
-def _load_predictions(job: dict, alphabet: Alphabet) -> tuple[list[int], np.ndarray, tuple]:
-    directory = Path(job["destination"]) / "results"
-    predictions, metrics = list(directory.glob("*_predictions.csv")), list(directory.glob("*_metrics.csv"))
-    if len(predictions) != 1 or len(metrics) != 1:
-        raise ValueError(f"Expected one predictions and metrics file: {directory}")
+def _load_predictions(config: dict, alphabet: Alphabet) -> tuple[list[int], np.ndarray, tuple]:
+    directory = Path(config["inference"]["output_path"])
+    predictions = list(directory.glob("*_predictions.csv"))
+    if len(predictions) != 1:
+        raise ValueError(f"Expected one predictions file: {directory}")
     with predictions[0].open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     if not rows or any(int(row["beam_rank"]) != 0 for row in rows):
@@ -193,11 +178,6 @@ def _load_predictions(job: dict, alphabet: Alphabet) -> tuple[list[int], np.ndar
     if len(set(identifiers)) != len(identifiers):
         raise ValueError("Prediction spectrum IDs must be unique.")
     matches, references = score_predictions(rows, alphabet)
-    with metrics[0].open(newline="") as handle:
-        recorded = {row[""]: numeric_metric(row["value"]) for row in csv.DictReader(handle)}
-    point = recorded["test/mass_precision_recall_pep_recall"]
-    if not math.isclose(matches.mean(), point, rel_tol=0, abs_tol=1e-12):
-        raise ValueError(f"Reconstructed correctness differs from recorded peptide recall: {directory}")
     return identifiers, matches, references
 
 
@@ -227,15 +207,13 @@ def _load_dataset_pair(
     for variant in variants:
         record, jobs = selections[variant]
         dataset = next(item for item in record["datasets"] if item["name"] == name)
-        if dataset != source:
-            raise ValueError(f"Models do not share source inputs for {name}.")
-        config = _completed_job(record, jobs[name])
+        config = load_inference_config(jobs[name])
         current_settings = _measurement_settings(config)
         if measurement is None:
             measurement = current_settings
         else:
             validate_measurement_settings(measurement, current_settings, variant)
-        identifiers, correct, tokens = _load_predictions(jobs[name], alphabet)
+        identifiers, correct, tokens = _load_predictions(config, alphabet)
         positions = {identifier: index for index, identifier in enumerate(identifiers)}
         if set(positions) != set(backbones):
             raise ValueError(f"Prediction/reference spectrum coverage differs for {variant}/{name}.")
@@ -251,7 +229,7 @@ def _load_dataset_pair(
             "decoder_directions": directions,
             "total_beams": len(directions) * config["model"]["n_beams"],
             "training_seed": config["training"]["seed"]["random_seed"],
-            "manifest_checkpoint": record["checkpoints"][jobs[name]["variant"]],
+            "checkpoint": config["inference"]["model"]["checkpoint"],
             "measurement": current_settings,
             "source_inputs": dataset,
             "evaluation_directory": jobs[name]["destination"],

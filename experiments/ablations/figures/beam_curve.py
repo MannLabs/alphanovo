@@ -16,9 +16,9 @@ from matplotlib.ticker import MaxNLocator, NullLocator, ScalarFormatter
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.ablations.figures.inference_results import (
     InferenceSelection,
-    _completed_job,
     _selection_jobs,
     load_aligned_panel,
+    load_inference_config,
 )
 from experiments.ablations.figures.regimes import SPECIES_COHORTS, TEST_REGIMES, validate_regimes
 from experiments.ablations.figures.shared import panel_style
@@ -86,12 +86,12 @@ def validate_sources(
     """
     settings = {}
     for alias, selection in selections.items():
-        record, jobs = _selection_jobs(selection)
-        if record["checkpoints"][selection.variant] != checkpoint:
-            raise ValueError("Beam comparisons must use the original baseline checkpoint.")
+        _record, jobs = _selection_jobs(selection)
         for dataset in datasets:
-            config = _completed_job(record, jobs[dataset])
-            directions = config["inference"]["decoder_directions"] or config["model"]["decoder_directions"]
+            config = load_inference_config(jobs[dataset])
+            if config["inference"]["model"]["checkpoint"] != checkpoint:
+                raise ValueError("Beam comparisons must select the same baseline checkpoint path.")
+            directions = config["inference"]["decoder_directions"]
             if sorted(directions) != ["c_to_n", "n_to_c"] or config["model"]["n_beams"] != beams[alias]:
                 raise ValueError("Actual decoder directions or beam budget differ from the declared curve.")
             current = _scientific_settings(config)
@@ -121,12 +121,16 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
     validate_regimes(study)
     if spec["bootstrap"] != study["bootstrap"]:
         raise ValueError("Retain the original study's bootstrap settings.")
-    expected = {}
-    for split in ("validation", "test"):
-        manifest = json.loads(Path(study["models"]["baseline"][f"{split}_manifest"]).read_text())
-        expected[split] = manifest["checkpoints"]["baseline"]
-    if expected["validation"] != expected["test"]:
-        raise ValueError("The original study must use one baseline checkpoint across cohorts.")
+    checkpoints = set()
+    for split, datasets in (("validation", [study["validation_dataset"]]), ("test", list(TEST_REGIMES))):
+        selection = InferenceSelection(Path(study["models"]["baseline"][f"{split}_manifest"]), "baseline")
+        _record, jobs = _selection_jobs(selection)
+        checkpoints.update(
+            load_inference_config(jobs[dataset])["inference"]["model"]["checkpoint"] for dataset in datasets
+        )
+    if len(checkpoints) != 1:
+        raise ValueError("The selected study must use one baseline checkpoint path across cohorts.")
+    checkpoint = next(iter(checkpoints))
     rows, metadata, draws = [], [], {}
     cohorts = ([study["validation_dataset"]], *([dataset] for dataset in TEST_REGIMES))
     for index, ((name, _), datasets) in enumerate(zip(SPECIES_COHORTS, cohorts, strict=True)):
@@ -138,7 +142,7 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
             for source in spec["sources"]
         }
         beams = {alias: source["beams_per_decoder"] for alias, source in zip(selections, spec["sources"], strict=True)}
-        validate_sources(selections, datasets, beams, expected[split])
+        validate_sources(selections, datasets, beams, checkpoint)
         panel = load_aligned_panel(selections, name=name, datasets=datasets, reference=next(iter(selections)))
         result = absolute_bootstrap(panel, **spec["bootstrap"])
         for row in result.rows:

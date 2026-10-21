@@ -11,6 +11,7 @@ from pyarrow import ipc
 
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+from experiments.ablations.figures.evaluate import load_specification
 from experiments.ablations.inference.validation import (
     dataset_inputs,
     load_inputs,
@@ -90,6 +91,24 @@ def test_planning_resolves_inputs_relative_to_the_yaml(tmp_path, dataset_factory
     assert not Path(record["checkpoints"]["baseline"]).exists()
     assert record["datasets"][0]["path"] == str(tmp_path / "sources" / "spectra" / "spectra.hdf")
     assert Path(dataset_inputs(record["datasets"][0])["files"][0]).is_file()
+
+
+def test_pilot_uses_the_checkpoint_selected_in_inputs(tmp_path, dataset_factory, evaluation_config):
+    inputs = tmp_path / "inputs.yaml"
+    OmegaConf.save(
+        {"checkpoints": {"baseline": "checkpoints/trained.ckpt"}, "datasets": [dataset_factory(name="pilot")]},
+        inputs,
+    )
+    output_root = tmp_path / "pilot"
+    spec = tmp_path / "pilot.json"
+    spec.write_text(json.dumps({"inputs": str(inputs), "output_root": str(output_root), "studies": ["metadata"]}))
+
+    _settings, selected, checkpoint, output = load_specification(spec)
+
+    assert checkpoint == Path(evaluation_config.inference.model.checkpoint)
+    assert selected["checkpoints"] == {"baseline": str(checkpoint)}
+    assert output == output_root
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("kind", ["hdf", "arrow"])

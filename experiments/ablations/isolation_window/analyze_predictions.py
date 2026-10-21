@@ -68,12 +68,12 @@ def _analysis_tables(pairs: list[PairedDataset]) -> tuple[dict, list[dict], dict
 
 
 def analyze(manifest: Path, output: Path) -> Path:
-    """Analyze a complete paired inference manifest into a fresh artifact directory.
+    """Analyze paired inference outputs into a fresh artifact directory.
 
     Parameters
     ----------
     manifest : pathlib.Path
-        Existing complete metadata inference manifest.
+        Analysis index locating paired metadata inference configurations.
     output : pathlib.Path
         Fresh destination outside input source directories.
 
@@ -86,7 +86,7 @@ def analyze(manifest: Path, output: Path) -> Path:
     output = validate_output_root(output, record["datasets"])
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "analysis.log")
-    logger.info("Verifying completed paired inference: {}", manifest)
+    logger.info("Analyzing paired inference outputs: {}", manifest)
     pairs = load_pairs(manifest)
     tables, datasets, draws = _analysis_tables(pairs)
     for filename, rows in tables.items():
@@ -95,7 +95,7 @@ def analyze(manifest: Path, output: Path) -> Path:
     report = {
         "created_at": datetime.now(UTC).isoformat(),
         "manifest": str(manifest.resolve()),
-        "checkpoint": record["checkpoints"]["baseline"],
+        "checkpoint": pairs[0].metadata["checkpoint"],
         "datasets": datasets,
         "bootstrap": {
             "replicates": 2000,

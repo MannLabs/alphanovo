@@ -12,7 +12,7 @@ Focus on technical implementation, not on owning product decisions. Surface rele
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
 
-Local ablation workflows trust operator-selected checkpoints and stable inputs. Keep scientific checks for spectrum and reference alignment, recorded acquisition metadata, matched inference settings and valid measurement denominators. Do not add checksum manifests, audit receipts, producer snapshots or concurrent-edit guards.
+Local ablation workflows trust operator-selected checkpoints and inputs. Use configs as the source of checkpoint, input and output paths; analysis indexes only locate configs and source datasets. Keep scientific checks for spectrum and reference alignment, recorded acquisition metadata, matched inference settings and valid measurement denominators. Do not authenticate artifacts or require checksum manifests, execution or audit receipts, producer snapshots, full-file copy comparisons or concurrent-edit guards.
 
 ## Project overview
 

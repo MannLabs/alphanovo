@@ -17,7 +17,7 @@ uv run --no-sync python -m experiments.ablations.figures.plot render \
 
 `absolute` and `beam` prepare statistics before plotting; `render` reuses existing statistics. Each output contains one figure, its caption or layout metadata, and any newly computed statistics. Only complete comparisons are plotted.
 
-[inference_results.py](inference_results.py) loads completed predictions and pairs peptide correctness by spectrum across model variants. [absolute.py](absolute.py) computes absolute recall and backbone-bootstrap confidence intervals from the selections declared in [study_inputs.py](study_inputs.py).
+[inference_results.py](inference_results.py) loads each selected evaluation's `config.yaml` and reads predictions from its `inference.output_path`. Selected checkpoints and source inputs are trusted. Comparisons pair peptide correctness by spectrum and retain source reference alignment, matched inference settings and measured spectrum denominators. [absolute.py](absolute.py) computes absolute recall and backbone-bootstrap confidence intervals from the selections declared in [study_inputs.py](study_inputs.py).
 
 [forest.py](forest.py) renders the absolute-recall forest plot through [plot.py](plot.py). `beam_curve.py` handles beam-budget comparisons, and `intervals.py` contains shared panel helpers. Cluster resampling lives in `alphanovo.utils.bootstrap`.
 

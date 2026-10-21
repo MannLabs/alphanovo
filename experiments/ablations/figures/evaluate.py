@@ -57,15 +57,15 @@ def load_specification(spec: Path) -> tuple[dict, dict, Path, Path]:
         Settings, validated inputs, checkpoint path, and output root.
     """
     settings = json.loads(spec.read_text())
-    for key in ("checkpoint", "output_root", "inputs"):
+    for key in ("output_root", "inputs"):
         if not Path(settings[key]).is_absolute():
             raise ValueError(f"Specification {key} must be an absolute path.")
-    checkpoint = Path(settings["checkpoint"]).resolve()
-    if checkpoint.suffix != ".ckpt" or not checkpoint.is_file():
-        raise FileNotFoundError(f"Provide an exact existing .ckpt file: {checkpoint}")
     inputs = load_inputs(Path(settings["inputs"]), settings["studies"])
-    if len(inputs["checkpoints"]) != 1 or set(inputs["checkpoints"].values()) != {str(checkpoint)}:
-        raise ValueError("Inputs must declare exactly one checkpoint architecture and the exact specification file.")
+    if len(inputs["checkpoints"]) != 1:
+        raise ValueError("Inputs must declare exactly one checkpoint architecture.")
+    checkpoint = Path(next(iter(inputs["checkpoints"].values())))
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"Checkpoint does not exist: {checkpoint}")
     output_root = validate_output_root(Path(settings["output_root"]), inputs["datasets"])
     if output_root.is_relative_to(checkpoint.parent):
         raise ValueError("Inference output must be outside the reused checkpoint directory.")

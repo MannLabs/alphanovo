@@ -185,7 +185,7 @@ def validate_evaluation(config: DictConfig) -> Path:
     Returns
     -------
     pathlib.Path
-        Resolved log directory for the runner log and completion status.
+        Resolved directory for the runner log.
     """
     paths = {
         "inference.model.checkpoint": Path(config.inference.model.checkpoint).expanduser(),
