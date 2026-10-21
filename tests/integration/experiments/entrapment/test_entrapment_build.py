@@ -1,7 +1,6 @@
 """Panel-construction invariants for the cross-species entrapment experiment."""
 
 import json
-from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -16,16 +15,11 @@ from experiments.entrapment.build import (
     _explained_by_universe,
     _filter_options,
     _score_match,
-    _universe_screen_receipt,
     build_filter_reference,
     load_contaminant_records,
 )
 from experiments.entrapment.estimators import combined_fdp, panel_sides
-from experiments.entrapment.workflow import (
-    _assert_filter_options,
-    _assert_universe_screen,
-    output_specs,
-)
+from experiments.entrapment.workflow import output_specs
 
 
 @pytest.fixture
@@ -98,33 +92,6 @@ def test_foreign_only_generation_stays_available(tmp_path) -> None:
     specs = output_specs(tmp_path, include_shuffled=False)
 
     assert all(entrapment != "shuffled" for _, entrapment, _ in specs)
-
-
-def test_workflow_validates_filter_depth() -> None:
-    options = asdict(_filter_options())
-    _assert_filter_options({"options": options}, "test")
-    options["mass_equiv_max_substitutions"] = 1
-
-    with pytest.raises(ValueError, match="filter options differ"):
-        _assert_filter_options({"options": options}, "test")
-
-
-def test_workflow_validates_every_filter_option() -> None:
-    options = asdict(_filter_options())
-    options["remove_precursor_penalty"] = True
-
-    with pytest.raises(ValueError, match="filter options differ"):
-        _assert_filter_options({"options": options}, "test")
-
-
-def test_workflow_validates_universe_screen_provenance() -> None:
-    screen = _universe_screen_receipt()
-    receipt = {"target_universe_screen": screen}
-    _assert_universe_screen(receipt, "test")
-    screen["direction"] = "candidate_to_target_prediction"
-
-    with pytest.raises(ValueError, match="target universe screen differs"):
-        _assert_universe_screen(receipt, "test")
 
 
 def test_contaminant_records_cover_the_digestion_enzymes(contaminant_records: dict[str, str]) -> None:

@@ -43,13 +43,16 @@ The command immediately submits a CPU coordinator and writes
 
 1. builds nine foreign panels and nine shuffled controls with two composed
    mass-equivalent substitutions;
-2. validates every receipt, FASTA, panel source, raw file, executable, and search configuration;
+2. checks peptide-set counts, shuffled pairs, entrapment ratios and required search inputs;
 3. submits the independent `speclib -> search -> analysis` chains; and
 4. submits one final job with an `afterok` dependency on every analysis job.
 
 The final job writes `entrapment_fdp_stack.csv` under the output root. Its job ID and the
 complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
+
+Configured input paths and generated panels are trusted. The workflow records
+their paths and filtering settings without hashing or rechecking their origin.
 
 Shuffled controls are enabled by default; pass `--no-include-shuffled` for foreign panels
 only. Each generation requires unused panel directories and receipts. Pass a new
