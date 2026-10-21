@@ -101,7 +101,7 @@ def _group_spans(ordered: relations.Relation) -> Iterator[dict]:
         yield {"digest": _key_digest(previous), "start": start, "stop": position}
 
 
-def _write_groups(ordered: relations.Relation, root: Path, memory_bytes: int) -> int:
+def _write_groups(ordered: relations.Relation, root: Path, memory_bytes: int) -> None:
     unsorted = root / "groups.parquet"
     relations.write_rows(unsorted, GROUP_SCHEMA, _group_spans(ordered))
     groups = relations.sort_files(
@@ -127,7 +127,6 @@ def _write_groups(ordered: relations.Relation, root: Path, memory_bytes: int) ->
             array.flush()
     unsorted.unlink()
     groups.paths[0].unlink()
-    return groups.rows
 
 
 def _unique_last(array: pa.Array, previous: bytes | None) -> bytes | None:
@@ -197,40 +196,18 @@ def build_index(
     ordered = _ordered_payload(path, schema, keys, root, memory_bytes)
     payload_fields = [name for name in schema.names if name not in keys]
     _write_sidecars(ordered, payload_fields, root, unique=unique)
-    group_rows = _write_groups(ordered, root, memory_bytes)
-    with pq.ParquetFile(ordered.paths[0]) as reader:
-        groups = [0]
-        for number in range(reader.num_row_groups):
-            groups.append(groups[-1] + reader.metadata.row_group(number).num_rows)
+    _write_groups(ordered, root, memory_bytes)
     descriptor: dict = {
-        "path": str(ordered.paths[0]),
         "offsets": str(root / "offsets.npy"),
         "keys": str(root / "keys.bin"),
         "payload": str(root / "payload.arrow"),
         "payload_offsets": str(root / "payload_offsets.npy"),
         "key_fields": list(keys),
         "schema": base64.b64encode(schema.serialize().to_pybytes()).decode("ascii"),
-        "row_groups": groups,
         "rows": ordered.rows,
-        "group_rows": group_rows,
     }
     descriptor.update({name: str(root / (name + ".npy")) for name in GROUP_SCHEMA.names})
     return descriptor
-
-
-def _validate_offsets(offsets: np.ndarray, rows: int, size: int) -> None:
-    if offsets.ndim != 1 or offsets.dtype != np.dtype(np.int64) or len(offsets) != rows + 1:
-        raise ValueError("Ownership lookup offset type or coverage changed")
-    if offsets[0] != 0 or offsets[-1] != size:
-        raise ValueError("Ownership lookup byte coverage changed")
-    previous = -1
-    for start in range(0, len(offsets), 65536):
-        values = offsets[start : start + 65536]
-        if values[0] <= previous or np.any(values < 0) or np.any(values > size) or np.any(values[1:] <= values[:-1]):
-            raise ValueError("Ownership lookup byte spans changed")
-        if (start and values[0] - previous > IPC_BATCH_BYTES) or np.any(values[1:] - values[:-1] > IPC_BATCH_BYTES):
-            raise MemoryError("Ownership lookup byte span exceeds the private memory budget")
-        previous = int(values[-1])
 
 
 class _CacheBudget:
@@ -274,7 +251,6 @@ class FileKeyLookup:
         self,
         descriptor: dict,
         *,
-        memory_bytes: int = DEFAULT_MEMORY_BYTES,
         cache_budget: _CacheBudget | None = None,
         normalization_metadata: bool = False,
     ) -> None:
@@ -285,13 +261,9 @@ class FileKeyLookup:
         self.batches = OrderedDict()
         self.cache_budget, self.cached, self.cached_bytes = cache_budget, None, 0
         self.normalization_metadata = normalization_metadata
-        self.memory_bytes = memory_bytes
         self.last_key, self.last_span = None, (0, 0)
         try:
             self._open(descriptor)
-            self._validate_layout()
-            self._validate_key_rows()
-            self._validate_group_spans()
             self._load_columns()
         except BaseException:
             self.close()
@@ -314,116 +286,10 @@ class FileKeyLookup:
         self.schema = pa.ipc.read_schema(pa.BufferReader(base64.b64decode(descriptor["schema"], validate=True)))
         self.key_fields = tuple(descriptor["key_fields"])
         self.payload_fields = tuple(name for name in self.schema.names if name not in self.key_fields)
-        self.reader = pq.ParquetFile(descriptor["path"])
-        self.resources.callback(self.reader.close)
         self.ipc_input = pa.memory_map(descriptor["payload"], "r")
         self.resources.callback(self.ipc_input.close)
         self.ipc_reader = pa.ipc.open_file(self.ipc_input)
         self.group_arrays = {name: self._open_array(descriptor[name]) for name in GROUP_SCHEMA.names}
-
-    def _validate_layout(self) -> None:
-        rows = self.descriptor["rows"]
-        if type(rows) is not int or rows < 0 or self.reader.metadata.num_rows != rows:
-            raise ValueError("Ownership lookup row coverage changed")
-        _validate_schema(self.schema, self.key_fields)
-        indexed = pa.schema([*self.schema, (KEY, pa.binary())], metadata=self.schema.metadata)
-        payload = pa.schema([self.schema.field(name) for name in self.payload_fields], metadata=self.schema.metadata)
-        if not self.reader.schema_arrow.equals(indexed, check_metadata=True) or not self.ipc_reader.schema.equals(
-            payload, check_metadata=True
-        ):
-            raise ValueError("Ownership lookup typed payload schema changed")
-        _validate_offsets(self.offsets, rows, Path(self.descriptor["keys"]).stat().st_size)
-        groups = [0]
-        for number in range(self.reader.num_row_groups):
-            groups.append(groups[-1] + self.reader.metadata.row_group(number).num_rows)
-        if self.descriptor["row_groups"] != groups or any(
-            type(value) is not int for value in self.descriptor["row_groups"]
-        ):
-            raise ValueError("Ownership lookup Parquet boundaries changed")
-        count = self.descriptor["group_rows"]
-        if type(count) is not int or count < 0:
-            raise ValueError("Ownership exact group coverage changed")
-        for name, array in self.group_arrays.items():
-            dtype = np.dtype(np.uint64 if name == "digest" else np.int64)
-            if array.ndim != 1 or array.dtype != dtype or len(array) != count:
-                raise ValueError("Ownership exact group array type or coverage changed")
-        self._validate_payload_batches(rows)
-
-    def _validate_payload_batches(self, rows: int) -> None:
-        boundaries = self.payload_offsets
-        assert boundaries is not None
-        if (
-            boundaries.ndim != 1
-            or boundaries.dtype != np.dtype(np.int64)
-            or len(boundaries) != self.ipc_reader.num_record_batches + 1
-            or boundaries[0] != 0
-            or boundaries[-1] != rows
-        ):
-            raise ValueError("Ownership payload offset type or byte spans changed")
-        for number in range(self.ipc_reader.num_record_batches):
-            batch = self.ipc_reader.get_batch(number)
-            if len(batch) != int(boundaries[number + 1] - boundaries[number]) or not len(batch):
-                raise ValueError("Ownership payload byte spans changed")
-            if batch.nbytes > IPC_BATCH_BYTES:
-                raise MemoryError("Ownership payload batch exceeds the private memory budget")
-
-    def _validate_key_rows(self) -> None:
-        position, total_bytes, previous = 0, 0, None
-        assert self.offsets is not None
-        for batch in self.reader.iter_batches(columns=[KEY, *self.key_fields], batch_size=8192, use_threads=False):
-            array = batch.column(KEY)
-            if array.null_count:
-                raise ValueError("Ownership key rows cannot be NULL")
-            if not pc.all(pc.equal(array, _encoded_keys(batch, self.key_fields))).as_py():
-                raise ValueError("Ownership key fields and literal bytes changed")
-            if len(array):
-                if (previous is not None and array[0].as_py() < previous) or (
-                    len(array) > 1 and pc.any(pc.less(array.slice(1), array.slice(0, len(array) - 1))).as_py()
-                ):
-                    raise ValueError("Ownership key rows are unordered")
-                previous = array[-1].as_py()
-            buffers = array.buffers()
-            raw = np.frombuffer(buffers[1], dtype=np.int32)[array.offset : array.offset + len(array) + 1]
-            first, last = int(raw[0]), int(raw[-1])
-            expected = total_bytes + raw.astype(np.int64) - first
-            if not np.array_equal(self.offsets[position : position + len(array) + 1], expected):
-                raise ValueError("Ownership key row boundaries changed")
-            position += len(array)
-            total_bytes += last - first
-        if position != self.descriptor["rows"]:
-            raise ValueError("Ownership key rows and literal bytes changed")
-
-    def _groups_in_position_order(self) -> Iterator[dict]:
-        count = self.descriptor["group_rows"]
-        if count * 16 > self.memory_bytes // 2:
-            raise MemoryError("Ownership group ordering exceeds the configured working memory budget")
-        order = np.argsort(self.group_arrays["start"], kind="stable")
-        for number in order:
-            yield {name: int(array[number]) for name, array in self.group_arrays.items()}
-
-    def _validate_group_spans(self) -> None:
-        end, previous, last_digest, last_start = 0, None, -1, -1
-        for begin in range(0, self.descriptor["group_rows"], 65536):
-            digest = self.group_arrays["digest"][begin : begin + 65536]
-            start = self.group_arrays["start"][begin : begin + 65536]
-            if len(digest) and (
-                int(digest[0]) < last_digest or (int(digest[0]) == last_digest and int(start[0]) <= last_start)
-            ):
-                raise ValueError("Ownership group digest ordering changed")
-            if np.any(digest[1:] < digest[:-1]) or np.any((digest[1:] == digest[:-1]) & (start[1:] <= start[:-1])):
-                raise ValueError("Ownership group digest ordering changed")
-            if len(digest):
-                last_digest, last_start = int(digest[-1]), int(start[-1])
-        for span in self._groups_in_position_order():
-            start, stop = span["start"], span["stop"]
-            if start != end or stop <= start or stop > self.descriptor["rows"]:
-                raise ValueError("Ownership exact groups have gaps or overlaps")
-            value = self._key(start)
-            if value != self._key(stop - 1) or previous == value or span["digest"] != _key_digest(value):
-                raise ValueError("Ownership exact group literal span changed")
-            previous, end = value, stop
-        if end != self.descriptor["rows"]:
-            raise ValueError("Ownership exact groups changed complete row coverage")
 
     def _key(self, position: int) -> bytes:
         if self.keys is None:
@@ -624,7 +490,6 @@ class AssignmentFiles:
     def prepare_row_owners(self) -> None:
         self.owner_lookup = FileKeyLookup(
             build_index(self.row_owners, QUERY_FIELDS, self.root / "row_owner_index", memory_bytes=self.memory_bytes),
-            memory_bytes=self.memory_bytes,
             cache_budget=self.cache_budget,
         )
 
@@ -635,9 +500,7 @@ class AssignmentFiles:
             if offered is not None
             else build_index(self.offered, ("form",), self.root / "offered_index", memory_bytes=self.memory_bytes)
         )
-        self.offered_lookup = FileKeyLookup(
-            descriptor, memory_bytes=self.memory_bytes, cache_budget=self.cache_budget, normalization_metadata=True
-        )
+        self.offered_lookup = FileKeyLookup(descriptor, cache_budget=self.cache_budget, normalization_metadata=True)
 
     def row_proteins(self, query: tuple) -> list[str]:
         return sorted(self.owner_lookup.column_values(query, "protein"))
@@ -693,7 +556,7 @@ class AssignmentFiles:
             memory_bytes=self.memory_bytes,
             unique=True,
         )
-        self.primary_lookup = FileKeyLookup(descriptor, memory_bytes=self.memory_bytes, cache_budget=self.cache_budget)
+        self.primary_lookup = FileKeyLookup(descriptor, cache_budget=self.cache_budget)
         self.pin_counts = np.lib.format.open_memmap(
             self.root / "pin_counts.npy", mode="w+", dtype=np.int64, shape=(descriptor["rows"],)
         )
@@ -716,7 +579,7 @@ class AssignmentFiles:
         return len(self.pin_counts), joined_hits, joined_rows
 
     def close(self) -> None:
-        """Release all stage readers even when a final provenance check fails."""
+        """Release all stage readers and writable buffers."""
         with ExitStack() as resources:
             for lookup in (self.owner_lookup, self.offered_lookup, self.primary_lookup):
                 if lookup is not None:

@@ -259,7 +259,6 @@ class _InventoryReaders:
     def __init__(self, descriptor: dict, workers: int, memory_bytes: int = DEFAULT_MEMORY_BYTES) -> None:
         _positive_resources({"workers": workers})
         self.descriptor, self.workers = descriptor, workers
-        self.memory_bytes = memory_bytes // workers
         self.cache_limit = min(CACHE_BYTES, memory_bytes // 2) // workers
         self.local = local()
         self.readers: list[assignment_files.FileKeyLookup] = []
@@ -284,7 +283,6 @@ class _InventoryReaders:
         try:
             reader = assignment_files.FileKeyLookup(
                 self.descriptor,
-                memory_bytes=self.memory_bytes,
                 cache_budget=assignment_files._CacheBudget(self.cache_limit),
             )
         except BaseException:
