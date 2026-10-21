@@ -1,4 +1,21 @@
-"""Reusable, read-only indices for the existing anchor-bag matcher."""
+"""Find partially resolved peptides in proteins using fixed anchors and bags.
+
+Inputs are integer query IDs paired with anchor-bag patterns and FASTA chunks
+mapping protein record IDs to sequences. Letters outside brackets must match in
+order; bracketed letters specify the residue counts in that interval, with their
+order unresolved. For example, ``PEPT[AG]IDE`` allows either AG or GA in the bag.
+
+Construction uses the existing anchor-bag matcher to choose a literal seed and
+compile the remaining checks. Each scan locates those seeds, checks the other
+fixed residues and each bag's exact composition, and yields each matching
+query-ID/record-ID pair once. Identical compiled patterns share storage while
+retaining every query ID. Patterns without sufficient anchors produce no hits.
+
+Normalization collapses I and L by default. No mass-equivalent substitutions
+are added, and matching does not establish digestion eligibility or spectrum
+support. The reusable index stays read-only during scans; callers load and chunk
+the FASTA and interpret the resulting protein matches.
+"""
 
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -10,6 +27,7 @@ import numpy as np
 
 from alphanovo.utils.anchor_bag_matcher import (
     VERIFY_CHUNK_SIZE,
+    FlatProteome,
     PreparedPattern,
     _verify,
     build_flat_proteome,
@@ -19,14 +37,14 @@ from alphanovo.utils.anchor_bag_matcher import (
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
-def _freeze(values: array | np.ndarray, columns: int = 1) -> np.ndarray:
+def _freeze(values: array | np.ndarray, column_count: int = 1) -> np.ndarray:
     """Copy numeric storage into immutable bytes, not merely a write-disabled owner."""
     result = np.frombuffer(values.tobytes(), dtype=np.int64)
-    return result if columns == 1 else result.reshape(-1, columns)
+    return result if column_count == 1 else result.reshape(-1, column_count)
 
 
-def _group_rows(groups: array, group_count: int) -> tuple[np.ndarray, np.ndarray]:
-    """Return CSR offsets and a stable permutation for packed group numbers."""
+def _group_offsets(groups: array, group_count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return group offsets and a stable permutation for packed group numbers."""
     values = np.frombuffer(groups, dtype=np.int64)
     offsets = np.empty(group_count + 1, dtype=np.int64)
     offsets[0] = 0
@@ -49,9 +67,47 @@ def _pack_verifier(prepared: PreparedPattern) -> tuple[bytes, array, array, byte
     return key, residues, bags, bag_bytes
 
 
+def _seed_id(seed: str, seed_ids: dict[str, int], seed_lengths: array, automaton: ahocorasick.Automaton) -> int:
+    """Reuse a compiled seed or add it to the shared search automaton."""
+    seed_id = seed_ids.get(seed)
+    if seed_id is None:
+        seed_id = len(seed_ids)
+        seed_ids[seed] = seed_id
+        seed_lengths.append(len(seed))
+        automaton.add_word(seed, seed_id)
+    return seed_id
+
+
+def _append_bag_steps(bags: array, bag_bytes: bytearray, bag_steps: array, bag_residues: bytearray) -> None:
+    """Append bag checks with offsets into the combined residue buffer."""
+    byte_start = len(bag_residues)
+    for offset, length, begin, end in np.frombuffer(bags, dtype=np.int64).reshape(-1, 4):
+        bag_steps.extend((offset, length, byte_start + begin, byte_start + end))
+    bag_residues.extend(bag_bytes)
+
+
+def _matching_protein_records(
+    prepared: PreparedPattern, seed_positions: np.ndarray, flat: FlatProteome
+) -> Iterator[str]:
+    """Verify seed occurrences in chunks and yield each matching protein once."""
+    last_protein_index = -1
+    for begin in range(0, seed_positions.size, VERIFY_CHUNK_SIZE):
+        starts = seed_positions[begin : begin + VERIFY_CHUNK_SIZE] - prepared.seed_offset
+        starts = starts[starts >= 0]
+        matches = _verify(prepared, starts, flat.buffer)
+        if matches.size == 0:
+            continue
+        protein_indices = np.searchsorted(flat.protein_starts, matches, side="right") - 1
+        # Ordered matches let one index deduplicate proteins across chunks.
+        for protein_index in np.unique(protein_indices):
+            if protein_index != last_protein_index:
+                last_protein_index = int(protein_index)
+                yield flat.protein_ids[last_protein_index]
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedBagIndex:
-    """Compile anchor-bag queries once for repeated, independent FASTA scans.
+    """Store reusable anchor-bag searches and all their original query IDs.
 
     Construct an index with :meth:`build`. Seed selection and verification use
     the existing anchor-bag matcher without mass-equivalence expansion. Aliases
@@ -85,7 +141,7 @@ class PreparedBagIndex:
     _bag_residues: np.ndarray
     _query_offsets: np.ndarray
     _query_ids: np.ndarray
-    _max_length: int
+    _max_pattern_length: int
 
     @classmethod
     def build(
@@ -128,7 +184,7 @@ class PreparedBagIndex:
         query_patterns = array("q")
         query_ids = array("q")
         query_count = 0
-        max_length = 0
+        max_pattern_length = 0
         residue_counts = np.zeros(256, dtype=np.int64)
 
         for query_id, pattern in queries:
@@ -138,25 +194,15 @@ class PreparedBagIndex:
                 continue
 
             key, residues, bags, bag_bytes = _pack_verifier(prepared)
-            seed = prepared.seed_anchor
             pattern_id = pattern_ids.get(key)
             if pattern_id is None:
                 pattern_id = len(pattern_ids)
                 pattern_ids[key] = pattern_id
-                seed_id = seed_ids.get(seed)
-                if seed_id is None:
-                    seed_id = len(seed_ids)
-                    seed_ids[seed] = seed_id
-                    seed_lengths.append(len(seed))
-                    automaton.add_word(seed, seed_id)
-                pattern_seeds.append(seed_id)
+                pattern_seeds.append(_seed_id(prepared.seed_anchor, seed_ids, seed_lengths, automaton))
                 residue_begin = len(residue_steps) // 2
                 bag_begin = len(bag_steps) // 4
                 residue_steps.extend(residues)
-                byte_begin = len(bag_residues)
-                for offset, length, begin, end in np.frombuffer(bags, dtype=np.int64).reshape(-1, 4):
-                    bag_steps.extend((offset, length, byte_begin + begin, byte_begin + end))
-                bag_residues.extend(bag_bytes)
+                _append_bag_steps(bags, bag_bytes, bag_steps, bag_residues)
                 patterns.extend(
                     (
                         prepared.total_length,
@@ -167,14 +213,14 @@ class PreparedBagIndex:
                         len(bag_steps) // 4,
                     ),
                 )
-                max_length = max(max_length, prepared.total_length)
+                max_pattern_length = max(max_pattern_length, prepared.total_length)
             query_patterns.append(pattern_id)
             query_ids.append(query_id)
 
         if seed_ids:
             automaton.make_automaton()
-        seed_offsets, seed_patterns = _group_rows(pattern_seeds, len(seed_ids))
-        query_offsets, query_order = _group_rows(query_patterns, len(pattern_ids))
+        seed_offsets, seed_patterns = _group_offsets(pattern_seeds, len(seed_ids))
+        query_offsets, query_order = _group_offsets(query_patterns, len(pattern_ids))
         tables = (
             _freeze(seed_lengths),
             seed_offsets,
@@ -187,7 +233,7 @@ class PreparedBagIndex:
             _freeze(np.frombuffer(query_ids, dtype=np.int64)[query_order]),
         )
         memory_bytes = sum(table.nbytes for table in tables) + automaton.get_stats()["total_size"]
-        return cls(query_count, memory_bytes, automaton, *tables, max_length)
+        return cls(query_count, memory_bytes, automaton, *tables, max_pattern_length)
 
     def iter_hits(
         self,
@@ -222,43 +268,33 @@ class PreparedBagIndex:
         """
         if self._seed_lengths.size == 0 or not fasta:
             return
-        flat = build_flat_proteome(fasta, normalizer, pad=self._max_length)
+        flat = build_flat_proteome(fasta, normalizer, pad=self._max_pattern_length)
         positions = self._seed_positions(flat.buffer)
 
         for seed_id, occurrences in positions.items():
             seed_positions = np.frombuffer(occurrences, dtype=np.int64)
-            lo, hi = self._seed_offsets[seed_id : seed_id + 2]
-            for pattern_id in self._seed_patterns[lo:hi]:
-                total_length, seed_offset, residue_lo, residue_hi, bag_lo, bag_hi = self._patterns[pattern_id]
-                residue_steps = [
-                    (int(offset), int(residue)) for offset, residue in self._residue_steps[residue_lo:residue_hi]
-                ]
-                residue_steps.sort(key=lambda step: flat.residue_counts[step[1]])
-                bag_steps = [
-                    (int(offset), int(length), self._bag_residues[begin:end])
-                    for offset, length, begin, end in self._bag_steps[bag_lo:bag_hi]
-                ]
-                # _verify consumes only the steps; the seed is already matched.
-                prepared = PreparedPattern(int(total_length), "", int(seed_offset), residue_steps, bag_steps)
-                query_lo, query_hi = self._query_offsets[pattern_id : pattern_id + 2]
-                query_ids = self._query_ids[query_lo:query_hi]
-                last_protein = -1
-                for begin in range(0, seed_positions.size, VERIFY_CHUNK_SIZE):
-                    starts = seed_positions[begin : begin + VERIFY_CHUNK_SIZE] - seed_offset
-                    starts = starts[starts >= 0]
-                    matches = _verify(prepared, starts, flat.buffer)
-                    if matches.size == 0:
-                        continue
-                    proteins = np.searchsorted(flat.protein_starts, matches, side="right") - 1
-                    # Seed occurrences and surviving starts are ordered, so one
-                    # integer also deduplicates matches across candidate chunks.
-                    for protein_index in np.unique(proteins):
-                        if protein_index == last_protein:
-                            continue
-                        last_protein = int(protein_index)
-                        record_id = flat.protein_ids[last_protein]
-                        for query_id in query_ids:
-                            yield int(query_id), record_id
+            pattern_start, pattern_stop = self._seed_offsets[seed_id : seed_id + 2]
+            for pattern_id in self._seed_patterns[pattern_start:pattern_stop]:
+                prepared = self._prepared_pattern(pattern_id, flat.residue_counts)
+                query_start, query_stop = self._query_offsets[pattern_id : pattern_id + 2]
+                query_ids = self._query_ids[query_start:query_stop]
+                for record_id in _matching_protein_records(prepared, seed_positions, flat):
+                    for query_id in query_ids:
+                        yield int(query_id), record_id
+
+    def _prepared_pattern(self, pattern_id: int, residue_counts: np.ndarray) -> PreparedPattern:
+        """Read one pattern's checks and test the rarest fixed residues first."""
+        total_length, seed_offset, residue_start, residue_stop, bag_start, bag_stop = self._patterns[pattern_id]
+        residue_steps = [
+            (int(offset), int(residue)) for offset, residue in self._residue_steps[residue_start:residue_stop]
+        ]
+        residue_steps.sort(key=lambda step: residue_counts[step[1]])
+        bag_steps = [
+            (int(offset), int(length), self._bag_residues[begin:end])
+            for offset, length, begin, end in self._bag_steps[bag_start:bag_stop]
+        ]
+        # _verify consumes only the checks; the seed is already matched.
+        return PreparedPattern(int(total_length), "", int(seed_offset), residue_steps, bag_steps)
 
     def _seed_positions(self, buffer: np.ndarray) -> dict[int, array]:
         # Decode directly, avoiding a second intermediate bytes copy.

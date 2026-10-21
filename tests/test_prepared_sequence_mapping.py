@@ -16,7 +16,7 @@ def _public_hits(queries, fasta, normalizer):
     }
 
 
-def test_alias_owners_survive_overlaps_and_repeated_occurrences():
+def test_alias_queries_survive_overlaps_and_repeated_occurrences():
     queries = [
         (9223372036854775807, " il "),
         (-9223372036854775808, "LL"),
