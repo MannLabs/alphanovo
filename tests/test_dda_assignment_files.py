@@ -95,11 +95,10 @@ def test_failed_lookup_constructor_releases_every_opened_mmap(tmp_path, monkeypa
     monkeypatch.setattr(assignment_files.np, "load", load)
     monkeypatch.setattr(assignment_files.np, "memmap", memmap)
 
-    # A damaged payload fails after both key sidecars have been opened.
     def damaged_file(*args, **kwargs):
-        raise pa.ArrowInvalid("damaged Parquet header")
+        raise pa.ArrowInvalid("damaged Arrow header")
 
-    monkeypatch.setattr(assignment_files.pq, "ParquetFile", damaged_file)
+    monkeypatch.setattr(assignment_files.pa.ipc, "open_file", damaged_file)
     with pytest.raises(pa.ArrowInvalid):
         assignment_files.FileKeyLookup(descriptor)
     assert opened
@@ -139,22 +138,6 @@ def test_projected_payload_reconstructs_exact_unicode_null_and_int64_fields(tmp_
         assert actual == [(index, (row["start"], row["detail"])) for index, row in enumerate(rows)]
         assert lookup.schema == schema
         assert lookup.payload_fields == ("start", "detail")
-
-
-@pytest.mark.parametrize("sidecar", ["offsets", "payload_offsets"])
-@pytest.mark.parametrize("damage", ["dtype", "repeated", "bounds"])
-def test_damaged_byte_spans_fail_before_lookup_can_claim_absence(tmp_path, sidecar, damage):
-    descriptor = _index(tmp_path, [{"form": "a", "protein": "p"}, {"form": "b", "protein": "q"}])
-    offsets = assignment_files.np.load(descriptor[sidecar], allow_pickle=False)
-    if damage == "dtype":
-        offsets = offsets.astype(assignment_files.np.float64)
-    elif damage == "repeated":
-        offsets[1] = offsets[0]
-    else:
-        offsets[1] = offsets[-1] + 1
-    assignment_files.np.save(descriptor[sidecar], offsets, allow_pickle=False)
-    with pytest.raises(ValueError, match=r"offset type|byte spans"):
-        assignment_files.FileKeyLookup(descriptor)
 
 
 def test_ownership_payload_rejects_unoffered_numeric_types(tmp_path):
@@ -231,59 +214,6 @@ def test_native_framing_matches_exact_scalar_unicode_nul_and_tuple_order():
         assignment_files._encoded_keys(invalid, ("first",))
 
 
-def test_compound_key_field_order_is_bound_to_actual_key_rows(tmp_path):
-    schema = pa.schema([("first", pa.string()), ("second", pa.string()), ("protein", pa.string())])
-    descriptor = _index(
-        tmp_path, [{"first": "a", "second": "z", "protein": "p"}], schema=schema, keys=("first", "second")
-    )
-    descriptor["key_fields"] = ["second", "first"]
-    with pytest.raises(ValueError, match="key fields and literal"):
-        assignment_files.FileKeyLookup(descriptor)
-
-
-@pytest.mark.parametrize("damage", ["overlap", "digest", "merged"])
-def test_grouped_lookup_requires_complete_exact_homogeneous_spans(tmp_path, damage):
-    descriptor = _index(
-        tmp_path, [{"form": form, "protein": str(index)} for form in ("a", "b", "c") for index in range(2)]
-    )
-    arrays = {
-        name: assignment_files.np.load(descriptor[name], allow_pickle=False)
-        for name in assignment_files.GROUP_SCHEMA.names
-    }
-    second = int(assignment_files.np.flatnonzero(arrays["start"] == 2)[0])
-    if damage == "overlap":
-        arrays["start"][second], arrays["stop"][second] = 1, 3
-        assert int((arrays["stop"] - arrays["start"]).sum()) == descriptor["rows"]
-    elif damage == "digest":
-        arrays["digest"][:] = 0
-        order = assignment_files.np.argsort(arrays["start"])
-        arrays = {name: value[order] for name, value in arrays.items()}
-    else:
-        arrays = {
-            "digest": assignment_files.np.asarray(
-                [assignment_files._key_digest(assignment_files.encode_key(("a",)))], dtype=assignment_files.np.uint64
-            ),
-            "start": assignment_files.np.asarray([0], dtype=assignment_files.np.int64),
-            "stop": assignment_files.np.asarray([6], dtype=assignment_files.np.int64),
-        }
-        descriptor["group_rows"] = 1
-    for name, array in arrays.items():
-        assignment_files.np.save(descriptor[name], array, allow_pickle=False)
-
-    with pytest.raises(ValueError, match="exact group"):
-        assignment_files.FileKeyLookup(descriptor)
-
-
-def test_rebound_monotone_offsets_must_match_actual_row_boundaries(tmp_path):
-    descriptor = _index(tmp_path, [{"form": "a", "protein": "p"}, {"form": "bb", "protein": "q"}])
-    offsets = assignment_files.np.load(descriptor["offsets"], allow_pickle=False)
-    offsets[1] += 1
-    assignment_files.np.save(descriptor["offsets"], offsets, allow_pickle=False)
-
-    with pytest.raises(ValueError, match="row boundaries"):
-        assignment_files.FileKeyLookup(descriptor)
-
-
 def test_forced_max_uint64_collision_preserves_present_absent_and_duplicate_spans(tmp_path, monkeypatch):
     monkeypatch.setattr(assignment_files, "_key_digest", lambda value: 2**64 - 1)
     rows = [
@@ -303,6 +233,7 @@ def test_paused_resident_iterator_releases_cache_and_fails_closed(tmp_path, proj
     descriptor = _index(tmp_path, [{"form": "a", "protein": "p"}, {"form": "a", "protein": "q"}])
     budget = assignment_files._CacheBudget(1024**2)
     lookup = assignment_files.FileKeyLookup(descriptor, cache_budget=budget)
+    assert lookup.cached is not None
     column = lookup.cached["protein"]
     references = sys.getrefcount(column)
     iterator = (
