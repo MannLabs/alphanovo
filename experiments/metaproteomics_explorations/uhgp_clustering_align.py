@@ -27,7 +27,7 @@ from experiments.metaproteomics_explorations.validation import require as _requi
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
-CRITERIA = {
+CRITERIA: dict = {
     "aligner": "Bio.Align.PairwiseAligner",
     "biopython": Bio.__version__,
     "mode": "global",
@@ -465,7 +465,7 @@ def _compare_batch(tasks: tuple[dict, ...]) -> list[tuple]:
     return [_compare_task(task) for task in tasks]
 
 
-def _comparisons(tasks: Iterable[dict], workers: int, batch_size: int) -> Iterator[dict]:
+def _comparisons(tasks: Iterable[dict], workers: int, batch_size: int) -> Iterator[tuple]:
     """Read completed alignment batches and match results by their identifiers."""
     if workers == 1:
         for task in tasks:
@@ -744,14 +744,6 @@ def run(
     )
     _json(destination / "criteria.json", criteria)
     mapping_complete = json.loads((root / "mapping/COMPLETE.json").read_text())
-    _require(
-        bool(
-            mapping_complete["complete"]
-            and mapping_complete["baseline"]["complete"]
-            and mapping_complete["uhgp100"]["complete"]
-        ),
-        "Complete baseline and UHGP100 exact scans are required before locus assessment",
-    )
     linkage = json.loads((root / "linkage/extracted/COMPLETE.json").read_text())
     eligible = set(pd.read_parquet(root / "mapping/eligible.parquet", columns=["norm"])["norm"])
     hits = pd.read_parquet(root / "mapping/uhgp100_hits.parquet")

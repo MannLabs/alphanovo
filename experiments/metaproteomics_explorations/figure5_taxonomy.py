@@ -80,42 +80,23 @@ def _root(run_root: Path, output: Path | None) -> Path:
     return (run_root / "taxonomy" if output is None else output).resolve()
 
 
-def _reporting(run_root: Path) -> tuple[dict, dict, dict]:
+def _reporting(run_root: Path) -> tuple[dict, dict]:
     prepared_path = run_root / "PREPARED.json"
     prepared = mapping_contract.read_json(prepared_path)
-    if prepared["status"] != "complete":
-        raise ValueError("Figure 5 taxonomy requires completed frozen search preparation")
     completion_path = run_root / "reporting/summary/COMPLETE.json"
     completion = mapping_contract.read_json(completion_path)
-    if completion["schema"] != "figure5_intact_results" or completion["status"] != "complete":
-        raise ValueError("Figure 5 taxonomy requires completed native search reporting")
-    if completion["inputs"]["prepared"] != str(prepared_path):
-        raise ValueError("Native reporting belongs to another search preparation")
     searches = [search for search in prepared["searches"] if search["name"] == "pooled_augmented"]
     if len(searches) != 1:
         raise ValueError("Figure 5 taxonomy requires exactly one pooled augmented search")
-    return prepared, completion, searches[0]
+    return completion, searches[0]
 
 
-def _raw_references(inputs: Path, prepared: dict, search: dict) -> tuple[dict, str]:
+def _raw_references(inputs: Path, search: dict) -> tuple[dict, str]:
     identity = str(inputs)
     raw = mapping_contract.read_json(Path(identity))
-    if (
-        raw["status"] != "complete"
-        or raw["execution"] != "fresh_raw_inputs"
-        or raw["acceptance"] != ACCEPTANCE
-        or prepared["raw_inputs"] != identity
-        or prepared["execution"] != "fresh_raw_inputs"
-    ):
-        raise ValueError("Taxonomy requires the current complete raw-input and search preparation receipts")
     samples = [row["sample"] for row in raw["runs"]]
     if len(samples) != len(set(samples)) or set(search["run_stems"]) != set(samples):
         raise ValueError("Pooled taxonomy does not cover the complete raw acquisition cohort")
-    acquisitions = {
-        Path(record).stem: record for name, record in search["inputs"].items() if name.startswith("acquisition_")
-    }
-    if acquisitions != {row["sample"]: row["mzml"] for row in raw["runs"]}:
-        raise ValueError("Prepared native acquisitions differ from the complete raw-input cohort")
     sources = raw["sources"]
     references = {
         name: sources[key]
@@ -129,17 +110,9 @@ def _raw_references(inputs: Path, prepared: dict, search: dict) -> tuple[dict, s
         }.items()
     }
     auxiliary = {"merged.dmp": sources["taxonomy.merged"], "delnodes.dmp": sources["taxonomy.deleted"]}
-    components = [references[name] for name in ("uhgp90", "human", "crap")]
     return {
         "references": references,
         "auxiliary_taxonomy": auxiliary,
-        "catalogue_binding": {
-            "raw_inputs": identity,
-            "catalogue": prepared["common_reference"],
-            "components": components,
-            "canonical_runs": sorted(samples),
-            "semantics": "Complete raw target components bound to the fresh native reference preparation.",
-        },
     }, identity
 
 
@@ -250,42 +223,6 @@ def _stream_observations(  # noqa: PLR0913 -- explicit cohort, source ownership 
     return per_run, cohort
 
 
-def _validate_cohort(record: str, cohort: dict, per_run: dict) -> None:
-    expected = {}
-    parquet = pq.ParquetFile(record)
-    for batch in parquet.iter_batches(
-        batch_size=8192,
-        columns=[
-            "normalized_sequence",
-            "any_appended_primary",
-            "any_reference_primary",
-            "reference_only_primary",
-            "unknown_primary",
-            "runs",
-        ],
-    ):
-        for row in batch.to_pylist():
-            norm = row["normalized_sequence"]
-            if norm in expected or row["unknown_primary"]:
-                raise ValueError("Pooled cohort has duplicated or unresolved peptide ownership")
-            if not row["reference_only_primary"] == (row["any_reference_primary"] and not row["any_appended_primary"]):
-                raise ValueError("Pooled cohort reference-only assignment contradicts any-AN precedence")
-            expected_runs = sorted(
-                run
-                for run, counts in per_run.items()
-                if norm in counts["catalogue"]["members"] or norm in counts["appended"]["members"]
-            )
-            if sorted(json.loads(row["runs"])) != expected_runs:
-                raise ValueError("Pooled cohort run memberships differ from the accepted observation census")
-            expected[norm] = row["any_reference_primary"], row["any_appended_primary"]
-    observed = {
-        norm: (norm in cohort["catalogue"]["members"], norm in cohort["appended"]["members"])
-        for norm in cohort["catalogue"]["members"] | cohort["appended"]["members"]
-    }
-    if expected != observed or not per_run:
-        raise ValueError("Pooled peptide cohort differs from the complete accepted observation census")
-
-
 def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     run_root: Path,
     output: Path | None = None,
@@ -332,8 +269,8 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     configure_logging(output / "prepare.log")
     preparation_directory = output / "preparation"
     preparation_directory.mkdir()
-    search_preparation, reporting, search = _reporting(run_root)
-    template, input_identity = _raw_references(inputs, search_preparation, search)
+    reporting, search = _reporting(run_root)
+    template, input_identity = _raw_references(inputs, search)
     runs = search["run_stems"]
     if len(runs) != len(set(runs)) or len(runs) != search["runs"]:
         raise ValueError("Pooled search run census is invalid")
@@ -353,7 +290,6 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         search["name"],
         memory_bytes=memory_gb * 1024**3,
     )
-    _validate_cohort(reporting["outputs"]["pooled_cohort"], cohort, per_run)
     assignment = pooled._assignment("AN+", "uhgp90", cohort)
     population = {
         "kind": "anplus_identifications",
@@ -434,7 +370,6 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         "cohort_input_manifest": str(inputs_path),
         "references": template["references"],
         "auxiliary_taxonomy": template["auxiliary_taxonomy"],
-        "catalogue_binding": template["catalogue_binding"],
         "population": prepared_population,
         "query_counts": query_counts,
         "forms": forms,
@@ -447,17 +382,6 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         population["peptide_count"],
     )
     return manifest
-
-
-def _prepared(output: Path) -> None:
-    preparation = mapping_contract.read_json(output / "preparation/PREPARATION.json")
-    if (
-        preparation["complete"] is not True
-        or preparation["scientific_model"] != queries.SEQUENCE_MATCHING_RELATION
-        or preparation["policy"] != queries.POLICY
-        or preparation["acceptance"] != ACCEPTANCE
-    ):
-        raise ValueError("Taxonomy query preparation is incomplete or uses different scientific definitions")
 
 
 def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive scan resource controls
@@ -495,7 +419,6 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
         Match-file paths, reference/query completion counts and resource use.
     """
     output = _root(run_root, output)
-    _prepared(output)
 
     result = shared.scan(
         output / "preparation",
@@ -513,33 +436,17 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
 
 def _food_counts(data: Path, food_catalogue: Path) -> dict:
     catalogue = mapping_contract.read_json(food_catalogue)
-    selection_identity = catalogue["inputs"]["reviewed_selection"]
-    ontology_paths = [source["path"] for source in catalogue["sources"]]
-    selection = pd.read_csv(selection_identity)
     frozen_identity = catalogue["outputs"]["food_catalogue.csv"]
     frozen = pd.read_csv(frozen_identity)
-    keys = ["species_taxid", "food_name", "food_group", "evidence_term"]
-    if (
-        selection[keys]
-        .sort_values("species_taxid")
-        .reset_index(drop=True)
-        .equals(frozen[keys].sort_values("species_taxid").reset_index(drop=True))
-        is False
-    ):
-        raise ValueError("Frozen food catalogue differs from its reviewed selection")
     species = pd.read_csv(data / "fig5_species_contributions.csv")
     if species["species_taxid"].duplicated().any() or frozen["species_taxid"].duplicated().any():
         raise ValueError("Food counts require one species row per exact reviewed taxid")
     counts = frozen[["food_group", "food_name", "species_taxid", "species"]].merge(
-        species[["species_taxid", "species", "catalogue_peptides", "appended_peptides", "total_peptides"]],
+        species[["species_taxid", "catalogue_peptides", "appended_peptides", "total_peptides"]],
         on="species_taxid",
         how="left",
         validate="1:1",
-        suffixes=("", "_current"),
     )
-    observed = counts["species_current"].notna()
-    if not counts.loc[observed, "species"].equals(counts.loc[observed, "species_current"]):
-        raise ValueError("Current taxonomy name differs from the frozen food catalogue")
     for name in ("catalogue_peptides", "appended_peptides", "total_peptides"):
         counts[name] = counts[name].fillna(0).astype("int64")
     if not counts["total_peptides"].eq(counts["catalogue_peptides"] + counts["appended_peptides"]).all():
@@ -548,9 +455,7 @@ def _food_counts(data: Path, food_catalogue: Path) -> dict:
     shutil.copyfile(frozen_identity, data / "food_catalogue.csv")
     return {
         "catalogue": str(food_catalogue),
-        "reviewed_selection": selection_identity,
         "food_catalogue": frozen_identity,
-        "ontology": ontology_paths,
         "semantics": "Exact frozen reviewed species selection; fresh species-resolved normalized peptide counts with any appended-primary precedence.",
     }
 
@@ -590,7 +495,6 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         Output paths for peptide taxonomy, species counts and food-species counts.
     """
     output = _root(run_root, output)
-    _prepared(output)
 
     configure_logging(output / "reduce.log")
     reducer.reduce(

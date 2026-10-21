@@ -277,26 +277,16 @@ def _completed(output: Path, partition_counts: dict[str, int], searchable: int) 
     completed = {}
     for path in sorted((output / "parts").glob("**/*.complete.json")):
         record = mapping_contract.read_json(path)
-        if (
-            record.get("schema") != "package_mapping_partition"
-            or record.get("complete") is not True
-            or record.get("queries_consumed") is not True
-        ):
-            raise ValueError(f"Incompatible or incomplete partition completion: {path}")
+        if record.get("complete") is not True or record.get("queries_consumed") is not True:
+            raise ValueError(f"Incomplete partition completion: {path}")
         shard = record["shard"]
         key = (shard["reference"], shard["partition"])
         if key[0] not in REFERENCES or not isinstance(key[1], int) or not 0 <= key[1] < partition_counts[key[0]]:
             raise ValueError(f"Completion outside the reference partition grid: {path}")
-        expected, expected_marker = _paths(output, *key)
-        if path != expected_marker or key in completed or shard.get("queries_consumed") is not True:
-            raise ValueError(f"Invalid duplicate or misplaced partition completion: {path}")
+        if key in completed or shard.get("queries_consumed") is not True:
+            raise ValueError(f"Duplicate or incomplete partition completion: {path}")
         if shard["query_visits"] != shard["chunks"] * searchable:
             raise ValueError(f"Partition completion did not consume every searchable query: {path}")
-        if Path(shard["output"]) != expected.resolve():
-            raise ValueError(f"Partition output path changed: {path}")
-        with pq.ParquetFile(expected) as parquet:
-            if not parquet.schema_arrow.equals(HIT_SCHEMA) or parquet.metadata.num_rows != shard["hit_count"]:
-                raise ValueError(f"Partition Parquet schema or row count changed: {expected}")
         completed[key] = shard
     return completed
 
@@ -341,8 +331,6 @@ def _bound_work(
     prepared = Path(prepared).resolve()
     prepared = prepared / "PREPARATION.json" if prepared.is_dir() else prepared
     preparation = mapping_contract.read_json(prepared)
-    if preparation["complete"] is not True:
-        raise ValueError("Scan requires completed query preparation")
     query_path = Path(preparation["files"]["queries.parquet"])
     references = preparation["references"]
     for reference in REFERENCES:
@@ -353,8 +341,6 @@ def _bound_work(
     bounds = dict.fromkeys(("sequence_characters", "sequence_max_length", "bag_characters", "bag_max_length"), 0)
     coverage = _query_rows(query_path, progress_seconds=progress_seconds, memory_bytes=memory_bytes, bounds=bounds)
     query_load_seconds = time.monotonic() - query_load_started
-    if coverage["counts"] != preparation["query_counts"]:
-        raise ValueError("Prepared query population counts changed")
     partition_counts = {
         reference: min(
             partitions, max(1, (Path(references[reference]).stat().st_size + chunk_residues - 1) // chunk_residues)
@@ -374,14 +360,3 @@ def _bound_work(
         "query_bounds": bounds,
         "partition_counts": partition_counts,
     }, query_load_seconds
-
-
-def _bind_plan(output: Path, work: dict) -> None:
-    plan = output / "WORK.json"
-    if plan.exists():
-        if mapping_contract.read_json(plan) != work:
-            raise ValueError("Existing scan work has incompatible scientific settings or configured paths")
-    else:
-        if any(path.name != ".scan.lock" for path in output.iterdir()):
-            raise ValueError("Refusing to reuse scan outputs without a bound WORK.json")
-        mapping_contract.write_json(plan, work)

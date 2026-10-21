@@ -679,7 +679,6 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
             "counts": counts,
             "native_inventory_counts": inventory_counts,
             "settings": inputs.row["settings"],
-            "qualification": _load(run_root / "PREPARED.json")["qualification"],
             "run_stems": inputs.row["run_stems"],
             "wall_seconds": time.monotonic() - started,
         }
@@ -1009,7 +1008,6 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
         "outputs": outputs,
         "policy": POLICY,
         "scope": scope,
-        "qualification": _load(run_root / "PREPARED.json")["qualification"],
         "wall_seconds": time.monotonic() - started,
         "workers": workers,
     }

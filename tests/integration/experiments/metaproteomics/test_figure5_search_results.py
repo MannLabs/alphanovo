@@ -144,7 +144,7 @@ def prepared_reference_search(tmp_path):
         "inputs": paths,
         "settings": {},
     }
-    results._record(tmp_path / "PREPARED.json", {"searches": [row], "qualification": "fresh_raw_inputs"})
+    results._record(tmp_path / "PREPARED.json", {"searches": [row]})
     results._record(stage / "COMPLETE.json", {"inputs": paths, "outputs": {"parameters": str(parameters)}})
     return tmp_path
 

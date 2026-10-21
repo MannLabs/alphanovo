@@ -15,6 +15,12 @@ prediction CSVs and mzML files: 12 reinjections, 15 independent preparations,
 11 longitudinal samples and ten individuals. `output_root` sets the analysis
 directory, currently `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5`.
 
+Configured paths are trusted. Stage records store input and output paths, settings
+and scientific counts; stage dependencies establish execution order. Loading an
+artifact does not authenticate its files or replay its producer's work. Scientific
+checks retain the distinction between a completed comparison with no match and an
+unfinished comparison.
+
 From the repository root:
 
 ```bash

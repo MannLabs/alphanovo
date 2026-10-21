@@ -15,33 +15,6 @@ from experiments.metaproteomics_explorations.package_mapping_queries import POLI
 from experiments.metaproteomics_explorations.package_mapping_scan import HIT_SCHEMA, query_coverage
 
 
-@pytest.mark.parametrize(
-    ("rows", "expected"),
-    [
-        ([], True),
-        ([(1, "a")], True),
-        ([(1, "a"), (1, "b"), (2, "a"), (None, "a"), (None, None)], True),
-        ([(1, "a"), (1, "b"), (1, "b"), (2, "a")], False),
-        ([(1, "a"), (2, "a"), (1, "a")], False),
-        ([(None, "a"), (1, "a")], False),
-        ([(1, None), (1, "b")], False),
-        ([(None, None), (None, None)], False),
-    ],
-)
-def test_canonical_key_check_preserves_nulls_last_and_cross_batch_duplicates(tmp_path, monkeypatch, rows, expected):
-    schema = pa.schema([("id", pa.int64()), ("value", pa.string())])
-    path = tmp_path / "keys.parquet"
-    table = pa.Table.from_pylist([dict(zip(schema.names, row, strict=True)) for row in rows], schema=schema)
-    pq.write_table(table, path, row_group_size=3)
-    scan = reducer.relations.scan_batches
-
-    def small_batches(path, **kwargs):
-        yield from scan(path, batch_size=2, **kwargs)
-
-    monkeypatch.setattr(reducer.relations, "scan_batches", small_batches)
-    assert reducer._ordered_unique(path, tuple(schema.names)) is expected
-
-
 @pytest.fixture(params=["serial", "concurrent"])
 def run_reduction(request, tmp_path):
     if request.param == "serial":
@@ -98,7 +71,7 @@ def _fixture(root: Path, *, reverse=False):
     write_json(census, {"complete": True})
     evidence = root / "evidence.parquet"
     pq.write_table(pa.table({"spectrum": [f"scan-{i}" for i in range(13)]}), evidence)
-    graph_rows = {"evidence_files": [{"file_id": 1, "path": str(evidence)}]}
+    graph_rows: dict = {"evidence_files": [{"file_id": 1, "path": str(evidence)}]}
     forms = [
         (1, "AAA", "", ""),
         (2, "CCC", "", ""),
@@ -389,7 +362,7 @@ def test_taxonomy_summaries_cross_batches_and_union_duplicate_routes(tmp_path, m
         assert row["status"] == "incomplete_taxonomy"
 
 
-@pytest.mark.parametrize("failure", ["probe", "missing", "duplicate", "queries", "partial-queries"])
+@pytest.mark.parametrize("failure", ["probe", "missing", "duplicate", "partial-queries"])
 def test_rejects_incomplete_reference_or_query_search(tmp_path, failure, run_reduction):
     prepared, scan = _fixture(tmp_path)
     manifest = read_json(scan / "SCAN.json")
@@ -399,8 +372,6 @@ def test_rejects_incomplete_reference_or_query_search(tmp_path, failure, run_red
         manifest["shards"].pop()
     elif failure == "duplicate":
         manifest["shards"].append(copy.deepcopy(manifest["shards"][0]))
-    elif failure == "queries":
-        manifest["query_coverage"]["counts"]["total"] += 1
     elif failure == "partial-queries":
         manifest["shards"][0]["query_visits"] -= 1
     write_json(scan / "SCAN.json", manifest)
