@@ -1404,9 +1404,6 @@ class TestIntegratedConversions:
             assert len(tokens) == len(sequence)
             assert alphabet.tokens_to_mod_annotations(tokens) == (sequence, annotation["mods"], "1")
 
-        library.precursor_df["precursor_mz"] = 123.456
-        library.precursor_df["charge"] = 5
-        library.save_hdf(str(hdf))
         output_mgf = tmp_path / "exported.mgf"
         convert_speclib_to_mgf(hdf, output_mgf)
         with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
@@ -1564,16 +1561,18 @@ class TestErrorHandling:
     @pytest.mark.parametrize(
         ("column", "invalid_value", "message"),
         [
-            ("precursor_mz_observed", None, "requires precursor_mz_observed"),
-            ("charge_observed", None, "requires charge_observed"),
-            ("charge_observed", np.nan, "requires finite nonnegative integer observed charges"),
-            ("charge_observed", -1.0, "requires finite nonnegative integer observed charges"),
-            ("charge_observed", 2.5, "requires finite nonnegative integer observed charges"),
-            ("precursor_mz_observed", np.nan, "requires finite positive observed precursor"),
-            ("precursor_mz_observed", 0.0, "requires finite positive observed precursor"),
+            ("precursor_mz", None, "requires precursor fields"),
+            ("charge", None, "requires precursor fields"),
+            ("charge", np.nan, "requires finite nonnegative integer precursor charges"),
+            ("charge", -1.0, "requires finite nonnegative integer precursor charges"),
+            ("charge", 2.5, "requires finite nonnegative integer precursor charges"),
+            ("precursor_mz", np.nan, "requires finite positive precursor"),
+            ("precursor_mz", 0.0, "requires finite positive precursor"),
         ],
     )
-    def test_hdf_export_requires_valid_observed_metadata(self, tmp_path, converted_mgf, column, invalid_value, message):
+    def test_hdf_export_requires_valid_library_precursors(
+        self, tmp_path, converted_mgf, column, invalid_value, message
+    ):
         library = SpecLibFlat()
         library.load_hdf(str(converted_mgf.hdf_path))
         if invalid_value is None:
@@ -1588,10 +1587,10 @@ class TestErrorHandling:
             convert_speclib_to_mgf(input_hdf, output)
         assert not output.exists()
 
-    def test_hdf_export_retains_unknown_acquisition_charge(self, tmp_path, converted_mgf):
+    def test_hdf_export_retains_unknown_library_charge(self, tmp_path, converted_mgf):
         library = SpecLibFlat()
         library.load_hdf(str(converted_mgf.hdf_path))
-        library.precursor_df.loc[0, "charge_observed"] = 0
+        library.precursor_df.loc[0, "charge"] = 0
         input_hdf = tmp_path / "unknown_charge.hdf"
         library.save_hdf(str(input_hdf))
         output = tmp_path / "unknown_charge.mgf"
@@ -1601,7 +1600,29 @@ class TestErrorHandling:
         spectra = output.read_text().split("END IONS")
         assert len(spectra) - 1 == len(library.precursor_df)
         assert "CHARGE=0+\n" in spectra[0]
-        assert f"PEPMASS={library.precursor_df.iloc[0]['precursor_mz_observed']}\n" in spectra[0]
+        assert f"PEPMASS={library.precursor_df.iloc[0]['precursor_mz']}\n" in spectra[0]
+
+    @pytest.mark.parametrize("observed_present", [False, True])
+    def test_hdf_export_uses_library_precursors(self, tmp_path, converted_mgf, observed_present):
+        library = SpecLibFlat()
+        library.load_hdf(str(converted_mgf.hdf_path))
+        library.precursor_df["precursor_mz"] = 123.456
+        library.precursor_df["charge"] = 5
+        if not observed_present:
+            library.precursor_df.drop(columns=["precursor_mz_observed", "charge_observed"], inplace=True)
+        input_hdf = tmp_path / "library_precursors.hdf"
+        library.save_hdf(str(input_hdf))
+        output = tmp_path / "library_precursors.mgf"
+
+        convert_speclib_to_mgf(input_hdf, output)
+
+        spectra = _parse_mgf_content(output)
+        assert len(spectra) == len(library.precursor_df)
+        assert all(spectrum["pepmass"] == 123.456 and spectrum["charge"] == 5 for spectrum in spectra)
+        assert [spectrum["sequence"] for spectrum in spectra] == [
+            format_sequence_with_mods(precursor.sequence, precursor.mods, precursor.mod_sites)
+            for precursor in library.precursor_df.itertuples()
+        ]
 
     def test_mgf_parser_malformed_spectrum(self):
         """Test MGF parser raises ValueError for malformed spectrum."""

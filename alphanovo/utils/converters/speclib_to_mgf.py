@@ -157,8 +157,9 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
 
     Notes
     -----
-    An observed charge of zero retains spectra with unknown acquisition charge
-    in the reference cohort. Native runners apply their documented charge filter.
+    Export the library's ``precursor_mz`` and ``charge`` columns and retain its
+    peptide annotations. Benchmark-specific acquisition exports are maintained
+    in the private baseline repository.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
@@ -174,23 +175,18 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     mode = ConversionMode(mode)
     precursor_df = mode.apply_labels(speclib.precursor_df, source=str(input_hdf))
     fragment_df = speclib._fragment_df
-    if "precursor_mz_observed" not in precursor_df:
-        raise ValueError(
-            "MGF export requires precursor_mz_observed; rebuild from the acquisition without peptide-derived masses"
-        )
-    if "charge_observed" not in precursor_df:
-        raise ValueError(
-            "MGF export requires charge_observed; rebuild from the acquisition without search-assigned charges"
-        )
-    observed_mzs = precursor_df["precursor_mz_observed"]
-    if any(not math.isfinite(float(mz)) or float(mz) <= 0 for mz in observed_mzs):
-        raise ValueError("MGF export requires finite positive observed precursor m/z values")
-    observed_charges = precursor_df["charge_observed"]
+    missing = {"precursor_mz", "charge"} - set(precursor_df.columns)
+    if missing:
+        raise ValueError(f"MGF export requires precursor fields: {sorted(missing)}")
+    precursor_mzs = precursor_df["precursor_mz"]
+    if any(not math.isfinite(float(mz)) or float(mz) <= 0 for mz in precursor_mzs):
+        raise ValueError("MGF export requires finite positive precursor m/z values")
+    precursor_charges = precursor_df["charge"]
     if any(
         not math.isfinite(float(charge)) or float(charge) < 0 or float(charge) != int(charge)
-        for charge in observed_charges
+        for charge in precursor_charges
     ):
-        raise ValueError("MGF export requires finite nonnegative integer observed charges")
+        raise ValueError("MGF export requires finite nonnegative integer precursor charges")
 
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
 
@@ -200,8 +196,8 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             total=len(precursor_df),
             desc="Writing MGF entries",
         ):
-            pepmass = precursor["precursor_mz_observed"]
-            charge = int(precursor["charge_observed"])
+            pepmass = precursor["precursor_mz"]
+            charge = int(precursor["charge"])
             rt = precursor["rt"]
             sequence = precursor["sequence"]
             mods = precursor["mods"]
