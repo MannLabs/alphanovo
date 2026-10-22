@@ -117,7 +117,8 @@ class ConvertedMGF(NamedTuple):
 def converted_mgf(tmp_path_factory) -> ConvertedMGF:
     """Convert ``small.mgf`` to HDF once and share the product across tests."""
     output_folder = tmp_path_factory.mktemp("mgf_to_hdf")
-    num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder, mode=ConversionMode.SPECTRA_ONLY)
+    with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
+        num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
     return ConvertedMGF(output_folder / "small.hdf", num_spectra)
 
 
@@ -1423,7 +1424,6 @@ class TestIntegratedConversions:
 
     def test_mgf_to_hdf_conversion(self, converted_mgf):
         """Test complete MGF to HDF conversion without window metadata."""
-        assert converted_mgf.warning_count == 1
         assert converted_mgf.num_spectra > 0
         assert converted_mgf.hdf_path.exists()
 

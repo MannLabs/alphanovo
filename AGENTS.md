@@ -180,6 +180,7 @@ Testing guidelines:
 - For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
 - Every test should assert meaningful production behavior.
 - Keep the automated test surface small. Review figure rendering, styling and layout visually; retain tests for the underlying scientific calculations, populations and data contracts.
+- Test CLI exit status and effects, without testing terminal colors or styling.
 - Remove dead test code when you encounter it:
   - unused fixtures
   - duplicate fixtures shadowing equivalent broader fixtures in `conftest.py`
