@@ -2,8 +2,9 @@
 
 ## Layout
 
-- `benchmark/` covers AlphaNovo inference and curated native-input contracts.
-- Cross-model scoring, preparation, aggregation and figure tests live under
+- `benchmark/` covers AlphaNovo inference, standardized prediction scoring,
+  paired uncertainty and benchmark figures.
+- Native prediction formatting and data preparation tests live under
   `tests/runtime/` in the private
   [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 - `unit/` covers individual AlphaNovo components.

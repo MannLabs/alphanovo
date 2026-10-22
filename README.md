@@ -1,8 +1,9 @@
 # AlphaNovo
 
 De novo peptide sequencing with a shared spectrum encoder and two directional
-peptide decoders. The [inference guide](experiments/benchmark/README.md) covers curated benchmark
-inputs. Cross-model comparisons and figures live in the private
+peptide decoders. The [benchmark guide](experiments/benchmark/README.md) covers
+curated inference inputs, scoring model predictions and generating figures.
+Data preparation and model-specific prediction formatting live in the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 
 ## Setup
