@@ -792,6 +792,8 @@ class TestModificationParser:
             ("VEN(+.98)GNEATESVK", ("VENGNEATESVK", ["Deamidated@N"], [3])),
             ("PEPTQ(+.98)IDE", ("PEPTQIDE", ["Deamidated@Q"], [5])),
             ("PEM(+57.02)PTIDE", ("PEMPTIDE", ["Carbamidomethyl@M"], [3])),
+            ("PEPTM-29.993", ("PEPTM", ["Met->Hse@M^Any_C-term"], [5])),
+            ("PEPTM[-29.993]", ("PEPTM", ["Met->Hse@M^Any_C-term"], [5])),
         ],
     )
     def test_parse_sequence_annotations_and_residue_count(self, sequence, expected):
@@ -872,6 +874,10 @@ class TestModificationParser:
             ("E[-147.053]KSGDVEM", "Unknown modification at position"),
             ("A[-17.027]PEPTIDE", "Unknown modification at position"),
             ("AQ[-17.027]PEPTIDE", "Unknown modification at position"),
+            ("AM-29.993A", "Unknown modification at position 2"),
+            ("AM[-29.993]A", "Unknown modification at position 2"),
+            ("AM[Met->Hse]A", "Unknown modifications"),
+            ("AM[Met->Hse@M^Any_C-term]A", "Unknown modifications"),
             ("PEPT[+999.999]IDE", "Unknown modification at position 4"),
             ("[+999.999]-PEPTIDE", "Unknown N-terminal modification"),
             ("M[Acetyl]PEPTIDE", "Unknown modifications"),
