@@ -1,6 +1,7 @@
 """Fresh discovery and pooled validation preserve complete native ownership."""
 
 import json
+import resource
 
 import pandas as pd
 import pyarrow as pa
@@ -264,3 +265,75 @@ def test_reference_backcheck_covers_all_accepted_appended_hypotheses(tmp_path, r
     if expected:
         assert actual.loc[actual.norm.eq("ACDEFGK"), "observation_id"].tolist() == ["alternative"]
         assert actual.loc[actual.scan.eq(1), "observation_id"].tolist() == ["primary", "other_hypothesis"]
+
+
+@pytest.fixture
+def raw_spectra(tmp_path, monkeypatch):
+    schema = pa.schema(
+        [
+            ("observation_id", pa.string()),
+            ("status", pa.string()),
+            ("precursor_mz", pa.float64()),
+            ("charge", pa.int64()),
+            ("peak_mz", pa.list_(pa.float64())),
+            ("peak_intensity", pa.list_(pa.float64())),
+        ]
+    )
+    paths = tmp_path / "spectra/raw"
+    paths.mkdir(parents=True)
+    observations = []
+    for run in range(4):
+        rows = [
+            {
+                "observation_id": f"run{run}:{number:03d}",
+                "status": "invalid" if run == 1 and number == 0 else "ready",
+                "precursor_mz": 500.0 + (number % 28) * 0.5,
+                "charge": 2 + number % 2,
+                "peak_mz": [100.0 + run + number * 0.1, 250.0 + run, 700.0 + number],
+                "peak_intensity": [1000.0 + number, 500.0 + run, 10.0 + run + number],
+            }
+            for number in range(84 if run < 3 else 0)
+        ]
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), paths / f"{run:03d}.parquet", row_group_size=17)
+        observations.extend(rows)
+    monkeypatch.setattr(clustering_spectra, "inputs_and_settings", lambda _: ({"runs": list(range(4))}, None))
+    return tmp_path, observations, schema
+
+
+@pytest.fixture
+def limited_file_descriptors():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(soft, 64) if soft != resource.RLIM_INFINITY else 64, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@pytest.mark.usefixtures("limited_file_descriptors")
+@pytest.mark.parametrize("block_size", [1, 7, 1000])
+def test_mass_blocks_preserve_every_spectrum_and_peak_array_under_file_limit(raw_spectra, block_size):
+    root, observations, schema = raw_spectra
+    clustering_spectra.owners(root, block_size=block_size)
+    inputs = json.loads((root / "spectra/MASS_OWNER_INPUTS.json").read_text())
+    expected = sorted(
+        observations,
+        key=lambda row: (
+            (row["precursor_mz"] - clustering_spectra.screen.MASS_PROTON) * row["charge"]
+            if row["status"] == "ready"
+            else float("inf"),
+            row["observation_id"],
+        ),
+    )
+    actual = []
+    for block in inputs["blocks"]:
+        table = pq.read_table(block["input"])
+        assert table.schema == schema
+        assert len(table) <= block_size
+        actual.extend(table.to_pylist())
+    assert actual == expected
+    assert inputs["observations"] == len(observations)
+    assert inputs["owner_counts"] == [
+        len(expected[start : start + block_size]) for start in range(0, len(expected), block_size)
+    ]
+    assert inputs["states"] == {"ready": len(expected) - 1, "invalid": 1}

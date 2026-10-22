@@ -50,7 +50,7 @@ resources:
   inventory_heap_gb: 8
   native_threads: 1
   reference_partitions: 32
-  owner_block_size: 64
+  owner_block_size: 2048
 
 slurm:
   partition: p.hpcl94c

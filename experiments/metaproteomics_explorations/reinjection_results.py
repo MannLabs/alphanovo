@@ -580,9 +580,9 @@ QUERY_SCHEMA = pa.schema(
         ("observation_id", pa.string()),
         ("neutral_mass", pa.float64()),
         ("owner_block", pa.int64()),
-        ("original", pa.string()),
-        ("observation", pa.string()),
-        ("invalid", pa.string()),
+        ("original", pa.large_string()),
+        ("observation", pa.large_string()),
+        ("invalid", pa.large_string()),
     ]
 )
 
