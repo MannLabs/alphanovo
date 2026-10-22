@@ -234,10 +234,19 @@ def test_direct_package_fragment_boundaries_ties_and_decision(edge):
     assert result["status"] == ("complete_hit" if expected else "incomplete")
 
 
-@pytest.mark.parametrize("charge", [1, 2, 3])
-def test_direct_native_fragment_batch_matches_package_candidates(charge):
+@pytest.mark.parametrize(
+    ("charge", "case"),
+    [(charge, "default") for charge in (1, 2, 3)]
+    + [(2, case) for case in ("lower", "upper", "outside", "nonpositive", "noncontiguous", "empty")],
+)
+def test_direct_native_fragment_batch_matches_package_candidates(charge, case):
     source = replace(observation("NNNAAAAK"), charge=charge)
     constraints = _constraints(source, source.mods, source.mod_sites, ScreenSettings())
+    if case in {"lower", "upper", "outside"}:
+        shift = {"lower": -20e-6, "upper": 20e-6, "outside": 21e-6}[case]
+        constraints = tuple((kind, mz * (1 + shift)) for kind, mz in constraints)
+    elif case == "empty":
+        constraints = ()
     alternatives = sorted({"NNNAAAAK", "GGGGGGAAAAK"} | generate_variants("NNNAAAAK", build_swap_table()))
     rows = []
     for ordinal, sequence in enumerate(reversed(alternatives)):
@@ -254,14 +263,26 @@ def test_direct_native_fragment_batch_matches_package_candidates(charge):
         )
     frame = pd.DataFrame(rows).sort_values("nAA", ignore_index=True)
     matrix = create_fragment_mz_dataframe(frame, list(FRAGMENT_TYPES))
+    values = matrix.to_numpy()
+    starts = frame.frag_start_idx.to_numpy(dtype=np.int64)
+    stops = frame.frag_stop_idx.to_numpy(dtype=np.int64)
+    if case == "nonpositive":
+        padding = np.asarray([[0] * len(FRAGMENT_TYPES), [-1] * len(FRAGMENT_TYPES)], dtype=values.dtype)
+        values = np.concatenate(
+            [np.concatenate((padding, values[start:stop])) for start, stop in zip(starts, stops, strict=True)]
+        )
+        stops = np.cumsum(stops - starts + len(padding))
+        starts = np.concatenate((np.asarray([0], dtype=np.int64), stops[:-1]))
+    elif case == "noncontiguous":
+        values = np.repeat(values, 2, axis=1)[:, ::2]
     columns = np.asarray(sorted({FRAGMENT_TYPES.index(kind) for kind, _ in constraints}), dtype=np.int64)
     groups = [[mz for kind, mz in constraints if kind == FRAGMENT_TYPES[column]] for column in columns]
     observed = np.asarray([mz for group in groups for mz in group])
     offsets = np.asarray([0, *itertools.accumulate(len(group) for group in groups)], dtype=np.int64)
     actual = compatible_fragment_candidates(
-        matrix.to_numpy(),
-        frame.frag_start_idx.to_numpy(dtype=np.int64),
-        frame.frag_stop_idx.to_numpy(dtype=np.int64),
+        values,
+        starts,
+        stops,
         observed,
         columns,
         offsets,
@@ -272,8 +293,9 @@ def test_direct_native_fragment_batch_matches_package_candidates(charge):
         for row in frame.itertuples()
     ]
     assert actual.tolist() == expected
-    assert any(expected)
-    assert not all(expected)
+    if case not in {"lower", "upper", "outside", "empty"}:
+        assert any(expected)
+        assert not all(expected)
 
 
 @pytest.mark.parametrize("invalid_late", [False, True])

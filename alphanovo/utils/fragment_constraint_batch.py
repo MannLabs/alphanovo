@@ -2,8 +2,10 @@
 
 The caller supplies AlphaBase's theoretical fragment-mass matrix, the matrix
 interval belonging to each candidate peptide, and observed source constraints
-grouped by ion type and charge. For each candidate, this module passes each
-group to AlphaBase's annotator with the supplied mass tolerance and rejects the
+grouped by ion type and charge. Each group first checks whether its first observed
+peak can match any positive theoretical fragment using AlphaBase's exact ppm
+comparison. A missing match rejects the candidate before annotation arrays are
+allocated. Remaining groups pass to AlphaBase's annotator, which rejects the
 candidate if any required observed fragment remains unmatched.
 
 The output is one boolean per candidate in the supplied order. Only the given
@@ -16,6 +18,18 @@ import numba
 import numpy as np
 from alphabase.peptide.fragment import UNANNOTATED_TYPE
 from alphabase.spectral_library.annotate import annotate_spectrum
+
+
+@numba.njit(nogil=True, inline="always")
+def _first_fragment_matches(theoretical: np.ndarray, observed: float, mass_error_ppm: float) -> bool:
+    """Check one necessary fragment with the annotator's exact ppm comparison."""
+    index = 0
+    while index < len(theoretical):
+        value = theoretical[index]
+        if value > 0 and abs(observed - value) / value * 1e6 <= mass_error_ppm:
+            return True
+        index += 1
+    return False
 
 
 @numba.njit(nogil=True)
@@ -67,12 +81,19 @@ def compatible_fragment_candidates(  # noqa: PLR0913 -- explicit scientific inpu
         start, stop = candidate_starts[candidate_index], candidate_stops[candidate_index]
         for group_index in range(len(fragment_columns)):
             theoretical = fragment_mass_matrix[start:stop, fragment_columns[group_index]]
+            observed_start = observed_group_offsets[group_index]
+            observed_stop = observed_group_offsets[group_index + 1]
+            if observed_start < observed_stop and not _first_fragment_matches(
+                theoretical, observed_mz[observed_start], mass_error_ppm
+            ):
+                compatible[candidate_index] = False
+                break
             for value in theoretical:
                 if value <= 0:
                     theoretical = theoretical[theoretical > 0]
                     break
             annotation = annotate_spectrum(
-                observed_mz[observed_group_offsets[group_index] : observed_group_offsets[group_index + 1]],
+                observed_mz[observed_start:observed_stop],
                 theoretical,
                 metadata[: len(theoretical)],
                 metadata[: len(theoretical)],
