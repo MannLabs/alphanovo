@@ -4,7 +4,9 @@
 
 - `external_model_evals/` mirrors the prediction parsing and adapter modules in
   `external_model_evals/` at the repository root.
-- `benchmark/` covers benchmark scoring, orchestration, and cross-model workflows.
+- `benchmark/` covers curated-input contracts, scoring, uncertainty and reporting.
+  Data preparation tests live under `tests/runtime/preparation/` in the private
+  [baseline repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 - `unit/` covers individual AlphaNovo components.
 - `integration/` covers interactions between AlphaNovo components.
 
