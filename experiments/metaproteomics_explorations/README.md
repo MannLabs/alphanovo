@@ -35,6 +35,13 @@ finish. Each `submit` command uses `sbatch`. Resources and search concurrency mu
 fit the cluster's limits. Temporary processing files use `scratch_root`.
 Rendering requires Arimo and the configured SVG renderer.
 
+To restart validation after acquisition spectra have been saved, run
+`figure5_workflow resume-validation --config <config.yaml> --population reinjection`
+or `--population pooled` inside a CPU allocation. This starts at spectrum grouping
+and reuses the saved input tables, reference index, alignments and spectra.
+If spectrum grouping finished, add `--from-step assessment` to reuse those blocks.
+Completed comparison blocks are retained; interrupted blocks are recomputed.
+
 ## Terms and counting units
 
 - A **PSM (peptide-spectrum match)** identifies a peptide in one measured spectrum.

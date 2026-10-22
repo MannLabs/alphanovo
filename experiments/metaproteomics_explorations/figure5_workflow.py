@@ -45,6 +45,13 @@ class Stage(StrEnum):
     RENDER = "render"
 
 
+class ValidationPopulation(StrEnum):
+    """Independent populations whose spectra receive reference comparisons."""
+
+    REINJECTION = "reinjection"
+    POOLED = "pooled"
+
+
 def allocation(config: dict) -> None:
     """Check that the requested CPUs and memory fit the current SLURM job."""
     if not os.environ.get("SLURM_JOB_ID"):
@@ -199,6 +206,26 @@ def check_cli(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]
         )
 
 
+@app.command("resume-validation")
+def resume_validation(
+    config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    population: Annotated[ValidationPopulation, typer.Option()],
+    from_step: Annotated[validation.ValidationStep, typer.Option()] = validation.ValidationStep.SPECTRA,
+) -> None:
+    """Resume one validation population from saved spectra or grouped spectrum blocks."""
+    configuration = inputs.load_config(config)
+    allocation(configuration)
+    root = Path(configuration["output_root"])
+    scratch = Path(configuration["scratch_root"])
+    scratch.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f"figure5-{population}-", dir=scratch) as temporary:
+        configuration = {**configuration, "scratch_root": temporary}
+        if population == ValidationPopulation.REINJECTION:
+            validation.run_reinjection(configuration, root, start_at=from_step)
+        else:
+            clustering.run(configuration, _raw(configuration), start_at=from_step)
+
+
 @app.command("submit")
 def submit_cli(
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
@@ -230,6 +257,16 @@ def submit_cli(
     ]
     if search_name is not None:
         command.extend(["--search-name", search_name])
+    thread_environment = ",".join(
+        f"{name}={resources['native_threads']}"
+        for name in (
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "NUMBA_NUM_THREADS",
+            "NUMEXPR_NUM_THREADS",
+        )
+    )
     arguments = [
         "sbatch",
         "--parsable",
@@ -240,6 +277,7 @@ def submit_cli(
         f"--time={resources['timeout_minutes']}",
         f"--partition={configuration['slurm']['partition']}",
         f"--threads-per-core={configuration['slurm']['threads_per_core']}",
+        f"--export=ALL,SLURM_CPU_BIND=none,{thread_environment}",
         f"--output={logs / '%j.log'}",
         f"--chdir={find_root('pyproject.toml', start=Path(__file__).resolve().parent)}",
         "--job-name=figure5",

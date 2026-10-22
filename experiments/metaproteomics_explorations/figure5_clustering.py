@@ -13,6 +13,7 @@ import json
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 
 import pandas as pd
@@ -28,6 +29,7 @@ from experiments.metaproteomics_explorations import uhgp_clustering_population a
 from experiments.metaproteomics_explorations import uhgp_clustering_report as report
 from experiments.metaproteomics_explorations import uhgp_clustering_spectra as spectra
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.figure5_validation import ValidationStep
 
 
 def prepare_population(config: dict, inputs: dict, root: Path) -> None:
@@ -75,7 +77,9 @@ def prepare_population(config: dict, inputs: dict, root: Path) -> None:
     )
 
 
-def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
+def run(
+    config: dict, inputs: dict, output: Path | None = None, *, start_at: ValidationStep = ValidationStep.INPUTS
+) -> Path:
     """Locate and assess peptide sequences absent from the searched UHGP90 proteins.
 
     Parameters
@@ -84,6 +88,8 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
         Input paths, UHGP membership TSVs and worker/memory settings.
     inputs : dict
         Acquisition records linking each sample to its mzML file.
+    start_at : ValidationStep
+        Start with inputs, group saved spectra, or assess already grouped spectra.
 
     Returns
     -------
@@ -91,30 +97,36 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
         Directory containing peptide matches, clustering evidence and the selected example.
     """
     root = Path(config["output_root"]) / "validation/pooled" if output is None else output
-    prepare_population(config, inputs, root)
-    baseline = Path(read_json(root / "population/INPUTS.json")["references"]["baseline"])
     workers = config["resources"]["workers"]
-    mapping.run(root=root, baseline=baseline, uhgp100=Path(config["references"]["uhgp100"]), workers=workers)
-    linkage.extract_links(
-        hits=root / "mapping/uhgp100_hits.parquet",
-        eligible=root / "mapping/eligible.parquet",
-        membership90=Path(config["linkage"]["uhgp90"]),
-        membership100=Path(config["linkage"]["uhgp100"]),
-        fasta90=Path(config["references"]["microbial"]),
-        mapped_members=root / "mapping/members.fasta",
-        baseline=baseline,
-        output=root / "linkage/extracted",
-        threads=workers,
-        memory_gb=max(1, config["resources"]["memory_gb"] // 4),
-    )
-    alignment.run(output_root=root, workers=workers, batch_size=8, max_alignment_cells=25_000_000)
-    spectra.prepare_local(root=root)
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(partial(spectra.raw, root), range(len(inputs["runs"])), chunksize=1))
-    spectra.owners(root=root, block_size=config["resources"]["owner_block_size"])
+    if start_at == ValidationStep.INPUTS:
+        prepare_population(config, inputs, root)
+        baseline = Path(read_json(root / "population/INPUTS.json")["references"]["baseline"])
+        mapping.run(root=root, baseline=baseline, uhgp100=Path(config["references"]["uhgp100"]), workers=workers)
+        linkage.extract_links(
+            hits=root / "mapping/uhgp100_hits.parquet",
+            eligible=root / "mapping/eligible.parquet",
+            membership90=Path(config["linkage"]["uhgp90"]),
+            membership100=Path(config["linkage"]["uhgp100"]),
+            fasta90=Path(config["references"]["microbial"]),
+            mapped_members=root / "mapping/members.fasta",
+            baseline=baseline,
+            output=root / "linkage/extracted",
+            threads=workers,
+            memory_gb=max(1, config["resources"]["memory_gb"] // 4),
+        )
+        alignment.run(output_root=root, workers=workers, batch_size=8, max_alignment_cells=25_000_000)
+        spectra.prepare_local(root=root)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+            list(pool.map(partial(spectra.raw, root), range(len(inputs["runs"])), chunksize=1))
+    if start_at != ValidationStep.ASSESSMENT:
+        spectra.owners(root=root, block_size=config["resources"]["owner_block_size"])
     owners = read_json(root / "spectra/MASS_OWNER_INPUTS.json")
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(partial(spectra.assess, root), range(owners["shards"]), chunksize=1))
+    pending = [
+        shard for shard in range(owners["shards"]) if not (root / f"spectra/catalog_assess/{shard:03d}.json").is_file()
+    ]
+    # Spectrum preparation initializes OpenMP; fork would inherit its runtime state.
+    with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+        list(pool.map(partial(spectra.assess, root), pending, chunksize=1))
     spectra.merge(root)
     report.run(root)
     stages = {
