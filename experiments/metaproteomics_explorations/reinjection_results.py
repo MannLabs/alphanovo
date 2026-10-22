@@ -833,6 +833,7 @@ def prepare_assessment(
     index: Path,
     block_size: int = 2048,
     memory_bytes: Annotated[int, typer.Option(min=1)] = 256 * 1024**2,
+    reuse_pools: bool = False,
 ) -> None:
     """Group spectra by precursor mass and save comparison peptides for each held-out split."""
     root = root.resolve()
@@ -840,23 +841,24 @@ def prepare_assessment(
     accepted = _accepted_inputs(root)
     settings = screen_workflow.settings(accepted)
     output = root / "results/assessment_inputs"
-    output.mkdir(parents=True)
+    output.mkdir(parents=True, exist_ok=reuse_pools)
     observations = pd.read_parquet(accepted["outputs"]["observations"])
     _require(
         not observations.observation_id.duplicated().any(), "Accepted population has duplicate observation identities"
     )
     queries = observations.loc[observations.accepted & observations.arm.eq("augmented")]
-    products = pd.read_parquet(accepted["outputs"]["searchable_products"])
     caches = {run: {"cache": str(root / "results/raw" / run / "spectra.json")} for run in sorted(set(queries.run))}
-    outputs = {}
-    _write_assessment_pools(
-        observations=observations,
-        output=output,
-        outputs=outputs,
-        products=products,
-        settings=settings,
-        memory_bytes=memory_bytes,
-    )
+    outputs = {f"pool_{fold}": str(output / f"pool_{fold}.json") for fold in FOLD_INJECTION_NUMBERS}
+    if not reuse_pools:
+        products = pd.read_parquet(accepted["outputs"]["searchable_products"])
+        _write_assessment_pools(
+            observations=observations,
+            output=output,
+            outputs=outputs,
+            products=products,
+            settings=settings,
+            memory_bytes=memory_bytes,
+        )
     with TemporaryDirectory(prefix="assessment-owner-stage-") as scratch:
         path = output / "queries.parquet"
         staged = Path(scratch) / "unsorted.parquet"
@@ -991,7 +993,7 @@ def assess(
     prepared, prepared_path = _prepared_assessment(root)
     _require(bool(0 <= shard < prepared["blocks"]), "Assessment shard is outside the prepared global blocks")
     output = root / f"results/assessment_parts/{shard}"
-    output.mkdir(parents=True)
+    output.mkdir(parents=True, exist_ok=True)
     query_path = Path(prepared["outputs"]["queries"])
     records = prepared_query_rows(query_path, shard, block_size)
     observations = _assessment_defaults(
@@ -1008,7 +1010,7 @@ def assess(
             pools,
             pool_memory,
         ),
-        (output / "witnesses.jsonl").open("x") as witness_file,
+        (output / "witnesses.jsonl").open("w") as witness_file,
         pq.ParquetWriter(output / "recovery_support.parquet", SUPPORT_SCHEMA, compression="zstd") as support_writer,
     ):
         for number, row in observations.iterrows():

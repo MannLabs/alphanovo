@@ -12,7 +12,9 @@ compatible reference explanations and any invalid or unfinished comparisons."""
 
 import json
 from concurrent.futures import ProcessPoolExecutor
+from enum import StrEnum
 from functools import partial
+from multiprocessing import get_context
 from pathlib import Path
 
 import pandas as pd
@@ -28,6 +30,14 @@ QUALIFICATION = (
     "Invalid and incomplete owners remain explicit. Technical injections are not biological replicates."
 )
 SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
+
+
+class ValidationStep(StrEnum):
+    """Starting points that reuse completed scientific inputs."""
+
+    INPUTS = "inputs"
+    SPECTRA = "spectra"
+    ASSESSMENT = "assessment"
 
 
 def _products(offered: pd.DataFrame, retained: pd.DataFrame) -> pd.DataFrame:
@@ -232,7 +242,9 @@ def _worker_memory_plan(memory_bytes: int, workers: int, block_size: int) -> dic
     }
 
 
-def run_reinjection(config: dict, run_root: Path, output: Path | None = None) -> Path:
+def run_reinjection(
+    config: dict, run_root: Path, output: Path | None = None, *, start_at: ValidationStep = ValidationStep.INPUTS
+) -> Path:
     """Measure peptide recovery and check reference explanations for AlphaNovo matches.
 
     Parameters
@@ -243,6 +255,8 @@ def run_reinjection(config: dict, run_root: Path, output: Path | None = None) ->
         Analysis directory with search reports and the shared reference index.
     output : Path, optional
         Directory for spectrum comparisons and recovery tables.
+    start_at : ValidationStep
+        Start with inputs, group saved spectra, or assess already grouped spectra.
 
     Returns
     -------
@@ -254,25 +268,38 @@ def run_reinjection(config: dict, run_root: Path, output: Path | None = None) ->
         config["resources"]["owner_block_size"],
     )
     root = (run_root / "validation/reinjection" if output is None else output).resolve()
-    root.mkdir(parents=True, exist_ok=False)
-    accepted = prepare_validation_inputs(run_root, root)
-    runs = [row["run"] for row in accepted["runs"]]
+    root.mkdir(parents=True, exist_ok=start_at != ValidationStep.INPUTS)
+    accepted = (
+        prepare_validation_inputs(run_root, root)
+        if start_at == ValidationStep.INPUTS
+        else results._accepted_inputs(root)
+    )
     workers = memory_plan["workers"]
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        for _run in pool.map(partial(_cache_task, root), runs):
-            logger.info("Cached a complete held-out acquisition")
+    if start_at == ValidationStep.INPUTS:
+        runs = [row["run"] for row in accepted["runs"]]
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+            for _run in pool.map(partial(_cache_task, root), runs):
+                logger.info("Cached a complete held-out acquisition")
     index = Path(accepted["reference"])
     block_size = config["resources"]["owner_block_size"]
-    results.prepare_assessment(
-        root=root,
-        index=index,
-        block_size=block_size,
-        memory_bytes=config["resources"]["memory_gb"] * 1024**3 // 2,
-    )
+    if start_at != ValidationStep.ASSESSMENT:
+        results.prepare_assessment(
+            root=root,
+            index=index,
+            block_size=block_size,
+            memory_bytes=config["resources"]["memory_gb"] * 1024**3 // 2,
+            reuse_pools=start_at == ValidationStep.SPECTRA,
+        )
     prepared = read_json(root / "results/assessment_inputs/COMPLETE.json")
+    pending = [
+        shard
+        for shard in range(prepared["blocks"])
+        if not (root / f"results/assessment_parts/{shard}/COMPLETE.json").is_file()
+    ]
     action = partial(_assessment_task, root, index, block_size, memory_plan["pool_bytes_per_worker"])
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        for _shard in pool.map(action, range(prepared["blocks"])):
+    # Spectrum preparation initializes OpenMP; fork would inherit its runtime state.
+    with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+        for _shard in pool.map(action, pending):
             logger.info("Completed a whole held-out owner block")
     results.merge_assessment(root=root, index=index, block_size=block_size)
     report = _report(root)
