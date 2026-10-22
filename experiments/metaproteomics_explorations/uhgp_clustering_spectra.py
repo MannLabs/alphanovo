@@ -17,9 +17,11 @@ import resource
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import numpy as np
@@ -99,7 +101,7 @@ def source_match_with_spectrum(
     row: dict, spectrum: dict, translator: Callable, settings: screen.ScreenSettings
 ) -> dict:
     """Attach the measured spectrum and check its scan, charge and precursor mass."""
-    source = row | {
+    source: dict = row | {
         "raw_precursor_mz": float(spectrum["precursor_mz"]),
         "raw_charge": int(spectrum["charge"]),
         "peak_mz": np.asarray(spectrum["peak_mz"]).tolist(),
@@ -565,6 +567,39 @@ def local_assessment(
     return result, example
 
 
+@contextmanager
+def _mapped_raw_spectra(paths: list[Path]) -> Iterator[tuple[list[pa.RecordBatch], np.ndarray]]:
+    """Map raw peak arrays from temporary Arrow files without loading the cohort."""
+    with TemporaryDirectory(prefix="pooled-mass-owners-") as temporary, ExitStack() as sources:
+        batches = []
+        for run_index, path in enumerate(paths):
+            mapped_path = Path(temporary) / f"{run_index}.arrow"
+            with pq.ParquetFile(path) as reader:
+                if not reader.metadata.num_rows:
+                    continue
+                with pa.ipc.new_file(mapped_path, reader.schema_arrow) as writer:
+                    for batch in reader.iter_batches(batch_size=2048):
+                        writer.write_batch(batch)
+            source = sources.enter_context(pa.memory_map(str(mapped_path), "r"))
+            reader = pa.ipc.open_file(source)
+            batches.extend(reader.get_batch(index) for index in range(reader.num_record_batches))
+        yield batches, np.cumsum([0, *(len(batch) for batch in batches)])
+
+
+def _take_mapped_spectra(batches: list[pa.RecordBatch], offsets: np.ndarray, indices: np.ndarray) -> pa.Table:
+    """Select within mapped batches before combining the requested spectra.
+
+    Arrow's take operation concatenates chunked columns before selection, so
+    selecting from the entire cohort would copy its full peak arrays per block.
+    """
+    chunks = np.searchsorted(offsets[1:], indices, side="right")
+    selected, positions = [], []
+    for chunk in np.unique(chunks):
+        positions.append(np.flatnonzero(chunks == chunk))
+        selected.append(batches[chunk].take(pa.array(indices[positions[-1]] - offsets[chunk])))
+    return pa.Table.from_batches(selected).take(pa.array(np.argsort(np.concatenate(positions))))
+
+
 @app.command()
 def owners(root: Annotated[Path, typer.Option()], block_size: int = 2048) -> None:
     """Group peptide matches by precursor mass for efficient spectrum comparisons."""
@@ -574,10 +609,8 @@ def owners(root: Annotated[Path, typer.Option()], block_size: int = 2048) -> Non
     paths = [stage / "raw" / f"{run_index:03d}.parquet" for run_index in range(len(inputs["runs"]))]
     # Sort only compact metadata globally; stream each full acquisition exactly once.
     frames = []
-    for run_index, path in enumerate(paths):
+    for path in paths:
         frame = pd.read_parquet(path, columns=["observation_id", "status", "precursor_mz", "charge"])
-        frame["run_index"] = run_index
-        frame["row_index"] = np.arange(len(frame))
         frame["neutral_mass"] = (frame["precursor_mz"] - screen.MASS_PROTON) * frame["charge"]
         frame.loc[frame["status"] != "ready", "neutral_mass"] = np.inf
         frames.append(frame)
@@ -592,20 +625,14 @@ def owners(root: Annotated[Path, typer.Option()], block_size: int = 2048) -> Non
     shards = (len(owners_) + block_size - 1) // block_size
     directory = stage / "mass_owners"
     directory.mkdir(exist_ok=False)
-    writers = {}
-    try:
-        for run_index, path in enumerate(paths):
-            table = pq.read_table(path)
-            assigned = owners_[owners_["run_index"] == run_index]
-            for block, group in assigned.groupby("block", sort=True):
-                if block not in writers:
-                    writers[block] = pq.ParquetWriter(
-                        directory / f"{block:03d}.parquet", table.schema, compression="zstd"
-                    )
-                writers[block].write_table(table.take(pa.array(group["row_index"].to_numpy())))
-    finally:
-        for writer in writers.values():
-            writer.close()
+    if shards:
+        with _mapped_raw_spectra(paths) as (batches, offsets):
+            for block, group in owners_.groupby("block", sort=True):
+                pq.write_table(
+                    _take_mapped_spectra(batches, offsets, group.index.to_numpy()),
+                    directory / f"{block:03d}.parquet",
+                    compression="zstd",
+                )
     record(
         stage / "MASS_OWNER_INPUTS.json",
         {

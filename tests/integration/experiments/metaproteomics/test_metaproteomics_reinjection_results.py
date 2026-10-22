@@ -1,6 +1,7 @@
 """Consumer-visible acceptance, ownership and recovery edge cases."""
 
 import json
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -555,13 +556,21 @@ def test_assessment_cache_uses_accepted_psms_not_discovery_eligibility(tmp_path)
     assert scans == {1, 4}
 
 
-def test_mass_blocks_are_global_contiguous_and_ties_have_stable_owners(tmp_path):
+def test_mass_blocks_are_global_contiguous_and_ties_have_stable_owners(tmp_path, monkeypatch):
     rows = [("B:r2:3", 103.0), ("A:r1:1", 100.0), ("C:r3:2", 101.0), ("B:r2:1", 100.0), ("A:r1:4", 104.0)]
-    queries = pa.Table.from_pylist(
-        [{"observation_id": owner, "neutral_mass": mass, "original": owner} for owner, mass in rows],
-        schema=QUERY_SCHEMA,
-    )
-    pq.write_table(queries, tmp_path / "queries.parquet")
+    records = [
+        {
+            "observation_id": owner,
+            "neutral_mass": mass,
+            "original": json.dumps({"observation_id": owner, "sequence": "PEPTIDEK", "charge": number + 1}),
+            "observation": json.dumps({"run": owner, "scan": number + 1, "peak_mz": [mass / 2, mass]}),
+            "invalid": json.dumps({"reason": f"Invalid precursor for {owner}"}) if number == 2 else None,
+        }
+        for number, (owner, mass) in enumerate(rows)
+    ]
+    queries = pa.Table.from_pylist(records, schema=QUERY_SCHEMA)
+    pq.write_table(queries, tmp_path / "queries.parquet", row_group_size=2)
+    monkeypatch.setattr(results.relations, "scan_batches", partial(results.relations.scan_batches, batch_size=2))
     output = tmp_path / "assigned.parquet"
     assert publish_mass_blocks(tmp_path / "queries.parquet", output, 2) == 3
     assigned = pq.read_table(output)
@@ -573,7 +582,13 @@ def test_mass_blocks_are_global_contiguous_and_ties_have_stable_owners(tmp_path)
         ("A:r1:4", 2),
     ]
     assert [len(prepared_query_rows(output, shard, 2)) for shard in range(3)] == [2, 2, 1]
-    assert [row[0] for row in prepared_query_rows(output, 0, 2)] == ["A:r1:1", "B:r2:1"]
+    payload_fields = ("original", "observation", "invalid")
+    for name in payload_fields:
+        assert pa.types.is_large_string(assigned.schema.field(name).type)
+    expected = sorted(records, key=lambda record: (record["neutral_mass"], record["observation_id"]))
+    assert [row for shard in range(3) for row in prepared_query_rows(output, shard, 2)] == [
+        tuple(record[name] for name in payload_fields) for record in expected
+    ]
 
 
 @pytest.mark.parametrize(
