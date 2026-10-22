@@ -96,6 +96,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - In user-facing text, name what entries represent (spectra, PSMs, peptides, samples, runs, etc.). Avoid unqualified "rows"; write the entity directly or qualify it immediately, for example "rows (one per spectrum)". Distinguish unique entities from repeated benchmark entries.
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
 - Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
+- Keep benchmark documentation focused on current workflows and the latest campaign results. Use Git history for superseded campaign descriptions.
 - Cite copied or adapted source code beside the implementation, with the upstream project, function, and a commit-pinned link when available. Preserve existing attribution and identify local adaptations.
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
