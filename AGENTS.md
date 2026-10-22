@@ -178,6 +178,7 @@ Testing guidelines:
 - Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults. Prefer real lightweight helpers and temporary files over mocking internal call chains.
 - For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
 - Every test should assert meaningful production behavior.
+- Keep the automated test surface small. Review figure rendering, styling and layout visually; retain tests for the underlying scientific calculations, populations and data contracts.
 - Remove dead test code when you encounter it:
   - unused fixtures
   - duplicate fixtures shadowing equivalent broader fixtures in `conftest.py`
