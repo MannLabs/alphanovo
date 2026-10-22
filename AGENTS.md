@@ -92,6 +92,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 ## Code style
 
+- Use TigerStyle big-endian naming for variables introduced or renamed in the PR: put the quantity or subject first, followed by units and qualifiers in descending significance, for example `latency_ms_max`. Keep naming changes within code changed by the PR; do not perform a repository-wide naming sweep.
 - In user-facing text, name what entries represent (spectra, PSMs, peptides, samples, runs, etc.). Avoid unqualified "rows"; write the entity directly or qualify it immediately, for example "rows (one per spectrum)". Distinguish unique entities from repeated benchmark entries.
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
 - Document repository-specific behavior without restating dependency documentation or APIs. Omit warnings about invalid invocations when the resulting error already explains the problem.
