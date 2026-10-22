@@ -140,6 +140,10 @@ spectrum check.
 
 ## Outputs
 
+The default configuration uses shared inputs and results under
+`/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/`.
+Results and logs go under `output_root`; temporary files use `scratch_root`.
+
 Under `output_root`, `inputs/` contains selected predictions and acquisition paths;
 `sequence_preparation/` records which candidates pass discovery filtering;
 `search_inputs/` contains search configurations; and `searches/` contains search
@@ -151,6 +155,3 @@ and food-associated taxon summaries. `validation/reference/` holds the shared
 reference peptide files. `validation/{reinjection,pooled}/` holds recovery,
 reference-spectrum comparisons and catalogue-omission results.
 `artwork/{main,supplement}/` contains figures and supporting tables.
-
-The paper currently describes the earlier discovery and grouping rules. Its
-Methods, counts and figures need reconciliation after the rerun finishes.

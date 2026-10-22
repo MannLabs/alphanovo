@@ -1,6 +1,6 @@
 # Run from the repository root with:
 # uv run python -m experiments.metaproteomics_explorations.figure5_workflow run --config experiments/metaproteomics_explorations/figure5.yaml
-cohort: figure5_cohort.csv
+cohort: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/figure5_cohort.csv
 output_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
 scratch_root: /scratch/figure5-${oc.env:USER}
 
@@ -26,7 +26,7 @@ taxonomy:
 linkage:
   uhgp90: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/linkage/uhgp-90.tsv
   uhgp100: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/linkage/uhgp-100.tsv
-food_catalogue: figure5_food_catalogue.json
+food_catalogue: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inputs/figure5_food_catalogue.json
 
 search:
   workflow: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
