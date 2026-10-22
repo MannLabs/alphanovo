@@ -261,7 +261,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
     stage = Path(config.paths.output_dir)
     if scratch_root is not None and not scratch_root.is_dir():
         raise NotADirectoryError(f"DDA scratch root is unavailable: {scratch_root}")
-    stage.mkdir(mode=0o700, parents=True, exist_ok=False)
+    stage.mkdir(parents=True, exist_ok=False)
     directory_context = (
         nullcontext(str(stage))
         if scratch_root is None

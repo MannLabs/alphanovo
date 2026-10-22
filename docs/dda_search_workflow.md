@@ -52,4 +52,6 @@ Installed tool paths live under `tools`. `msfragger.workflow_template` supplies 
 
 Experiment code can prepare specialized candidate FASTAs and search populations, then use the same search worker with explicit `paths.target_decoy_fasta`, `paths.fragpipe_workflow` and `paths.fragpipe_manifest`. Experiment-specific discovery, entrapment estimates and Figure 5 analyses remain in their experiment modules.
 
+`paths.output_dir` defaults to `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/dda_search`; dataset profiles and explicit overrides can select another output directory.
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
+Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.

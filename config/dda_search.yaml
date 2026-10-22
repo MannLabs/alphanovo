@@ -12,7 +12,7 @@ paths:
   predictions: []
   reference_fastas: []
   dda_files: []
-  output_dir: outputs/dda_search
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/dda_search
   scratch_root: null
   target_decoy_fasta: null
   fragpipe_workflow: null
