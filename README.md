@@ -87,7 +87,7 @@ uv run python -m alphanovo.cli.submit joint_eval -- \
 
 This recipe uses greedy decoding. Append `--override model.prediction_method=constrained
 --override model.n_beams=5` for constrained decoding. Hardware and resource overrides
-are described in the [workflow guide](config/jobs/README.md).
+are described in the [workflow guide](experiments/README.md).
 
 ## Tests
 

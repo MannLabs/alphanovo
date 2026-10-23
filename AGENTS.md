@@ -64,10 +64,9 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
-- Within the cluster Code of Conduct and the task's natural parallelism, use all allocated hardware rather than adding artificial throttles. Array jobs still require the CoC-mandated `%N` concurrency cap; set it to the highest safe, available concurrency instead of serializing the work.
-- Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
+- Prefer Hydra experiment entry points under `experiments/` with Submitit launchers from `config/hydra/launcher/` for cluster training/evaluation workflows. Keep resource configuration in YAML rather than duplicating it in Bash scripts.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
-- Adapt resource overrides to current availability while respecting site policy and workload requirements. Explain the specific bottleneck to the user when resources block progress.
+- Keep job-specific commands, paths and resource overrides beside their workflows under `experiments/`. Reserve `config/` for reusable defaults and shared hardware launchers; do not add a separate job-recipe tree there.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
 ## Git commits and pull requests
