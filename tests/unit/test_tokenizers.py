@@ -1,11 +1,14 @@
 """Tests for the tokenizers module, specifically the Alphabet class."""
 
+import math
+
 import pytest
 import torch
+from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
-from alphanovo.tokenizers import reverse_peptide_token_tensors, to_canonical_token_order
+from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors, to_canonical_token_order
 
 
 class TestAlphabetTokenMapping:
@@ -33,6 +36,41 @@ class TestAlphabetTokenMapping:
             orig_idx = alphabet.tok_to_idx[orig_tok]
             equiv_idx = alphabet.tok_to_idx[equiv_tok]
             assert alphabet.mass_equivalences_idx[orig_idx] == equiv_idx
+
+    @pytest.mark.parametrize(
+        ("token", "representative"),
+        [
+            ("[Deamidated@N]", "D"),
+            ("[Deamidated@Q]", "E"),
+            ("L", "I"),
+            ("[GlyGly@K]", "[GG@K]"),
+            ("[Acetyl@Protein_N-term]", "[Acetyl@Any_N-term]"),
+            ("[Glu->pyro-Glu@E^Any_N-term]", "[Gln->pyro-Glu@Q^Any_N-term]"),
+        ],
+    )
+    def test_mass_equivalences_preserve_chemical_isobars(self, alphabet, token, representative):
+        assert alphabet.mass_equivalences[token] == representative
+        assert math.isclose(
+            alphabet.masses[token],
+            alphabet.masses[representative],
+            rel_tol=0.0,
+            abs_tol=max(math.ulp(alphabet.masses[token]), math.ulp(alphabet.masses[representative])),
+        )
+
+    def test_mass_equivalences_keep_near_isobars_distinct(self):
+        masses = {"A": 100.00001, "B": 100.00002}
+
+        assert Alphabet._generate_mass_equivalences(masses) == {}
+        assert masses == {"A": 100.00001, "B": 100.00002}
+
+    def test_mass_equivalences_do_not_chain_floating_point_neighbors(self):
+        mass_representative = 111.03202840472
+        mass_neighbor = math.nextafter(mass_representative, math.inf)
+        mass_neighbor_next = math.nextafter(mass_neighbor, math.inf)
+
+        assert Alphabet._generate_mass_equivalences(
+            {"A": mass_representative, "B": mass_neighbor, "C": mass_neighbor_next}
+        ) == {"B": "A"}
 
     def test_mod_to_unmod_idx_mapping(self, alphabet):
         """Test that modified tokens map to their unmodified counterparts."""
@@ -172,7 +210,7 @@ class TestAlphabetModifications:
                     "T",
                 ],
                 4,
-                443.22433,
+                443.22424831660754,
             ),
             (
                 "AAVAVGAASGC",
@@ -443,6 +481,24 @@ class TestAlphabetSpecialTokens:
 
 class TestAlphabetMassCalculations:
     """Test suite for mass calculation methods."""
+
+    def test_mass_tables_preserve_precision_before_float32_conversion(self):
+        mass_delta = 12.345678901
+        modification_residue = "[MassShift:+12.345678901@A]"
+        modification_terminal = "[MassShift:+12.345678901@Any_N-term]"
+        alphabet = Alphabet(
+            modifications={modification_residue: mass_delta, modification_terminal: mass_delta}, smiles_equivalences={}
+        )
+        mass_expected = alphabet.masses["A"] + mass_delta
+        token_index = alphabet.tok_to_idx[modification_residue]
+
+        assert alphabet.masses["A"] == AA_ASCII_MASS[ord("A")]
+        assert alphabet.masses[modification_terminal] == mass_delta
+        assert alphabet.masses[modification_residue] == mass_expected
+        assert alphabet.idx_to_mass[token_index] == mass_expected
+        assert alphabet.masses[modification_residue] != round(mass_expected, 4)
+        assert alphabet.token_masses.dtype == torch.float32
+        assert alphabet.token_masses[token_index] == torch.tensor(mass_expected, dtype=torch.float32)
 
     def test_get_sequence_mass_simple(self, alphabet):
         """Test mass calculation for a simple peptide from both tensor and list input."""

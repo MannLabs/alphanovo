@@ -5,6 +5,7 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+import math
 from typing import ClassVar, cast
 
 import torch
@@ -167,29 +168,12 @@ class Alphabet:
         return masses_dict
 
     @staticmethod
-    def _round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
-        """Round masses to 4 decimal places for consistency.
-
-        Parameters
-        ----------
-        masses_dict : dict[str, float]
-            Dictionary of token masses.
-
-        Returns
-        -------
-        dict[str, float]
-            Dictionary with rounded masses.
-        """
-        for mod, mass in masses_dict.items():
-            masses_dict[mod] = round(mass, 4)
-        return masses_dict
-
-    @staticmethod
     def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
-        """Generate complete dictionary of token masses.
+        """Generate token masses from amino-acid constants and modification deltas.
 
-        This includes amino acid masses, modification masses, and special tokens
-        (which have mass 0).
+        Includes amino acids, modifications, and zero-mass special tokens.
+        The model tensor ``token_masses`` is separately converted to float32,
+        which can round these values.
 
         Parameters
         ----------
@@ -208,49 +192,54 @@ class Alphabet:
         # Add special tokens with mass 0
         for token in Alphabet.SPECIAL_TOKENS:
             masses_dict[token] = 0.0
-        return Alphabet._round_masses(masses_dict)
+        return masses_dict
 
     @staticmethod
     def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
-        """Generate dictionary of mass-equivalent tokens.
+        """Map mass-equivalent tokens to a shared representative.
 
-        This identifies tokens that have the same mass (after rounding to 4 decimal
-        places) and maps them to a representative token. This is used during decoding
-        to handle mass-based equivalences.
-
-        Note: Masses are already rounded to 4 decimal places by `_round_masses` before
-        being passed to this function, so exact equality comparison is sufficient.
+        Allow differences of at most one floating-point step (one ULP) so isobars
+        such as D and deamidated N map to the same representative. Compare every
+        member with its group's representative to prevent chaining nearby masses.
 
         Parameters
         ----------
         masses : dict[str, float]
-            Dictionary mapping tokens to their masses (already rounded to 4 decimal places).
+            Token masses before conversion to the model's float32 tensor.
 
         Returns
         -------
         dict[str, str]
             Dictionary mapping tokens to their mass-equivalent representatives.
         """
+        assert all(math.isfinite(mass) for mass in masses.values()), "Token masses must be finite"
         mass_equivalences = {}
 
-        mass_groups = {}
+        mass_groups: list[tuple[float, list[str]]] = []
         for token, mass in masses.items():
             # Skip special tokens
             if token.startswith("<") and token.endswith(">"):
                 continue
 
-            # Since masses are already rounded to 4 decimal places, exact equality is sufficient
-            if mass in mass_groups:
-                mass_groups[mass].append(token)
+            for mass_representative, tokens_group in mass_groups:
+                if math.isclose(
+                    mass,
+                    mass_representative,
+                    rel_tol=0.0,
+                    abs_tol=max(math.ulp(mass), math.ulp(mass_representative)),
+                ):
+                    tokens_group.append(token)
+                    break
             else:
-                mass_groups[mass] = [token]
+                mass_groups.append((mass, [token]))
 
-        for group_tokens in mass_groups.values():
-            if len(group_tokens) > 1:
-                representative = group_tokens[0]
-                for token in group_tokens[1:]:
+        for _, tokens_group in mass_groups:
+            if len(tokens_group) > 1:
+                representative = tokens_group[0]
+                for token in tokens_group[1:]:
                     mass_equivalences[token] = representative
 
+        assert not mass_equivalences.keys() & set(mass_equivalences.values()), "Mass equivalences must not chain"
         return mass_equivalences
 
     @staticmethod
