@@ -12,10 +12,8 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_ALIASES, MODIFICATIONS, normalize_mod_names
-from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
-from alphanovo.peptides.parsing import parse_modified_sequence
-from alphanovo.utils.converters.labels import ConversionMode
+from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.utils.converters.modification_parser import ModificationParser
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
@@ -88,83 +86,38 @@ class BaseSpectrumConverter(ABC):
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
-    def label_columns(
-        seq: str | None,
-        *,
-        mode: ConversionMode = ConversionMode.LABELED,
-        source: str | None = None,
-        spectrum: str | int | None = None,
-    ) -> dict[str, str | int]:
+    def label_columns(seq: str | None) -> dict[str, str | int]:
         """
         Convert a spectrum's peptide label into spectral-library label columns.
 
         Parameters
         ----------
         seq : str | None
-            Modified peptide from the spectrum file.
-        mode : ConversionMode, optional
-            Ignore annotations in ``spectra-only`` mode or preserve valid chemistry
-            in the default ``labeled`` mode.
-        source : str | None, optional
-            Input path included when warning about a malformed annotation.
-        spectrum : str | int | None, optional
-            Spectrum identifier included in annotation warnings.
+            Modified peptide from the spectrum file, or None or empty for an unlabelled spectrum.
 
         Returns
         -------
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
-            names use alphabase spellings (``MODIFICATION_ALIASES``). Numeric deltas
-            resolve to the closest site-compatible default-vocabulary modification
-            within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
-            conversion returns empty strings and ``nAA`` 0 without parsing the label.
-            Missing or malformed labels also produce empty label columns; only malformed
-            nonempty labels emit a warning.
+            names use alphabase spellings (``MODIFICATION_ALIASES``). An unlabelled spectrum gets
+            empty strings and ``nAA`` 0.
+
+        Raises
+        ------
+        ValueError
+            If the label's notation or modifications are not recognized.
         """
-        mode = ConversionMode(mode)
-        labels_empty = {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
-        if not mode.preserves_labels or not seq or not seq.strip():
-            return labels_empty
-        try:
-            sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
-            for index, (name, site) in enumerate(zip(mods, mod_sites, strict=True)):
-                mods[index], mod_sites[index] = _resolve_mass_shift(sequence, name, site)
-        except ValueError as error:
-            context = f" in {source}" if source is not None else ""
-            if spectrum is not None:
-                context += f", spectrum {spectrum}"
-            logger.warning("Clearing invalid peptide label {!r}{}: {}", seq, context, error)
-            return labels_empty
-        names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
-        sites = ";".join(map(str, mod_sites))
+        if not seq:
+            return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
+        sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(seq)
+        assert len(mods) == len(mod_sites)
+        assert n_aa == len(sequence) > 0
         return {
             "sequence": sequence,
-            "mods": names,
-            "mod_sites": sites,
+            "mods": normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES),
+            "mod_sites": ";".join(map(str, mod_sites)),
             "nAA": n_aa,
         }
-
-    @staticmethod
-    def log_conversion_summary(file_name: str, precursor_list: list[dict]) -> None:
-        """
-        Warn once per file about spectra without an isolation window.
-
-        Parameters
-        ----------
-        file_name : str
-            Name of the converted file.
-        precursor_list : list of dict
-            Precursor data of the converted spectra, including the isolation-window columns.
-        """
-        spectrum_count_missing_window = sum(
-            math.isnan(precursor[ISOLATION_WINDOW_COLUMNS[0]]) for precursor in precursor_list
-        )
-        if spectrum_count_missing_window:
-            logger.warning(
-                f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
-                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
-            )
 
     @staticmethod
     def save_results(

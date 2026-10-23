@@ -11,7 +11,6 @@ from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
-from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
@@ -192,15 +191,8 @@ class MGFParser(BaseSpectrumConverter):
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             params = spectrum.get("params", {})
-            sequence = params.get("seq")
-            if sequence:
-                # Invalid reference labels must abort conversion rather than silently drop spectra.
-                aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
-            else:
-                aa_sequence = ""
-                mods = []
-                mod_sites = []
-                n_aa = 0
+            # Invalid reference labels must abort conversion rather than silently drop spectra.
+            label = cls.label_columns(params.get("seq"))
 
             try:
                 isolation_window = cls._extract_isolation_window_info(params)
