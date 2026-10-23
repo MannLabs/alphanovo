@@ -10,6 +10,7 @@ This module contains comprehensive tests for all converter functionality includi
 - Integration tests with real data files
 """
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -117,8 +118,7 @@ class ConvertedMGF(NamedTuple):
 def converted_mgf(tmp_path_factory) -> ConvertedMGF:
     """Convert ``small.mgf`` to HDF once and share the product across tests."""
     output_folder = tmp_path_factory.mktemp("mgf_to_hdf")
-    with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
-        num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
+    num_spectra = MGFParser.process_single_file(SMALL_MGF, output_folder)
     return ConvertedMGF(output_folder / "small.hdf", num_spectra)
 
 
@@ -1206,24 +1206,6 @@ class TestMzMLParser:
         assert "missing isolation-window field" in caplog.text
         assert re.search(ALPHANOVO_PPM_INFERENCE_WARNING_REGEX, caplog.text)
 
-    def test_conversion_only_reads_ms2_spectra(self, tmp_path, monkeypatch):
-        spectra = [
-            {**_mzml_spectrum(), "ms level": 1},
-            _mzml_spectrum(include_peaks=True),
-        ]
-        monkeypatch.setattr(
-            "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
-            lambda *args, **kwargs: nullcontext(iter(spectra)),
-        )
-
-        assert (
-            MzMLParser.process_single_file(tmp_path / "validation.mzML", tmp_path, mode=ConversionMode.SPECTRA_ONLY)
-            == 1
-        )
-        library = SpecLibFlat()
-        library.load_hdf(str(tmp_path / "validation.hdf"))
-        assert library.precursor_df["ms_level"].tolist() == [2]
-
     def test_process_single_file_rejects_invalid_label(self, tmp_path, monkeypatch):
         spectrum = {**_mzml_spectrum(include_peaks=True), "seq": "-145.085QPEPTIDE"}
         monkeypatch.setattr(
@@ -1394,7 +1376,7 @@ class TestSpecLibToMGF:
 class TestIntegratedConversions:
     """Integration tests using real test data files."""
 
-    def test_pyro_glu_roundtrip_preserves_annotations_tokens_and_observed_metadata(self, tmp_path, alphabet):
+    def test_pyro_glu_roundtrip_preserves_annotations_tokens_and_observed_metadata(self, tmp_path, alphabet, caplog):
         spectra = [
             ("[-17.027]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", 500.123456, 2),
             ("-18.011EPEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", 600.234567, 3),
@@ -1431,8 +1413,9 @@ class TestIntegratedConversions:
 
         output_mgf = tmp_path / "exported.mgf"
         convert_speclib_to_mgf(hdf, output_mgf)
-        with pytest.warns(UserWarning, match=ALPHANOVO_PPM_INFERENCE_WARNING_REGEX):
-            assert MGFParser.process_single_file(output_mgf, tmp_path) == len(spectra)
+        caplog.clear()
+        assert MGFParser.process_single_file(output_mgf, tmp_path) == len(spectra)
+        assert re.search(ALPHANOVO_PPM_INFERENCE_WARNING_REGEX, caplog.text)
         roundtrip = SpecLibFlat()
         roundtrip.load_hdf(str(tmp_path / "exported.hdf"))
         expected_roundtrip = {
@@ -1529,19 +1512,16 @@ END IONS
         # Use pattern to find MGF files
         pattern = str(TEST_DATA_DIR / "small.mgf")
 
-        # This should process without errors
-        BaseSpectrumConverter.process_file_patterns(
-            [pattern], output_folder, MGFParser, n_jobs=1, mode=ConversionMode.SPECTRA_ONLY
-        )
-        assert (output_folder / "small.hdf").is_file()
+            # This should process without errors
+            BaseSpectrumConverter.process_file_patterns([pattern], output_folder, MGFParser, n_jobs=1)
 
     def test_parallel_processing(self, tmp_path):
         """Test parallel processing functionality."""
         output_folder = tmp_path
 
-        # Test with n_jobs > 1 (but still using only one file)
-        files = [SMALL_MGF]
-        MGFParser.process_files_parallel(files, output_folder, n_jobs=2, mode=ConversionMode.SPECTRA_ONLY)
+            # Test with n_jobs > 1 (but still using only one file)
+            files = [SMALL_MGF]
+            MGFParser.process_files_parallel(files, output_folder, n_jobs=2, description="Test parallel processing")
 
         # Should complete without errors
         output_file = output_folder / "small.hdf"

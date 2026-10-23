@@ -120,6 +120,37 @@ class BaseSpectrumConverter(ABC):
         }
 
     @staticmethod
+    def log_conversion_summary(file_name: str, spectrum_count: int, precursor_list: list[dict]) -> None:
+        """
+        Warn once per file about dropped spectra and spectra without an isolation window.
+
+        Parameters
+        ----------
+        file_name : str
+            Name of the converted file.
+        spectrum_count : int
+            Number of spectra the converter attempted to convert.
+        precursor_list : list of dict
+            Precursor data of the converted spectra, including the isolation-window columns.
+        """
+        spectrum_count_dropped = spectrum_count - len(precursor_list)
+        assert spectrum_count_dropped >= 0
+        spectrum_count_missing_window = sum(
+            math.isnan(precursor[ISOLATION_WINDOW_COLUMNS[0]]) for precursor in precursor_list
+        )
+        if spectrum_count_missing_window:
+            logger.warning(
+                f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
+                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
+                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
+            )
+        if spectrum_count_dropped:
+            logger.warning(
+                f"{file_name}: dropped {spectrum_count_dropped} of {spectrum_count} spectra during conversion "
+                "(failed validation/parsing)"
+            )
+
+    @staticmethod
     def save_results(
         precursor_list: list[dict],
         fragment_mz: array,

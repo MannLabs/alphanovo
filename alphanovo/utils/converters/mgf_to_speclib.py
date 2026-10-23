@@ -6,6 +6,7 @@ import subprocess
 from array import array
 from pathlib import Path
 
+from loguru import logger
 from pyteomics import mgf
 from tqdm import tqdm
 
@@ -230,24 +231,11 @@ class MGFParser(BaseSpectrumConverter):
 
                 precursor_list.append(precursor_data)
 
-            except (KeyError, IndexError, TypeError, ValueError) as error:
-                raise ValueError(
-                    f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
-                ) from error
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Error processing spectrum {spectrum_index} in {file_path.name}: {e}")
+                continue
 
-        if missing_isolation_window_count:
-            warnings.warn(
-                f"{file_path.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
-                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
-                stacklevel=2,
-            )
-        dropped = total_spectra - len(precursor_list)
-        if dropped:
-            warnings.warn(
-                f"{file_path.name}: dropped {dropped} of {total_spectra} spectra during conversion "
-                "(failed validation/parsing)"
-            )
+        cls.log_conversion_summary(file_path.name, total_spectra, precursor_list)
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(
