@@ -10,8 +10,10 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from tqdm import tqdm
 
-from alphanovo.constants import MODIFICATIONS
-from alphanovo.utils.converters.modification_parser import _literal_mass_shift
+from alphanovo.utils.converters.modification_parser import ModificationConfig, _literal_mass_shift
+
+# Export accepts every name the converters accept, so an exported label converts back.
+MODIFICATION_MASSES = {mod.name: mod.mass_shift for mod in ModificationConfig.ALLOWED_MODIFICATIONS}
 
 
 def _get_mass_shift(mod_name: str) -> float:
@@ -20,7 +22,8 @@ def _get_mass_shift(mod_name: str) -> float:
     Parameters
     ----------
     mod_name : str
-        Alphabase annotation, such as ``"Oxidation@M"``, or a literal ``MassShift``.
+        Name from ``ModificationConfig.ALLOWED_MODIFICATIONS``, such as ``"Oxidation@M"``,
+        or a literal ``MassShift``.
 
     Returns
     -------
@@ -35,7 +38,7 @@ def _get_mass_shift(mod_name: str) -> float:
 
     mass_shift = _literal_mass_shift(mod_name)
     if mass_shift is None:
-        mass_shift = MODIFICATIONS.get(f"[{mod_name}]")
+        mass_shift = MODIFICATION_MASSES.get(mod_name)
     if mass_shift is None:
         raise ValueError(f"Unknown modification '{mod_name}' cannot be exported")
     if not math.isfinite(mass_shift):

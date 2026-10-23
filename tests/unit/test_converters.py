@@ -1315,7 +1315,7 @@ class TestSpecLibToMGF:
         result = format_sequence_with_mods(sequence, mods_str, mod_sites_str)
         assert result == "[Acetyl@Any_N-term]-PEPTM[Oxidation@M]IDE"
 
-    @pytest.mark.parametrize("annotation", [token.strip("[]") for token in MODIFICATIONS])
+    @pytest.mark.parametrize("annotation", [mod.name for mod in ModificationConfig.ALLOWED_MODIFICATIONS])
     def test_named_annotation_roundtrip_preserves_every_declared_identity(self, annotation):
         location = annotation.partition("@")[2]
         if "^Any_N-term" in location:
