@@ -5,6 +5,7 @@ from typing import Any
 
 import hydra
 import pandas as pd
+import submitit
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
@@ -13,7 +14,7 @@ from tqdm import tqdm
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import Results
-from alphanovo.utils.slurm_fallback import submission_executor
+from alphanovo.utils.slurm_fallback import apply_submission_fallback
 
 
 def evaluate_species(
@@ -66,13 +67,13 @@ def main(config: DictConfig) -> None:
 
     model_controller = ModelController(config)
     launcher = hydra.compose(
-        config_name="inference",
-        overrides=[f"hydra/launcher={config.inference.compute.launcher}"],
-        return_hydra_config=True,
-    ).hydra.launcher
-    launcher = OmegaConf.merge(launcher, config.inference.compute.resources)
+        overrides=[f"+submitit={config.inference.compute.launcher}"],
+    ).submitit
+    launcher = OmegaConf.merge(OmegaConf.to_container(launcher, resolve=True), config.inference.compute.resources)
     assert launcher.gpus_per_node == 1, "species inference requires one GPU per task"
-    executor = submission_executor(launcher)
+    executor = submitit.AutoExecutor(**OmegaConf.to_container(config.inference.compute.executor, resolve=True))
+    executor.update_parameters(**OmegaConf.to_container(launcher, resolve=True))
+    apply_submission_fallback(executor, launcher)
     results_by_species = {}
 
     with executor.batch():

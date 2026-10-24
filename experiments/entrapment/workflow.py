@@ -22,7 +22,7 @@ from alphanovo.cli.dia_search import (
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.slurm_fallback import submission_executor
+from alphanovo.utils.slurm_fallback import apply_submission_fallback
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
@@ -417,14 +417,19 @@ def _submit_fdp_reports(
     panel_prefix: str,
     max_length: int | None,
 ) -> str:
-    executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
-    executor_options["folder"] = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
-    executor = submitit.AutoExecutor(**executor_options)
-    parameters = OmegaConf.to_container(config.workflow.stages.analysis, resolve=True)
-    parameters.update(name="entrapment-fdp-report", timeout_min=360, cpus_per_task=4, mem_gb=32)
-    executor.update_parameters(**parameters)
+    launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis, resolve=True))
+    launcher.name = "entrapment-fdp-report"
+    options = OmegaConf.merge(
+        config.workflow.executor, {"folder": str(output_root / f"{panel_prefix}_fdp_logs" / "%j")}
+    )
+    launcher.timeout_min = 360
+    launcher.cpus_per_task = 4
+    launcher.mem_gb = 32
+    executor = submitit.AutoExecutor(**OmegaConf.to_container(options, resolve=True))
+    executor.update_parameters(**OmegaConf.to_container(launcher))
     if dependencies:
         executor.update_parameters(slurm_dependency=f"afterok:{':'.join(dependencies)}")
+    apply_submission_fallback(executor, launcher)
     job = executor.submit(_run_fdp_reports, output_root, panel_prefix, max_length)
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
@@ -538,14 +543,17 @@ def run(  # noqa: PLR0913
 
     output_root.mkdir(parents=True, exist_ok=True)
     config = configs[0]
-    executor_options = OmegaConf.to_container(config.workflow.executor, resolve=True)
-    executor_options["folder"] = str(output_root / f"{panel_prefix}_coordinator_logs" / "%j")
-    executor = submitit.AutoExecutor(**executor_options)
-    parameters = OmegaConf.to_container(config.workflow.stages.analysis, resolve=True)
-    parameters.update(
-        name="entrapment-build-submit", timeout_min=1440, cpus_per_task=PANEL_BUILD_CPUS, mem_gb=PANEL_BUILD_MEM_GB
+    launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis, resolve=True))
+    launcher.name = "entrapment-build-submit"
+    options = OmegaConf.merge(
+        config.workflow.executor, {"folder": str(output_root / f"{panel_prefix}_coordinator_logs" / "%j")}
     )
-    executor.update_parameters(**parameters)
+    launcher.timeout_min = 1440
+    launcher.cpus_per_task = PANEL_BUILD_CPUS
+    launcher.mem_gb = PANEL_BUILD_MEM_GB
+    executor = submitit.AutoExecutor(**OmegaConf.to_container(options, resolve=True))
+    executor.update_parameters(**OmegaConf.to_container(launcher))
+    apply_submission_fallback(executor, launcher)
     job = executor.submit(
         _run_generation,
         output_root,
