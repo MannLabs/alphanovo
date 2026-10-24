@@ -113,9 +113,9 @@ class MzMLParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Use the measured selected-ion m/z, or the instrument isolation target
-        when the selected-ion measurement is unavailable. Missing acquisition
-        charge remains missing as ``NaN``; search annotations never supply precursor fields.
+        Supply acquisition charge upstream in the selected ion's ``charge state``;
+        search-engine assignments can differ. Conversion preserves this value
+        as ``charge``.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
@@ -151,9 +151,7 @@ class MzMLParser(BaseSpectrumConverter):
 
         return {
             "precursor_mz": precursor_mz,
-            "precursor_mz_observed": precursor_mz,
             "charge": charge,
-            "charge_observed": charge,
             "rt": rt,
             "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
             "ms_level": ms_level,

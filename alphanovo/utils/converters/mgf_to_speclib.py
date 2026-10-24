@@ -177,6 +177,12 @@ class MGFParser(BaseSpectrumConverter):
         ------
         ValueError
             Invalid peptide annotations abort conversion before writing HDF.
+
+        Notes
+        -----
+        Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
+        search-engine assignments can differ. Conversion preserves ``CHARGE``
+        as ``charge`` and ``PEPMASS`` as ``precursor_mz``.
         """
         mode = ConversionMode(mode)
         precursor_list = []
@@ -212,9 +218,7 @@ class MGFParser(BaseSpectrumConverter):
 
                 precursor_data = {
                     "charge": charge,
-                    "charge_observed": charge,
                     "precursor_mz": precursor_mz,
-                    "precursor_mz_observed": precursor_mz,
                     "rt": rt,
                     **label,
                     "flat_frag_start_idx": fragment_start_idx,

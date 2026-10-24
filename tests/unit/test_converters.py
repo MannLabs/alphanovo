@@ -1376,7 +1376,7 @@ class TestSpecLibToMGF:
 class TestIntegratedConversions:
     """Integration tests using real test data files."""
 
-    def test_pyro_glu_roundtrip_preserves_annotations_tokens_and_observed_metadata(self, tmp_path, alphabet, caplog):
+    def test_pyro_glu_roundtrip_preserves_annotations_tokens_and_precursors(self, tmp_path, alphabet, caplog):
         spectra = [
             ("[-17.027]-QPEPTIDE", "QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", 500.123456, 2),
             ("-18.011EPEPTIDE", "EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", 600.234567, 3),
@@ -1395,8 +1395,8 @@ class TestIntegratedConversions:
                 "mods": modification,
                 "mod_sites": "1",
                 "nAA": len(sequence),
-                "precursor_mz_observed": mz,
-                "charge_observed": charge,
+                "precursor_mz": mz,
+                "charge": charge,
             }
             for raw, sequence, modification, mz, charge in spectra
         }
@@ -1404,7 +1404,7 @@ class TestIntegratedConversions:
         hdf = tmp_path / "pyroglu.hdf"
         library = SpecLibFlat()
         library.load_hdf(str(hdf))
-        columns = ["mods", "mod_sites", "nAA", "precursor_mz_observed", "charge_observed"]
+        columns = ["mods", "mod_sites", "nAA", "precursor_mz", "charge"]
         assert library.precursor_df.set_index("sequence")[columns].to_dict("index") == expected
         for sequence, annotation in expected.items():
             tokens = alphabet.encode(sequence, annotation["mods"], annotation["mod_sites"])
@@ -1418,16 +1418,7 @@ class TestIntegratedConversions:
         assert re.search(ALPHANOVO_PPM_INFERENCE_WARNING_REGEX, caplog.text)
         roundtrip = SpecLibFlat()
         roundtrip.load_hdf(str(tmp_path / "exported.hdf"))
-        expected_roundtrip = {
-            sequence: {
-                **annotation,
-                "precursor_mz": annotation["precursor_mz_observed"],
-                "charge": annotation["charge_observed"],
-            }
-            for sequence, annotation in expected.items()
-        }
-        columns.extend(["precursor_mz", "charge"])
-        assert roundtrip.precursor_df.set_index("sequence")[columns].to_dict("index") == expected_roundtrip
+        assert roundtrip.precursor_df.set_index("sequence")[columns].to_dict("index") == expected
 
     def test_mgf_to_hdf_conversion(self, converted_mgf):
         """Test complete MGF to HDF conversion without window metadata."""
@@ -1437,7 +1428,7 @@ class TestIntegratedConversions:
         speclib = SpecLibFlat()
         speclib.load_hdf(str(converted_mgf.hdf_path))
         assert len(speclib.precursor_df) == converted_mgf.num_spectra
-        assert speclib.precursor_df["charge_observed"].equals(speclib.precursor_df["charge"])
+        assert {"charge_observed", "precursor_mz_observed"}.isdisjoint(speclib.precursor_df.columns)
         window_columns = list(ISOLATION_WINDOW_COLUMNS)
         assert speclib.precursor_df[window_columns].isna().all().all()
 
@@ -1475,7 +1466,7 @@ END IONS
         speclib = SpecLibFlat()
         speclib.load_hdf(str(hdf_path))
         assert len(speclib.precursor_df) == num_spectra
-        assert speclib.precursor_df["charge_observed"].equals(speclib.precursor_df["charge"])
+        assert {"charge_observed", "precursor_mz_observed"}.isdisjoint(speclib.precursor_df.columns)
         np.testing.assert_allclose(
             speclib.precursor_df["isolation_window_lower_offset"].dropna().unique(),
             [0.699999988079],
@@ -1606,14 +1597,11 @@ class TestErrorHandling:
         assert "CHARGE=0+\n" in spectra[0]
         assert f"PEPMASS={library.precursor_df.iloc[0]['precursor_mz']}\n" in spectra[0]
 
-    @pytest.mark.parametrize("observed_present", [False, True])
-    def test_hdf_export_uses_library_precursors(self, tmp_path, converted_mgf, observed_present):
+    def test_hdf_export_uses_library_precursors(self, tmp_path, converted_mgf):
         library = SpecLibFlat()
         library.load_hdf(str(converted_mgf.hdf_path))
         library.precursor_df["precursor_mz"] = 123.456
         library.precursor_df["charge"] = 5
-        if not observed_present:
-            library.precursor_df.drop(columns=["precursor_mz_observed", "charge_observed"], inplace=True)
         input_hdf = tmp_path / "library_precursors.hdf"
         library.save_hdf(str(input_hdf))
         output = tmp_path / "library_precursors.mgf"

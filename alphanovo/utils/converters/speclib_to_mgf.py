@@ -161,8 +161,9 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     Notes
     -----
     Export the library's ``precursor_mz`` and ``charge`` columns and retain its
-    peptide annotations. Benchmark-specific acquisition exports are maintained
-    in the private baseline repository.
+    peptide annotations. Populate ``charge`` upstream with acquisition charge;
+    search-engine assignments can differ. Benchmark-specific acquisition exports
+    are maintained in the private baseline repository.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
