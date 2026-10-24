@@ -13,7 +13,7 @@ from tqdm import tqdm
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import Results
-from alphanovo.utils.submitit import submitit_executor
+from alphanovo.utils.slurm_fallback import submission_executor
 
 
 def evaluate_species(
@@ -72,7 +72,7 @@ def main(config: DictConfig) -> None:
     ).hydra.launcher
     launcher = OmegaConf.merge(launcher, config.inference.compute.resources)
     assert launcher.gpus_per_node == 1, "species inference requires one GPU per task"
-    executor = submitit_executor(launcher)
+    executor = submission_executor(launcher)
     results_by_species = {}
 
     with executor.batch():

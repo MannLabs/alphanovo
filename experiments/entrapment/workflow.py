@@ -22,7 +22,7 @@ from alphanovo.cli.dia_search import (
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.submitit import submitit_executor
+from alphanovo.utils.slurm_fallback import submission_executor
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
