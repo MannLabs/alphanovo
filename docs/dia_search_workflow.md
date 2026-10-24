@@ -12,6 +12,9 @@ flowchart LR
 
 [`config/dia_search.yaml`](../config/dia_search.yaml) defines stage resources and workflow settings.
 
+Executor construction uses the shared [Submitit helpers](../alphanovo/utils/submitit.py).
+DIA and DDA reuse the same launcher translation and explicit job dependencies.
+
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 
 ## Run a workflow

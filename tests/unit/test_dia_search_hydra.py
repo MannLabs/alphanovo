@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.cli import dia_search, search
+from alphanovo.utils import submitit as shared_submitit
 
 
 def test_cross_species_profile_composes(cross_species_config) -> None:
@@ -51,7 +52,7 @@ def cross_species_config(hydra_config, tmp_path: Path):
         executor.map_array.side_effect = map_array
         return executor
 
-    monkeypatch.setattr(search.submitit, "AutoExecutor", create_executor)
+    monkeypatch.setattr(shared_submitit.submitit, "AutoExecutor", create_executor)
     return calls, state
 
 
