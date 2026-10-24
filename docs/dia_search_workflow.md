@@ -10,10 +10,9 @@ flowchart LR
     S --> A[Analyze report]
 ```
 
-[`config/dia_search.yaml`](../config/dia_search.yaml) defines stage resources and workflow settings.
+[`config/dia_search.yaml`](../config/dia_search.yaml) defines native Submitit settings. Hydra composes the configuration; the workflow constructs Submitit executors and submits each stage with its own resources and SLURM dependencies. Do not add `-m`; the entry point submits the chain itself.
 
-Executor construction uses the shared [Submitit function](../alphanovo/utils/submitit.py).
-DIA and DDA reuse the same launcher translation and explicit job dependencies.
+`workflow.executor` supplies `submitit.AutoExecutor` constructor arguments. Each `workflow.stages.<stage>` mapping supplies native `update_parameters` arguments directly.
 
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 
@@ -98,7 +97,7 @@ Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `sp
 
 `diann.reannotate` (default `true`) passes `--reannotate --fasta <paths.output_dir>/extended.fasta`, so DIA-NN reassigns library peptides to the proteins of the extended FASTA; `false` drops both options and keeps the protein assignments written in the library. `diann.individual_mass_acc`, `diann.individual_windows`, and `diann.no_norm` (default `false`) add `--individual-mass-acc`, `--individual-windows`, and `--no-norm`.
 
-Override stage resources:
+Stage resources use native Submitit parameter names. For example:
 
 ```bash
 uv run python scripts/dia_search.py \
@@ -110,7 +109,7 @@ uv run python scripts/dia_search.py \
   workflow.stages.search.cpus_per_task=64
 ```
 
-Set the log directory with `workflow.executor.folder`.
+Common fields include `timeout_min`, `cpus_per_task`, `gpus_per_node`, `mem_gb`, and `name`. SLURM-specific fields use the `slurm_` prefix, such as `slurm_partition`, `slurm_gpus_per_task`, `slurm_array_parallelism`, `slurm_setup`, and `slurm_additional_parameters`. Set the log directory with `workflow.executor.folder`. Prefix a Hydra override with `+` when adding a parameter absent from the configuration.
 
 ## Search CPU allocation
 

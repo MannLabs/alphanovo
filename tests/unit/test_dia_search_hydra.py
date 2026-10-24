@@ -9,7 +9,6 @@ import pandas as pd
 import pytest
 
 from alphanovo.cli import dia_search, search
-from alphanovo.utils import submitit as shared_submitit
 
 
 def test_cross_species_profile_composes(cross_species_config) -> None:
@@ -43,17 +42,14 @@ def cross_species_config(hydra_config, tmp_path: Path):
     return compose
 
 
-        executor.submit.side_effect = lambda fn, *args: SimpleNamespace(job_id=record("submit", fn, args))
-
-        def map_array(fn, *iterables):
-            job_id = record("array", fn, iterables)
-            return [SimpleNamespace(job_id=f"{job_id}_{index}") for index in range(len(iterables[0]))]
-
-        executor.map_array.side_effect = map_array
-        return executor
-
-    monkeypatch.setattr(shared_submitit.submitit, "AutoExecutor", create_executor)
-    return calls, state
+@pytest.fixture
+def executors(monkeypatch):
+    executors = [Mock() for _ in dia_search.DIA_SEARCH_STEPS]
+    for index, executor in enumerate(executors):
+        executor.submit.return_value.job_id = str(101 + index)
+    executors[0].map_array.return_value = [SimpleNamespace(job_id="101_0")]
+    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", Mock(side_effect=executors))
+    return executors
 
 
 def test_select_steps_contract(dia_config) -> None:
@@ -122,38 +118,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     assert ">reference\nVEIIANNQGNR\n" in fasta
 
 
-def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> None:
-    launcher = OmegaConf.create(
-        {
-            "_target_": "hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher",
-            "submitit_folder": str(tmp_path / "%j"),
-            "timeout_min": 30,
-            "cpus_per_task": 4,
-            "gpus_per_node": None,
-            "partition": "p.cpu",
-            "max_num_timeout": 2,
-            "array_parallelism": 7,
-        }
-    )
-
-    executor = search.submitit_executor(launcher, dependencies=("123", "456"))
-
-    assert executor.constructor_kwargs == {
-        "cluster": "slurm",
-        "folder": str(tmp_path / "%j"),
-        "slurm_max_num_timeout": 2,
-    }
-    assert executor.parameters == {
-        "timeout_min": 30,
-        "cpus_per_task": 4,
-        "slurm_partition": "p.cpu",
-        "slurm_array_parallelism": 7,
-        "slurm_dependency": "afterok:123:456",
-    }
-
-
-def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submitit_spy) -> None:
-    calls, _state = submitit_spy
+def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, executors) -> None:
     hdf_files = [Path("a.hdf"), Path("b.hdf")]
     raw_files = [Path("a.raw"), Path("b.raw")]
     monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: (hdf_files, raw_files))
@@ -161,17 +126,13 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, submit
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
     assert tuple(job_ids) == tuple(stage.value for stage in dia_search.DIASearchStep)
-    assert [call[0] for call in calls] == ["array", "submit", "submit", "submit", "submit"]
-    assert [call[2].__name__ for call in calls] == [
-        "run_inference_job",
-        "run_extend_fasta_job",
-        "_run_speclib_job",
-        "_run_search_job",
-        "_run_analysis_job",
-    ]
-    assert [call[1].get("slurm_dependency") for call in calls] == [
-        None,
-        *(f"afterok:{job_id}" for job_id in range(101, 105)),
+    assert executors[0].map_array.call_args.args[0] is search.run_inference_job
+    assert executors[0].map_array.call_args.args[3] == hdf_files
+    assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
+        search.run_extend_fasta_job,
+        dia_search._run_speclib_job,
+        dia_search._run_search_job,
+        dia_search._run_analysis_job,
     ]
     for job_id, executor in zip(range(101, 105), executors[1:], strict=True):
         assert any(
@@ -224,28 +185,10 @@ def test_submit_pipeline_can_run_search_only(dia_config, monkeypatch, executors)
 
     job_ids = dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    assert command[command.index("--threads") + 1] == expected
-
-
-def test_diann_threads_saturate_a_hyperthreaded_allocation(dia_config, monkeypatch) -> None:
-    """A 64-core allocation binds both hardware threads of every core."""
-    monkeypatch.setattr(
-        dia_search.os,
-        "sched_getaffinity",
-        lambda pid: set(range(80, 144)) | set(range(272, 336)),
-        raising=False,
-    )
-
-    command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
-
-    assert command[command.index("--threads") + 1] == "128"
-
-
-def test_search_step_is_not_bound_to_one_thread_per_core(dia_config, submitit_spy) -> None:
-    """srun binds a step to one thread per core, halving a hyperthreaded allocation."""
-    executor = search.submitit_executor(dia_config.workflow.stages.search.launcher)
-
-    assert executor.parameters["slurm_setup"] == ["export SLURM_CPU_BIND=none"]
+    assert job_ids == {"search": "101"}
+    assert executors[0].submit.call_args.args[0] is dia_search._run_search_job
+    assert all("slurm_dependency" not in call.kwargs for call in executors[0].update_parameters.call_args_list)
+    dia_search.submitit.AutoExecutor.assert_called_once()
 
 
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:

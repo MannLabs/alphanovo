@@ -13,9 +13,8 @@ from loguru import logger
 from omegaconf import DictConfig
 
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
-from alphanovo.utils.submitit import submitit_executor
 
-__all__ = ["inference_inputs", "run_extend_fasta_job", "run_inference_job", "submitit_executor"]
+__all__ = ["inference_inputs", "run_extend_fasta_job", "run_inference_job"]
 
 
 def inference_inputs(config: DictConfig) -> list[Path]:

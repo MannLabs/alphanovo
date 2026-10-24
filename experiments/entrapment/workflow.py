@@ -19,7 +19,6 @@ from alphanovo.cli.dia_search import (
     validate_selected_steps,
     validate_static_inputs,
 )
-from alphanovo.cli.search import submitit_executor
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,

@@ -78,7 +78,7 @@ def _resolve_paths(value: dict, parent: Path) -> None:
         "taxonomy": ("nodes", "names", "merged", "deleted"),
         "linkage": ("uhgp90", "uhgp100"),
         "search": ("workflow",),
-        "tools": ("fragpipe", "svg_renderer"),
+        "tools": ("fragpipe", "msfragger", "philosopher", "svg_renderer"),
     }
     for group, names in groups.items():
         for name in names:
@@ -131,6 +131,8 @@ def validate_resources(resources: dict) -> None:
         "workers",
         "ram_gb",
         "timeout_minutes",
+        "inventory_workers",
+        "inventory_heap_gb",
         "native_threads",
         "reference_partitions",
         "owner_block_size",
@@ -141,7 +143,15 @@ def validate_resources(resources: dict) -> None:
     if resources["workers"] > resources["cpus"]:
         raise ValueError("Worker count exceeds allocated CPUs")
     if resources["ram_gb"] >= resources["memory_gb"]:
-        raise ValueError("FragPipe heap must leave memory for Python workers")
+        raise ValueError("FragPipe heap must leave memory for Python and native workers")
+
+    dda_search.protein_assignments.validate_inventory_resources(
+        workers=resources["inventory_workers"],
+        heap_gb=resources["inventory_heap_gb"],
+        native_threads=resources["native_threads"],
+        cpus=resources["cpus"],
+        memory_gb=resources["memory_gb"],
+    )
 
 
 def _cohort_row(row: dict, parent: Path) -> None:
@@ -319,16 +329,22 @@ def _search_config(config: dict, database: Path, workflow: Path, manifest: Path,
         "paths.fragpipe_workflow": str(workflow),
         "paths.fragpipe_manifest": str(manifest),
         "paths.output_dir": str(Path(config["output_root"]) / "searches" / name),
-        **{f"tools.{key}": config["tools"][key] for key in ("fragpipe", "tools_folder", "java_home")},
+        **{
+            f"tools.{key}": config["tools"][key]
+            for key in ("fragpipe", "tools_folder", "msfragger", "java_home", "philosopher")
+        },
         "msfragger.ram_gb": resources["ram_gb"],
         "msfragger.workflow_template": config["search"]["workflow"],
         "msfragger.database_slices": config["search"]["database_slices"],
         "msfragger.experiment": config["search"]["experiment"],
-        "workflow.stages.search.launcher.cpus_per_task": resources["cpus"],
-        "workflow.stages.search.launcher.mem_gb": resources["memory_gb"],
-        "workflow.stages.search.launcher.timeout_min": resources["timeout_minutes"],
-        "workflow.stages.search.launcher.max_num_timeout": 0,
-        "workflow.stages.search.launcher.submitit_folder": str(Path(config["output_root"]) / "logs" / name / "%j"),
+        "workflow.stages.search.cpus_per_task": resources["cpus"],
+        "workflow.stages.search.mem_gb": resources["memory_gb"],
+        "workflow.stages.search.timeout_min": resources["timeout_minutes"],
+        "native_inventory.workers": resources["inventory_workers"],
+        "native_inventory.heap_gb": resources["inventory_heap_gb"],
+        "native_inventory.native_threads": resources["native_threads"],
+        "workflow.executor.slurm_max_num_timeout": 0,
+        "workflow.executor.folder": str(Path(config["output_root"]) / "logs" / name / "%j"),
     }
     config_dir = find_root("pyproject.toml", start=Path(__file__).resolve().parent) / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
@@ -357,12 +373,23 @@ def _prepared_databases(config: dict, candidates: dict, stage: Path) -> dict[str
                 raise ValueError("Reference inputs must contain reference targets without AN entries or decoys")
 
     standard = stage / "standard.faa"
-    dda_search.prepare_target_decoys(targets, standard)
+    dda_search.prepare_target_decoys(
+        targets, standard, Path(config["tools"]["philosopher"]), scratch_root=Path(config["scratch_root"])
+    )
     databases = {"standard": standard}
 
     for scope in CANDIDATE_SCOPES:
+        candidate = candidates[scope]
         additions = stage / f"{scope}_additions.faa"
-        dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
+        if Path(candidate["targets"]).stat().st_size:
+            dda_search.prepare_target_decoys(
+                Path(candidate["targets"]),
+                additions,
+                Path(config["tools"]["philosopher"]),
+                scratch_root=Path(config["scratch_root"]),
+            )
+        else:
+            additions.touch(exist_ok=False)
 
         database = stage / f"{scope}.faa"
         _concatenate([standard, additions], database)
@@ -420,7 +447,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
                 "rescoring_population": population["run_stems"],
                 "config": str(config_path),
                 "database": str(database),
-                "parameters": str(root / "searches" / name / "fragger.params"),
+                "native_parameters": str(root / "searches" / name / "fragger.params"),
                 "settings": settings,
                 "prepared": {"workflow": str(workflow), "manifest": str(manifest)},
                 "inputs": {key: str(path) for key, path in dda_search._input_paths(search_config).items()},
