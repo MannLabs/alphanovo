@@ -28,9 +28,10 @@ from omegaconf import DictConfig, ListConfig, OmegaConf
 from pyprojroot import find_root
 
 from alphanovo.cli.extend_fasta import resolve_prediction_paths
-from alphanovo.cli.search import inference_inputs, run_extend_fasta_job, run_inference_job, submitit_executor
+from alphanovo.cli.search import inference_inputs, run_extend_fasta_job, run_inference_job
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.submitit import submitit_executor
 from scripts.dda_search import fragpipe, peptide_inputs, protein_assignments
 from scripts.dda_search.fragpipe import (
     FragPipeRuntime,

@@ -9,49 +9,13 @@ workflow supplies its own search and analysis stages.
 import subprocess
 from pathlib import Path
 
-import submitit
-from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
+from alphanovo.utils.submitit import submitit_executor
 
-
-def submitit_executor(
-    launcher: DictConfig,
-    dependencies: tuple[str, ...] = (),
-) -> submitit.AutoExecutor:
-    """Create a SLURM executor from a Hydra Submitit launcher.
-
-    Parameters
-    ----------
-    launcher : omegaconf.DictConfig
-        Resources and log directory for the stage.
-    dependencies : tuple[str, ...]
-        SLURM job IDs that must all complete successfully before this stage.
-
-    Returns
-    -------
-    submitit.AutoExecutor
-        Executor with the configured resources and dependencies.
-    """
-    raw = OmegaConf.to_container(launcher, resolve=True)
-    if not isinstance(raw, dict):
-        raise TypeError("A launcher config must be a mapping.")
-    params = {key: value for key, value in raw.items() if key != "_target_" and value is not None}
-    folder = str(params.pop("submitit_folder"))
-    max_num_timeout = int(params.pop("max_num_timeout"))
-    executor = submitit.AutoExecutor(
-        cluster="slurm",
-        folder=folder,
-        slurm_max_num_timeout=max_num_timeout,
-    )
-    base_params = set(OmegaConf.structured(BaseQueueConf).keys())
-    translated = {key if key in base_params else f"slurm_{key}": value for key, value in params.items()}
-    if dependencies:
-        translated["slurm_dependency"] = f"afterok:{':'.join(dependencies)}"
-    executor.update_parameters(**translated)
-    return executor
+__all__ = ["inference_inputs", "run_extend_fasta_job", "run_inference_job", "submitit_executor"]
 
 
 def inference_inputs(config: DictConfig) -> list[Path]:

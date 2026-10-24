@@ -10,6 +10,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.cli import dia_search, search
+from alphanovo.utils import submitit as shared_submitit
 
 
 @pytest.mark.parametrize(
@@ -74,7 +75,7 @@ def submitit_spy(monkeypatch):
         executor.map_array.side_effect = map_array
         return executor
 
-    monkeypatch.setattr(search.submitit, "AutoExecutor", create_executor)
+    monkeypatch.setattr(shared_submitit.submitit, "AutoExecutor", create_executor)
     return calls, state
 
 
