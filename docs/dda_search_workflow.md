@@ -21,15 +21,17 @@ uv run python -m scripts.dda_search \
 
 The cross-species profile uses the measured DDA acquisitions, HDF inputs, checkpoint and species proteomes used by the cross-species experiments. It defaults to `E_coli`; the profile lists the other supported species. Its output directory is separate from the entrapment experiment outputs.
 
-The workflow submits each stage with its own `workflow.stages.<stage>.launcher` settings and an `afterok` dependency on the preceding stage. Do not add Hydra's `-m` flag. Stage resources can be changed directly:
+Hydra composes native Submitit configuration. `workflow.executor` supplies `AutoExecutor` constructor arguments; each stage supplies native `update_parameters` arguments. The workflow submits each stage with its own `workflow.stages.<stage>` settings and an `afterok` dependency on the preceding stage. Do not add Hydra's `-m` flag. Stage resources can be changed directly:
 
 ```bash
 uv run python -m scripts.dda_search \
   dda_search/dataset=cross_species \
-  workflow.stages.search.launcher.cpus_per_task=64 \
-  workflow.stages.search.launcher.mem_gb=128 \
+  workflow.stages.search.cpus_per_task=64 \
+  workflow.stages.search.mem_gb=128 \
   msfragger.ram_gb=96
 ```
+
+SLURM-specific stage parameters use the `slurm_` prefix, such as `slurm_partition` and `slurm_array_parallelism`. Set the log directory through `workflow.executor.folder`.
 
 Inference arrays allow four concurrent GPU tasks by default. Keep partition choices and concurrency within the cluster's current limits.
 

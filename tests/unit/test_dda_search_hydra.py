@@ -2,6 +2,7 @@
 
 import csv
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -54,35 +55,26 @@ def test_conflicting_stage_selectors_fail(pipeline_config):
 
 
 def test_submit_pipeline_chains_whole_inference_array_to_search_and_analysis(pipeline_config, tmp_path, monkeypatch):
-    calls = []
-
-    def executor(launcher, dependencies):
-        job_id = str(101 + len(calls))
-        record = {"name": launcher.name, "dependencies": dependencies}
-        calls.append(record)
-
-        def array(function, configs, repositories, inputs):
-            record["function"], record["inputs"] = function, inputs
-            return [SimpleNamespace(job_id=f"{job_id}_{number}") for number in range(len(inputs))]
-
-        def submit(function, *arguments):
-            record["function"], record["arguments"] = function, arguments
-            return SimpleNamespace(job_id=job_id)
-
-        return SimpleNamespace(map_array=array, submit=submit)
-
-    monkeypatch.setattr(dda_search, "submitit_executor", executor)
+    executors = [Mock() for _ in dda_search.DDASearchStep]
+    for index, executor in enumerate(executors):
+        executor.submit.return_value.job_id = str(101 + index)
+    executors[0].map_array.return_value = [SimpleNamespace(job_id="101_0")]
+    monkeypatch.setattr(dda_search.submitit, "AutoExecutor", Mock(side_effect=executors))
     jobs = dda_search.submit_dda_search_pipeline(pipeline_config, tmp_path)
     assert jobs == {"inference": "101", "extend_fasta": "102", "search": "103", "analysis": "104"}
-    assert [call["dependencies"] for call in calls] == [(), ("101",), ("102",), ("103",)]
-    assert [call["function"] for call in calls] == [
-        dda_search.run_inference_job,
+    assert executors[0].map_array.call_args.args[0] is dda_search.run_inference_job
+    for job_id, executor in zip(range(101, 104), executors[1:], strict=True):
+        assert any(
+            call.kwargs.get("slurm_dependency") == f"afterok:{job_id}"
+            for call in executor.update_parameters.call_args_list
+        )
+    assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
         dda_search.run_extend_fasta_job,
         dda_search._run_search_job,
         dda_search._run_analysis_job,
     ]
-    assert [path.name for path in calls[0]["inputs"]] == ["first.hdf", "second.hdf"]
-    assert calls[2]["arguments"][1] == [tmp_path / "acquisition.mzML"]
+    assert [path.name for path in executors[0].map_array.call_args.args[3]] == ["first.hdf", "second.hdf"]
+    assert executors[2].submit.call_args.args[2] == [tmp_path / "acquisition.mzML"]
 
 
 def test_search_restart_requires_extended_fasta_but_full_pipeline_does_not(pipeline_config):
