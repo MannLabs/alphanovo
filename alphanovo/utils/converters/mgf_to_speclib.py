@@ -157,12 +157,9 @@ class MGFParser(BaseSpectrumConverter):
             return count
 
     @classmethod
-    def process_single_file(
-        cls,
-        file_path: Path,
-        output_folder: Path,
-    ) -> int:
-        """Process a single MGF file and save the result.
+    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
+        """
+        Process a single MGF file and save the result.
 
         Parameters
         ----------
@@ -170,6 +167,7 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
+
         Returns
         -------
         int
