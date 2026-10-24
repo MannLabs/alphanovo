@@ -191,7 +191,7 @@ Testing guidelines:
 
 When adding or debugging distributed logic such as DDP, NCCL collectives, or `sync_dist=True` logging, prefer tests that run on real GPUs and skip automatically when the required hardware/backends are not available.
 
-- How to run on the cluster: `make test-cluster SITE=hyde|dais|raven` selects a native Submitit hardware preset from `config/submitit/`. `LAUNCHER=...` selects another preset and `SUBMIT_ARGS="--override resources.KEY=VALUE"` changes workload resources. An unrecognised `SITE` fails before submission.
+- How to run on the cluster: `make test-cluster SITE=hyde|dais|raven|viper` selects a native Submitit hardware preset from `config/submitit/`. `LAUNCHER=...` selects another preset and `SUBMIT_ARGS="--override resources.KEY=VALUE"` changes workload resources. An unrecognised `SITE` fails before submission.
 - The GPU request is a default, not a requirement: the tests gate on device count, so a smaller allocation runs a narrower subset. On `raven`, the two GPUs the NCCL tests need require the exclusive `gpu` partition (a whole billed node); select the single-GPU `slurm_raven_a100_gpu1` launcher for a smaller run.
 - How tests should behave on non-GPU machines/CI: use `pytest.mark.skipif(...)` to skip when:
   - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`

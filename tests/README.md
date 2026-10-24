@@ -13,9 +13,9 @@
 Submit the GPU and distributed tests with the native Submitit site presets in `config/submitit/`:
 
 ```bash
-make test-cluster SITE=hyde  # also dais or raven
+make test-cluster SITE=hyde  # also dais, raven or viper
 make test-cluster SITE=dais SUBMIT_ARGS="--dry-run"
-uv run python -m alphanovo.cli.submit tests --launcher slurm_raven_a100_tests
+make test-cluster SITE=raven
 ```
 
 Override resources with `SUBMIT_ARGS="--override resources.timeout_min=120"`.
@@ -23,3 +23,5 @@ For a smaller allocation, update both `resources.gpus_per_node` and
 `resources.slurm_gpus_per_task`; the GPU tests skip when devices are unavailable.
 The runner caps parallel pytest workers at the allocated CPUs and eight workers,
 then runs the distributed tests in a separate serial process.
+
+Viper selects two MI300A APUs and requires a ROCm environment.
