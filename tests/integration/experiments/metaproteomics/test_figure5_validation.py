@@ -9,10 +9,36 @@ import pyarrow.parquet as pq
 import pytest
 
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
-from experiments.metaproteomics_explorations import figure5_search_results as native_reports
+from experiments.metaproteomics_explorations import figure5_search_results as reports
 from experiments.metaproteomics_explorations import figure5_validation as validation
-from experiments.metaproteomics_explorations import reinjection_screen as screen
-from experiments.metaproteomics_explorations import reinjection_search_space as search_space
+
+WORKFLOW = {
+    "msfragger.precursor_mass_units": "1",
+    "msfragger.fragment_mass_units": "1",
+    "msfragger.fragment_ion_series": "b,y",
+    "msfragger.max_fragment_charge": "2",
+    "msfragger.isotope_error": "0/1/2/3",
+    "msfragger.num_enzyme_termini": "2",
+    "msfragger.search_enzyme_cut_1": "KR",
+    "msfragger.search_enzyme_nocut_1": "",
+    "msfragger.search_enzyme_sense_1": "C",
+    "msfragger.search_enzyme_cut_2": "",
+    "msfragger.calibrate_mass": "0",
+    "msfragger.override_charge": "false",
+    "msfragger.misc.fragger.precursor-charge-lo": "1",
+    "msfragger.misc.fragger.precursor-charge-hi": "4",
+    "msfragger.precursor_mass_lower": "-20",
+    "msfragger.precursor_mass_upper": "20",
+    "msfragger.fragment_mass_tolerance": "20",
+    "msfragger.table.fix-mods": "57.02146,C (cysteine),true,-1",
+    "msfragger.table.var-mods": "15.9949,M,true,3; 42.0106,[^,false,1",
+    "msfragger.digest_min_length": "7",
+    "msfragger.digest_max_length": "30",
+    "msfragger.misc.fragger.digest-mass-lo": "500",
+    "msfragger.misc.fragger.digest-mass-hi": "5000",
+    "msfragger.allowed_missed_cleavage_1": "1",
+    "msfragger.max_variable_mods_per_peptide": "1",
+}
 
 
 def _write_json(path: Path, value: dict) -> None:
@@ -27,7 +53,6 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
     reference = root / "reference.faa"
     reference.write_text(">reference\nPEPTIDEK\n")
     _write_json(run_root / "validation/reference/screen_reference.json", {"inputs": [str(reference)]})
-    settings = screen.ScreenSettings()
     runs = [
         {"run": f"run{number}", "group": "Technical", "mzml": str(root / f"run{number}.mzML")} for number in range(12)
     ]
@@ -50,7 +75,7 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
                 }
                 for label, sequence, retained in [
                     ("observed", "PEPTIDEK", True),
-                    ("unobserved", "ACDEFGK", True),
+                    ("unobserved", "ACDKEFKGK", True),
                     ("excluded", "VCDEFGK", False),
                 ]
             ]
@@ -60,33 +85,11 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
         populations[fold] = {"retention": str(retention_path)}
         for arm in ("standard", "augmented"):
             name = f"crossfit_{fold}_{arm}"
-            searches.append({"name": name, "run_stems": heldout, "settings": {"msfragger.chemistry": "fixed"}})
+            searches.append({"name": name, "run_stems": heldout, "settings": WORKFLOW})
             completion = run_root / f"searches/{name}/COMPLETE.json"
             _write_json(completion, {"status": "complete", "search_name": name, "run_stems": heldout})
             report_dir = run_root / "reporting/searches" / name
             report_dir.mkdir(parents=True)
-            products = [
-                {
-                    "candidate_id": row.protein_id,
-                    "protein_id": row.protein_id,
-                    "parent_sequence": row.sequence,
-                    "sequence": row.sequence,
-                    "parent_start0": 0,
-                    "parent_end0": len(row.sequence),
-                    "search_start0": len(search_space.BOUNDARY),
-                    "search_end0": len(search_space.BOUNDARY) + len(row.sequence),
-                    "protein_nterm": False,
-                    "full_length": True,
-                    "searchable": True,
-                    "native_oxidation_sites": "[[]]",
-                    "native_form_masses": json.dumps(
-                        [screen._chemistry(row.sequence, "", "", settings, protein_nterm=False)[2]]
-                    ),
-                }
-                for row in retention.loc[retention.candidate_id.eq(f"{fold}-observed")].itertuples()
-            ]
-            product_path = report_dir / "searchable_products.parquet"
-            pq.write_table(pa.Table.from_pylist(products, schema=search_space.PRODUCT_SCHEMA), product_path)
             protein = f"a|alphanovo_{fold}_observed" if arm == "augmented" else "reference"
             row = {
                 "observation_id": f"{name}:{heldout[0]}:1:2",
@@ -115,32 +118,24 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
                 "ion_report_member": False,
                 "reference_assignment": arm == "standard",
                 "appended_assignment": arm == "augmented",
-                "unresolved_assignment": False,
-                "primary_reference_assignment": arm == "standard",
-                "primary_appended_assignment": arm == "augmented",
-                "primary_unresolved_assignment": False,
                 "protein_ids": json.dumps([protein]),
-                "appended_protein_ids": json.dumps([protein] if arm == "augmented" else []),
-                "rejected_appended_protein_ids": "[]",
-                "unresolved_protein_ids": "[]",
-                "mapped_proteins_complete": True,
                 "psm_raw": json.dumps({"Probability": "0.99", "Spectrum": f"{heldout[0]}.1.1.2"}),
             }
             accepted = [] if empty_search in ("all", name) else [row]
             accepted_path = report_dir / "accepted.parquet"
-            pq.write_table(pa.Table.from_pylist(accepted, schema=native_reports.OBSERVATION_SCHEMA), accepted_path)
+            pq.write_table(pa.Table.from_pylist(accepted, schema=reports.OBSERVATION_SCHEMA), accepted_path)
             observations.extend(accepted)
             receipt = report_dir / "COMPLETE.json"
             _write_json(
                 receipt,
                 {
-                    "schema": native_reports.REPORT_FORMAT,
+                    "schema": reports.REPORT_FORMAT,
                     "status": "complete",
-                    "policy": native_reports.POLICY,
+                    "policy": reports.POLICY,
                     "search_name": name,
                     "run_stems": heldout,
                     "inputs": {"prepared": str(run_root / "PREPARED.json"), "search_complete": str(completion)},
-                    "outputs": {"accepted": str(accepted_path), "searchable_products": str(product_path)},
+                    "outputs": {"accepted": str(accepted_path)},
                     "counts": {"accepted_psms": len(accepted)},
                 },
             )
@@ -157,14 +152,14 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
     summary_path = run_root / "reporting/summary/COMPLETE.json"
     source = summary_path.parent / "observations.parquet"
     source.parent.mkdir(parents=True)
-    pq.write_table(pa.Table.from_pylist(observations, schema=native_reports.OBSERVATION_SCHEMA), source)
+    pq.write_table(pa.Table.from_pylist(observations, schema=reports.OBSERVATION_SCHEMA), source)
     _write_json(
         summary_path,
         {
-            "schema": native_reports.RESULTS_FORMAT,
+            "schema": reports.RESULTS_FORMAT,
             "status": "complete",
             "scope": "all",
-            "policy": native_reports.POLICY,
+            "policy": reports.POLICY,
             "inputs": {"prepared": str(run_root / "PREPARED.json"), "search_reports": receipts},
             "outputs": {"reinjection_observations": str(source)},
         },
@@ -183,15 +178,11 @@ def test_prepare_validation_inputs_preserves_frozen_population_and_heldout_owner
     record = validation.prepare_validation_inputs(workspace["run_root"], workspace["output"])
     assert record["folds"] == workspace["folds"]
     candidates = pd.read_parquet(record["outputs"]["candidates"])
-    products = pd.read_parquet(record["outputs"]["searchable_products"])
     observations = pd.read_parquet(record["outputs"]["observations"])
     assert set(candidates.candidate_id) == {f"{fold}-{label}" for fold in "ABC" for label in ("observed", "unobserved")}
     assert candidates.groupby("fold").size().to_dict() == dict.fromkeys("ABC", 2)
     assert candidates.set_index("candidate_id").full_length_searchable.to_dict() == {
         f"{fold}-{label}": label == "observed" for fold in "ABC" for label in ("observed", "unobserved")
-    }
-    assert products.set_index("candidate_id").protein_id.to_dict() == {
-        f"{fold}-observed": f"a|alphanovo_{fold}_observed" for fold in "ABC"
     }
     assert json.loads(candidates.set_index("candidate_id").loc["A-observed", "literal_sequences"]) == [
         "PEPTIDEK",
@@ -232,7 +223,7 @@ def test_heldout_inputs_preserve_disjoint_eight_four_folds():
             {
                 "name": f"crossfit_{fold}_{mode}",
                 "run_stems": split["heldout"],
-                "settings": {"msfragger.chemistry": "fixed"},
+                "settings": WORKFLOW,
             }
             for fold, split in folds.items()
             for mode in ("standard", "augmented")

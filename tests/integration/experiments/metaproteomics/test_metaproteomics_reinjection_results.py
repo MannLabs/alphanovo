@@ -23,44 +23,8 @@ from experiments.metaproteomics_explorations.reinjection_results import (
     prepared_query_rows,
     publish_mass_blocks,
     recovery_coverage_state,
-    validate_candidate_products,
     validate_psm_precursor,
 )
-from experiments.metaproteomics_explorations.reinjection_search_space import BOUNDARY
-
-
-@pytest.fixture
-def intact_product():
-    def build(sequence, protein="an", oxidation_sites=((),)):
-        sequence = normalize_peptide_sequence(sequence)
-        masses = [
-            screen.form_neutral_mass(
-                screen.ReferenceForm(
-                    protein,
-                    sequence,
-                    ";".join(screen.OXIDATION_MODIFICATION for _ in sites),
-                    ";".join(str(site) for site in sites),
-                )
-            )
-            for sites in oxidation_sites
-        ]
-        return {
-            "candidate_id": protein,
-            "protein_id": protein,
-            "parent_sequence": sequence,
-            "sequence": sequence,
-            "parent_start0": 0,
-            "parent_end0": len(sequence),
-            "search_start0": len(BOUNDARY),
-            "search_end0": len(BOUNDARY) + len(sequence),
-            "protein_nterm": False,
-            "full_length": True,
-            "searchable": True,
-            "native_oxidation_sites": json.dumps(oxidation_sites),
-            "native_form_masses": json.dumps(masses),
-        }
-
-    return build
 
 
 @pytest.fixture
@@ -591,38 +555,21 @@ def test_mass_blocks_are_global_contiguous_and_ties_have_stable_owners(tmp_path,
     ]
 
 
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        "artificial_nterm",
-        "shorter_product",
-        "false_full_length",
-        "foreign_candidate",
-        "wrong_interval",
-        "wrong_search_offset",
-        "changed_sequence",
-    ],
-)
-def test_intact_recovery_requires_complete_parent_and_encoded_interval(corruption, intact_product):
-    product = intact_product("MPEPTIDEKPEPTIDEK")
-    candidates = pd.DataFrame([{"candidate_id": "an", "protein_id": "an", "sequence": product["sequence"]}])
-    validate_candidate_products(pd.DataFrame([product]), candidates)
-    changes = {
-        "artificial_nterm": {"protein_nterm": True},
-        "shorter_product": {
-            "sequence": "MPEPTLDEK",
-            "parent_end0": 9,
-            "search_end0": len(BOUNDARY) + 9,
-            "full_length": False,
-        },
-        "false_full_length": {"full_length": False},
-        "foreign_candidate": {"candidate_id": "another"},
-        "wrong_interval": {"parent_end0": len(product["sequence"]) - 1},
-        "wrong_search_offset": {
-            "search_start0": len(BOUNDARY) + 1,
-            "search_end0": len(BOUNDARY) + len(product["sequence"]) + 1,
-        },
-        "changed_sequence": {"sequence": "A" + product["sequence"][1:]},
+@pytest.mark.parametrize("acetyl", [False, True])
+def test_candidate_forms_offer_only_candidates_that_digestion_keeps_whole(acetyl):
+    settings = screen.ScreenSettings(
+        missed_cleavages=1, max_length=30, max_variable_mods=1, protein_nterm_acetyl=acetyl
+    )
+    candidates = pd.DataFrame(
+        [
+            {"candidate_id": "whole", "sequence": "MPEPTLDEKAAAAR"},
+            {"candidate_id": "pieces", "sequence": "MPEPKTLDEKAAAAR"},
+        ]
+    )
+    forms = list(results.candidate_forms(candidates, settings))
+    assert {form.reference_id for form in forms} == {"whole"}
+    assert {(form.mods, form.mod_sites) for form in forms} == {
+        ("", ""),
+        (screen.OXIDATION_MODIFICATION, "1"),
+        *([(screen.ACETYLATION_MODIFICATION, "0")] if acetyl else []),
     }
-    with pytest.raises(ValueError):
-        validate_candidate_products(pd.DataFrame([product | changes[corruption]]), candidates)

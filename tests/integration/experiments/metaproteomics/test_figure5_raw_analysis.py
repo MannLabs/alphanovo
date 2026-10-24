@@ -71,7 +71,7 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
 
 
 def _pooled_row(arm="augmented", *, probability="0.99"):
-    supported = ["a|alphanovo_parent"] if arm == "augmented" else []
+    appended = arm == "augmented"
     return {
         "observation_id": f"pooled_{arm}:run:1",
         "search_name": f"pooled_{arm}",
@@ -80,26 +80,24 @@ def _pooled_row(arm="augmented", *, probability="0.99"):
         "scan": 1,
         "charge": 2,
         "spectrum": "run.1.1.2",
-        "sequence": "PEPTIDEK",
+        "sequence": "PEPTLDEK",
         "normalized_sequence": "PEPTIDEK",
-        "modified_form": "PEPTIDEK/2",
+        "modified_form": "PEPTLDEK/2",
         "target": True,
         "accepted": True,
         "peptide_report_member": False,
-        "primary_protein": "reference",
+        "primary_protein": "a|alphanovo_parent" if appended else "reference",
         "psm_report_row": 1,
-        "psm_raw": json.dumps({"Probability": probability, "native_score": "123.4"}),
-        "protein_ids": json.dumps(["reference", *supported]),
-        "appended_protein_ids": json.dumps(supported),
-        "appended_assignment": bool(supported),
-        "primary_appended_assignment": False,
+        "psm_raw": json.dumps({"Probability": probability}),
+        "protein_ids": json.dumps(["a|alphanovo_parent" if appended else "reference"]),
+        "appended_assignment": appended,
     }
 
 
 @pytest.mark.parametrize(
     "case", ["complete", "empty", "probability", "search_owner", "unaccepted", "normalization", "subsequence"]
 )
-def test_fresh_pooled_projection_keeps_qualifying_native_owners(tmp_path, case):
+def test_pooled_projection_keeps_qualifying_target_observations(tmp_path, case):
     empty = case == "empty"
     rows = [_pooled_row(probability="0.98" if case == "probability" else "0.99"), _pooled_row("standard")]
     rows[0].update(
@@ -112,16 +110,16 @@ def test_fresh_pooled_projection_keeps_qualifying_native_owners(tmp_path, case):
     source = tmp_path / "source.parquet"
     table = pa.Table.from_pylist(rows)
     pq.write_table(table.slice(0, 0) if empty else table, source, row_group_size=1)
-    parent = "PEPTLDEKAAK" if case == "subsequence" else "PEPTLDEK"
-    offered = pd.DataFrame({"protein_id": ["a|alphanovo_parent"] * 2, "parent_sequence": [parent] * 2})
+    parent = "PEPTIDEKAAK" if case == "subsequence" else "PEPTIDEK"
+    candidates = pd.DataFrame({"protein_id": ["a|alphanovo_parent", "a|alphanovo_other"], "sequence": [parent, "AAAK"]})
     output = tmp_path / "population"
     output.mkdir()
-    if case not in {"complete", "empty"}:
-        with pytest.raises(ValueError, match=r"qualifying native target|full native parent"):
-            clustering._pooled_population(source, offered, output)
+    if case not in {"complete", "empty", "subsequence"}:
+        with pytest.raises(ValueError, match="qualifying target"):
+            clustering._pooled_population(source, candidates, output)
         assert not (output / "peptides.parquet").exists()
         return
-    counts, totals = clustering._pooled_population(source, offered, output)
+    counts, totals = clustering._pooled_population(source, candidates, output)
     observations = pd.read_parquet(output / "observations.parquet")
     assignments = pd.read_parquet(output / "assignments.parquet")
     peptides = pd.read_parquet(output / "peptides.parquet")
@@ -138,8 +136,12 @@ def test_fresh_pooled_projection_keeps_qualifying_native_owners(tmp_path, case):
     assert observations["psm_raw"].tolist() == [row["psm_raw"] for row in rows]
     assert not observations["peptide_report_member"].any()
     assert assignments.iloc[0]["appended_proteins"].tolist() == ["a|alphanovo_parent"]
-    assert assignments.iloc[0]["appended_recovery"].tolist() == ["full_length_normalized_only"]
-    assert observations.iloc[0]["full_length_appended_normalized"]
+    subsequence = case == "subsequence"
+    assert assignments.iloc[0]["appended_recovery"].tolist() == [
+        "subsequence" if subsequence else "full_length_normalized_only"
+    ]
+    assert bool(observations.iloc[0]["full_length_appended_normalized"]) is not subsequence
+    assert bool(observations.iloc[0]["appended_subsequence"]) is subsequence
     assert not observations.iloc[0]["full_length_appended_literal"]
     assert peptides.iloc[0]["accepted_psms_an_plus"] == peptides.iloc[0]["accepted_psms_an_minus"] == 1
     assert not peptides.iloc[0]["an_plus_exclusive"]
@@ -245,10 +247,9 @@ def test_reference_backcheck_covers_all_accepted_appended_hypotheses(tmp_path, r
         "arm": "AN+",
         "accepted": True,
         "appended_assignment": True,
-        "primary_appended_assignment": False,
     }
     rows = [
-        common | {"observation_id": "primary", "norm": "PEPTIDEK", "primary_appended_assignment": True},
+        common | {"observation_id": "primary", "norm": "PEPTIDEK"},
         common | {"observation_id": "alternative", "norm": "ACDEFGK", "scan": 2},
         common | {"observation_id": "other_hypothesis", "norm": "EDITPEPK"},
         common | {"observation_id": "reference_only", "norm": "PEPTIDEK", "appended_assignment": False},

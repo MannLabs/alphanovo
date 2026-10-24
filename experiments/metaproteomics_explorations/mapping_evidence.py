@@ -85,17 +85,16 @@ EXPECTED_SEARCH_PARAMETERS = {
     "fragment_mass_units": "1",
     "isotope_error": "0/1/2/3",
     "calibrate_mass": "0",
-    "max_variable_mods_per_peptide": "3",
+    "max_variable_mods_per_peptide": "1",
     "allow_multiple_variable_mods_on_residue": "0",
     "variable_mod_01": "15.9949 M 3",
-    "variable_mod_02": "42.0106 [^ 1",
     "add_C_cysteine": "57.02146",
-    "clip_nTerm_M": "1",
+    "clip_nTerm_M": "0",
     "override_charge": "0",
     "fragment_ion_series": "b,y",
     "max_fragment_charge": "2",
     "digest_min_length": "7",
-    "digest_max_length": "50",
+    "digest_max_length": "30",
     "data_type": "0",
     "mass_offsets": "0.0",
     "use_detailed_offsets": "0",
@@ -135,7 +134,7 @@ def _validate_effective_settings(params: dict[str, str], params_path: Path) -> N
     for key, value in params.items():
         if key.startswith("add_") and key != "add_C_cysteine" and float(value) != 0:
             raise ValueError(f"Unexpected fixed modification: {key}={value}")
-        if key.startswith("variable_mod_") and key not in ("variable_mod_01", "variable_mod_02"):
+        if key.startswith("variable_mod_") and key != "variable_mod_01":
             raise ValueError(f"Unexpected variable modification: {key}={value}")
 
 
@@ -156,7 +155,7 @@ def make_profile(settings: dict, fragment_types: list[str] | tuple[str, ...]) ->
         "fragment_intensity_threshold": 0.0,
         "search_settings": settings,
         "calculated_mass_tolerance_da": CALCULATED_MASS_TOLERANCE_DA,
-        "calculated_mass_tolerance_reason": "1 mDa numerical allowance for rounded Fragger residue constants and printed PSM masses over 7-50 residues; not a matching tolerance",
+        "calculated_mass_tolerance_reason": "1 mDa numerical allowance for rounded Fragger residue constants and printed PSM masses over 7-30 residues; not a matching tolerance",
         "annotation_mass_convention": "AlphaBase standard modification elemental masses; interval sums use exact frozen Fragger modification masses",
         "annotation_preprocessing": "original mzML observed peaks; not a replay of Fragger deisotoping/neutral-loss/top-N preprocessing",
     }

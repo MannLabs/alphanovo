@@ -42,9 +42,7 @@ def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
         "primary_protein": "a|alphanovo|whole" if appended else "reference",
         "accepted": True,
         "target": True,
-        "primary_appended_assignment": appended,
-        "primary_reference_assignment": not appended,
-        "primary_unresolved_assignment": False,
+        "appended_assignment": appended,
         "psm_raw": json.dumps({"Probability": "0.99"}),
     }
 
@@ -91,20 +89,10 @@ def test_augmented_taxonomy_census_preserves_sources_and_empty_runs(tmp_path, co
         assert all(".900." not in spectrum for spectrum in psms["Spectrum"])
 
 
-@pytest.mark.parametrize("invalid_owner", ["unresolved", "duplicate"])
-def test_invalid_accepted_spectrum_owners_never_publish_run_tables(tmp_path, cohort, invalid_owner):
+def test_duplicate_accepted_spectrum_owners_never_publish_run_tables(tmp_path, cohort):
     rows, runs, mzml = cohort
-    if invalid_owner == "unresolved":
-        rows[0] = {
-            **rows[0],
-            "primary_appended_assignment": False,
-            "primary_reference_assignment": False,
-            "primary_unresolved_assignment": True,
-        }
-        message = "Unresolved primary ownership for runA.1.1.2"
-    else:
-        rows.append(dict(rows[0]))
-        message = "duplicate accepted spectrum owners"
+    rows.append(dict(rows[0]))
+    message = "duplicate accepted spectrum owners"
     source = tmp_path / "observations.parquet"
     pq.write_table(pa.Table.from_pylist(rows), source, row_group_size=1)
     output = tmp_path / "split"

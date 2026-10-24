@@ -41,9 +41,7 @@ def settings(inputs: dict) -> ScreenSettings:
         "msfragger.search_enzyme_nocut_1": "",
         "msfragger.search_enzyme_sense_1": "C",
         "msfragger.search_enzyme_cut_2": "",
-        "msfragger.clip_nTerm_M": "true",
         "msfragger.calibrate_mass": "0",
-        "msfragger.max_variable_mods_per_peptide": "3",
         "msfragger.override_charge": "false",
         "msfragger.misc.fragger.precursor-charge-lo": "1",
         "msfragger.misc.fragger.precursor-charge-hi": "4",
@@ -68,8 +66,9 @@ def settings(inputs: dict) -> ScreenSettings:
         for parts in [term.strip().split(",")]
         if parts[2] == "true"
     }
+    acetyl = (42.0106, "[^", 1)
     _require(
-        fixed == {"C (cysteine)": 57.02146} and variable == {(15.9949, "M", 3), (42.0106, "[^", 1)},
+        fixed == {"C (cysteine)": 57.02146} and variable - {acetyl} == {(15.9949, "M", 3)},
         "Search modifications are unsupported by this comparison",
     )
     return ScreenSettings(
@@ -83,6 +82,7 @@ def settings(inputs: dict) -> ScreenSettings:
         max_mass=float(values["msfragger.misc.fragger.digest-mass-hi"]),
         missed_cleavages=int(values["msfragger.allowed_missed_cleavage_1"]),
         max_variable_mods=int(values["msfragger.max_variable_mods_per_peptide"]),
+        protein_nterm_acetyl=acetyl in variable,
     )
 
 

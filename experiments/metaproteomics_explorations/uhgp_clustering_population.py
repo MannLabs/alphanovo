@@ -23,11 +23,10 @@ ACCEPTANCE = {
     "protein_level_fdr": False,
     "require_supporting_accepted_psm": True,
     "normalization": "alphanovo.utils.peptides.normalize_peptide_sequence",
-    "assignment": "primary Protein and every Mapped Proteins token; not primary-only",
+    "assignment": "AlphaNovo when every target protein in Protein and Mapped Proteins is an appended entry; otherwise reference",
 }
 FLAGS = (
     "appended_assignment",
-    "primary_appended_assignment",
     "full_length_appended_literal",
     "full_length_appended_normalized",
     "appended_subsequence",

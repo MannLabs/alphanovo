@@ -35,9 +35,7 @@ search:
 tools:
   fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
   tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
-  msfragger: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools/MSFragger-4.1.jar
   java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
-  philosopher: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools/Philosopher/philosopher-v5.1.1
   svg_renderer: /fs/home/hartout/.pixi/envs/yazi/bin/rsvg-convert
 
 resources:
@@ -46,8 +44,6 @@ resources:
   workers: 32
   ram_gb: 400
   timeout_minutes: 1440
-  inventory_workers: 32
-  inventory_heap_gb: 8
   native_threads: 1
   reference_partitions: 32
   owner_block_size: 2048

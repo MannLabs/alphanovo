@@ -37,13 +37,11 @@ def prepare_population(config: dict, inputs: dict, root: Path) -> None:
     run_root = Path(config["output_root"])
     prepared = read_json(run_root / "PREPARED.json")
     summary = read_json(run_root / "reporting/summary/COMPLETE.json")
-    offered_report = read_json(run_root / "reporting/searches/pooled_augmented/COMPLETE.json")
-
     searches = {row["name"]: row for row in prepared["searches"]}
-    offered = pd.read_parquet(offered_report["outputs"]["searchable_products"])
+    candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
     population_root = root / "population"
     population_root.mkdir(parents=True, exist_ok=False)
-    counts, totals = _pooled_population(Path(summary["outputs"]["pooled_observations"]), offered, population_root)
+    counts, totals = _pooled_population(Path(summary["outputs"]["pooled_observations"]), candidates, population_root)
     raw = {row["run"]: row["mzml"] for row in inputs["runs"]}
     plus, minus = searches["pooled_augmented"], searches["pooled_standard"]
     value = {
@@ -155,21 +153,17 @@ def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
         or not passes_percolator_probability(json.loads(row["psm_raw"])["Probability"])
         or row["normalized_sequence"] != normalize_peptide_sequence(row["sequence"])
     ):
-        raise ValueError("Pooled projection requires qualifying native target observations with exact search ownership")
-    ids, supported = (json.loads(row["protein_ids"]), json.loads(row["appended_protein_ids"]))
-    if not set(supported) <= set(ids) or any(
-        normalize_peptide_sequence(parent[protein]) != row["normalized_sequence"] for protein in supported
-    ):
-        raise ValueError("Appended ownership does not reproduce the full native parent")
-    literal = bool(supported) and any(parent[protein] == row["sequence"] for protein in supported)
-    normalized = bool(supported)
+        raise ValueError("Pooled projection requires qualifying target observations with exact search ownership")
+    ids = json.loads(row["protein_ids"])
+    supported = ids if row["appended_assignment"] else []
+    literal = any(parent[protein] == row["sequence"] for protein in supported)
+    normalized = any(parent[protein] == row["normalized_sequence"] for protein in supported)
     mode = "AN+" if row["arm"] == "augmented" else "AN-"
     flags = {
         "appended_assignment": bool(row["appended_assignment"]),
-        "primary_appended_assignment": bool(row["primary_appended_assignment"]),
         "full_length_appended_literal": literal,
         "full_length_appended_normalized": normalized,
-        "appended_subsequence": False,
+        "appended_subsequence": bool(supported) and not normalized,
     }
     obs = {
         key: row[key]
@@ -191,7 +185,11 @@ def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
     }
     obs.update(arm=mode, norm=row["normalized_sequence"], protein_ids=ids, **flags)
     recoveries = [
-        "full_length_literal" if parent[protein] == row["sequence"] else "full_length_normalized_only"
+        "full_length_literal"
+        if parent[protein] == row["sequence"]
+        else "full_length_normalized_only"
+        if parent[protein] == row["normalized_sequence"]
+        else "subsequence"
         for protein in supported
     ]
     assignment = {
@@ -207,11 +205,8 @@ def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
     return (obs, assignment)
 
 
-def _pooled_population(source: Path, offered: pd.DataFrame, output: Path) -> tuple[dict, dict]:
-    parents = offered[["protein_id", "parent_sequence"]].drop_duplicates()
-    if parents.isna().any().any() or parents["protein_id"].duplicated().any():
-        raise ValueError("Native offered forms have conflicting parent ownership")
-    parent = parents.set_index("protein_id").parent_sequence.to_dict()
+def _pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> tuple[dict, dict]:
+    parent = candidates.set_index("protein_id").sequence.to_dict()
     census, counts = ({}, Counter({"AN-": 0, "AN+": 0}))
     with (
         pq.ParquetWriter(output / "observations.parquet", population.OBSERVATION_SCHEMA, compression="zstd") as ow,

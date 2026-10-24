@@ -10,7 +10,6 @@ forms fit the measured precursor and isotope windows. Each comparison uses the
 fragments from that spectrum. Outputs record recovery by peptide and injection,
 compatible reference explanations and any invalid or unfinished comparisons."""
 
-import json
 from concurrent.futures import ProcessPoolExecutor
 from enum import StrEnum
 from functools import partial
@@ -23,6 +22,8 @@ from loguru import logger
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import reinjection_results as results
+from experiments.metaproteomics_explorations import reinjection_screen as screen
+from experiments.metaproteomics_explorations import reinjection_screen_workflow as screen_workflow
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
 QUALIFICATION = (
@@ -40,42 +41,21 @@ class ValidationStep(StrEnum):
     ASSESSMENT = "assessment"
 
 
-def _products(offered: pd.DataFrame, retained: pd.DataFrame) -> pd.DataFrame:
-    if retained.candidate_id.duplicated().any() or retained.protein_id.duplicated().any():
-        raise ValueError("Candidate/accession ownership is ambiguous")
-    if not offered.candidate_id.eq(offered.protein_id).all():
-        raise ValueError("Native report candidate IDs must equal the reported FASTA accession")
-    if set(offered.protein_id) - set(retained.protein_id):
-        raise ValueError("Native products contain a candidate outside the retained population")
-    products = offered.copy()
-    products["candidate_id"] = products.protein_id.map(retained.set_index("protein_id").candidate_id)
-    results.validate_candidate_products(products, retained)
-    return products
-
-
-def _candidate_tables(prepared: dict, run_root: Path) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
-    candidates, products, bindings = [], [], {}
+def _candidate_tables(prepared: dict, settings: screen.ScreenSettings) -> tuple[pd.DataFrame, dict]:
+    candidates, bindings = [], {}
     for fold in "ABC":
         population = prepared["candidate_populations"][fold]
         retained = pd.read_parquet(Path(population["retention"]))
         retained = retained.loc[retained.retained].copy()
         if not retained.sequence.eq(retained.sequence.map(normalize_peptide_sequence)).all():
-            raise ValueError("Retained candidate parent must be I/L-normalized")
-        for row in retained.itertuples():
-            literals = json.loads(row.literal_sequences)
-            if not literals or any(normalize_peptide_sequence(value) != row.sequence for value in literals):
-                raise ValueError("Discovery spellings change the complete normalized candidate parent")
-        report_path = run_root / f"reporting/searches/crossfit_{fold}_augmented/COMPLETE.json"
-        report = read_json(report_path)
-        source = Path(report["outputs"]["searchable_products"])
-        offered = _products(pd.read_parquet(source), retained)
-        retained["fold"], offered["fold"] = fold, fold
-        searchable = offered.loc[offered.searchable, "protein_id"]
-        retained["full_length_searchable"] = retained.protein_id.isin(searchable)
+            raise ValueError("Retained candidate must be I/L-normalized")
+        retained["fold"] = fold
+        retained["full_length_searchable"] = retained.sequence.map(
+            lambda sequence: results.full_length_searchable(sequence, settings)
+        )
         candidates.append(retained)
-        products.append(offered)
-        bindings[fold] = {"population": population, "report": str(report_path)}
-    return pd.concat(candidates, ignore_index=True), pd.concat(products, ignore_index=True), bindings
+        bindings[fold] = {"population": population}
+    return pd.concat(candidates, ignore_index=True), bindings
 
 
 def _heldout_inputs(prepared: dict, raw: dict) -> dict:
@@ -133,10 +113,10 @@ def prepare_validation_inputs(run_root: Path, output: Path) -> dict:
         _, fold, _ = name.split("_")
         if not set(group.run) <= set(raw["folds"][fold]["heldout"]):
             raise ValueError("Held-out observation belongs to another acquisition cohort")
-    candidates, products, bindings = _candidate_tables(prepared, run_root)
+    candidates, bindings = _candidate_tables(prepared, screen_workflow.settings(heldout))
     destination = output / "results/accepted"
     destination.mkdir(parents=True)
-    tables = {"observations": frame, "candidates": candidates, "searchable_products": products}
+    tables = {"observations": frame, "candidates": candidates}
     for name, table in tables.items():
         table.to_parquet(destination / f"{name}.parquet", index=False)
     record = {
