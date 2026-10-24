@@ -16,7 +16,7 @@ def pipeline_config(hydra_config, tmp_path):
     for name in ("first.hdf", "second.hdf"):
         (hdf_dir / name).write_bytes(b"HDF fixture")
     inputs = {}
-    for name in ("checkpoint", "reference", "acquisition.mzML", "fragpipe", "msfragger", "philosopher", "workflow"):
+    for name in ("checkpoint", "reference", "acquisition.mzML", "fragpipe", "workflow"):
         path = tmp_path / name
         path.write_text("fixture\n")
         inputs[name] = path
@@ -25,8 +25,7 @@ def pipeline_config(hydra_config, tmp_path):
     config.paths.reference_fastas = [str(inputs["reference"])]
     config.paths.dda_files = [str(inputs["acquisition.mzML"])]
     config.paths.output_dir = str(tmp_path / "output")
-    for name in ("fragpipe", "msfragger", "philosopher"):
-        config.tools[name] = str(inputs[name])
+    config.tools.fragpipe = str(inputs["fragpipe"])
     config.msfragger.workflow_template = str(inputs["workflow"])
     return config
 
@@ -95,7 +94,7 @@ def test_search_restart_requires_extended_fasta_but_full_pipeline_does_not(pipel
         dda_search.validate_selected_steps(pipeline_config, dda_search.select_steps(pipeline_config))
 
 
-def test_report_counts_accepted_target_psms_and_shared_alphanovo_assignments(tmp_path):
+def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_path):
     search = tmp_path / "search" / "dda"
     search.mkdir(parents=True)
     fields = ("Peptide", "Probability", "Protein", "Mapped Proteins")
@@ -116,8 +115,8 @@ def test_report_counts_accepted_target_psms_and_shared_alphanovo_assignments(tmp
     report = destination.read_text()
     assert "Accepted target PSMs (reported probability >= 0.99): 3" in report
     assert "Distinct peptide sequences (I/L equivalent): 1" in report
-    assert "AlphaNovo-assigned PSMs (including shared reference assignments): 2" in report
-    assert "Distinct AlphaNovo-assigned peptide sequences (I/L equivalent): 1" in report
+    assert "AlphaNovo-only PSMs (every target protein appended): 1" in report
+    assert "Distinct AlphaNovo-only peptide sequences (I/L equivalent): 1" in report
 
 
 @pytest.mark.parametrize("missing_input", ["predictions", "unique_stems"])

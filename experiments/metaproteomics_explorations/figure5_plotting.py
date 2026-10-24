@@ -1,6 +1,5 @@
 """Pure Figure 5 panels, taxonomy drawing and publication exports."""
 
-import copy
 import functools
 import math
 import subprocess
@@ -1169,22 +1168,17 @@ def _assignment_scale(ax: plt.Axes, geometry: tuple[float, float, float], maximu
 
 
 def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
-    endpoints = copy.deepcopy(endpoints)
-    for groups in endpoints["ambiguity_groups"].values():
-        groups["unresolved_only"] = groups["total"] - sum(
-            groups[key] for key in ("reference_only", "appended_only", "shared_source")
-        )
     _, _, width, height = panel
     _title(fig, panel, "Search yield")
     ax = _axes(fig, (0.35, 0.35, width - 0.7, height - 4), panel)
     ax.set(xlim=(0, width - 0.7), ylim=(height - 4, 0))
     ax.set_axis_off()
     specifications = (
-        ("psm", "PSMs", ("reference", "appended", "unresolved"), 1000000.0, "million PSMs"),
+        ("psm", "PSMs", ("reference", "appended"), 1000000.0, "million PSMs"),
         (
             "ambiguity_groups",
             "Peptides",
-            ("reference_only", "appended_only", "shared_source", "unresolved_only"),
+            ("reference_only", "appended_only", "shared_source"),
             1000.0,
             "thousand groups",
         ),
@@ -1223,11 +1217,7 @@ def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
                     left=inset + offset,
                     height=2.4,
                     color=fill,
-                    hatch="////"
-                    if category == "shared_source"
-                    else ".."
-                    if category.startswith("unresolved")
-                    else None,
+                    hatch="////" if category == "shared_source" else None,
                     edgecolor=INK if fill == "white" else "none",
                     linewidth=plot_settings.linewidths["small"] if fill == "white" else 0,
                 )
@@ -1583,10 +1573,9 @@ def _legend(micro: pd.DataFrame, output: Path, svg_renderer: Path) -> dict:
     root = _build_taxonomy_tree(micro)
     fig = _taxonomy_legend_figure(root)
     handles = [
-        Patch(facecolor=GREY, label="Reference primary assignment"),
-        Patch(facecolor=BLUE, label="AlphaNovo primary assignment"),
+        Patch(facecolor=GREY, label="Reference assignment"),
+        Patch(facecolor=BLUE, label="AlphaNovo assignment"),
         Patch(facecolor="white", hatch="////", label="Shared-source peptide group"),
-        Patch(facecolor="white", hatch="..", label="Unresolved assignment"),
         *_workflow_handles(),
     ]
     legend = fig.legend(

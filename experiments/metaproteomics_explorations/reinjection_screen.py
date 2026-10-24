@@ -73,6 +73,7 @@ class ScreenSettings:
     max_mass: float = 5000.0
     missed_cleavages: int = 2
     max_variable_mods: int = 3
+    protein_nterm_acetyl: bool = True
     enzyme_rule: str = "Trypsin/P"
     min_charge: int = 1
     max_charge: int = 4
@@ -770,7 +771,7 @@ def enumerate_reference_forms(
         Reference peptide with one allowed choice of modifications.
     """
     methionines = [i for i, aa in enumerate(sequence, 1) if aa == "M"]
-    for acetyl in range(int(protein_nterm) + 1):
+    for acetyl in range(int(protein_nterm and settings.protein_nterm_acetyl) + 1):
         for count in range(settings.max_variable_mods - acetyl + 1):
             for oxidized in itertools.combinations(methionines, count):
                 assigned = [(i, OXIDATION_MODIFICATION) for i in oxidized] + (
@@ -833,6 +834,44 @@ def precursor_neutral_windows(
     )
 
 
+def digest_intervals(sequence: str, settings: ScreenSettings = ScreenSettings()) -> set[tuple[int, str]]:
+    """Cut one protein into peptides with the configured enzyme and limits.
+
+    Peptides starting after an initial methionine are included, so the result
+    covers searches with and without initiator-methionine removal.
+
+    Parameters
+    ----------
+    sequence : str
+        Protein sequence.
+    settings : ScreenSettings
+        Enzyme, peptide lengths and missed cleavages.
+
+    Returns
+    -------
+    set of tuple[int, str]
+        Zero-based start positions and peptide sequences.
+
+    Example
+    -------
+    >>> from experiments.metaproteomics_explorations.reinjection_screen import ScreenSettings, digest_intervals
+    >>> sorted(digest_intervals("MPEPTLDEKAAAAAAAR", ScreenSettings(missed_cleavages=0)))
+    [(0, 'MPEPTLDEK'), (1, 'PEPTLDEK'), (9, 'AAAAAAAR')]
+    """
+    rule = parser.psims_rules[settings.enzyme_rule]
+    limits = {
+        "missed_cleavages": settings.missed_cleavages,
+        "min_length": settings.min_length,
+        "max_length": settings.max_length,
+    }
+    intervals = set(parser.icleave(sequence, rule, **limits))
+    if sequence.startswith("M"):
+        intervals.update(
+            (start + 1, peptide) for start, peptide in parser.icleave(sequence[1:], rule, **limits) if start == 0
+        )
+    return intervals
+
+
 def build_reference_index(
     fasta_paths: Iterable[Path],
     index_path: Path,
@@ -879,28 +918,7 @@ def build_reference_index(
                     unsupported = set(sequence) - set(RESIDUE_MASS_DA)
                     unsupported_residues.update(unsupported)
                     nonstandard_proteins += bool(unsupported)
-                    intervals = set(
-                        parser.icleave(
-                            sequence,
-                            parser.psims_rules[settings.enzyme_rule],
-                            missed_cleavages=settings.missed_cleavages,
-                            min_length=settings.min_length,
-                            max_length=settings.max_length,
-                        )
-                    )
-                    if sequence.startswith("M"):
-                        intervals.update(
-                            (start + 1, peptide)
-                            for start, peptide in parser.icleave(
-                                sequence[1:],
-                                parser.psims_rules[settings.enzyme_rule],
-                                missed_cleavages=settings.missed_cleavages,
-                                min_length=settings.min_length,
-                                max_length=settings.max_length,
-                            )
-                            if start == 0
-                        )
-                    for start, peptide in sorted(intervals):
+                    for start, peptide in sorted(digest_intervals(sequence, settings)):
                         if set(peptide) - set(RESIDUE_MASS_DA):
                             excluded_intervals += 1
                             continue

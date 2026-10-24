@@ -8,7 +8,7 @@ and its supplementary figure.
 
 [figure5_workflow.py](figure5_workflow.py) is the entry point.
 Its search batches use the [shared DDA workflow](../../docs/dda_search_workflow.md),
-with the entrapment FragPipe settings and intact AlphaNovo peptide handling.
+with stock FragPipe and the digestion settings of the DIA searches.
 [figure5.yaml](figure5.yaml) specifies input paths, scientific settings and compute
 limits. [figure5_cohort.csv](figure5_cohort.csv) links 48 acquisitions to their
 prediction CSVs and mzML files: 12 reinjections, 15 independent preparations,
@@ -73,10 +73,11 @@ the reference under these rules, that candidate is excluded. The `discovery`
 configuration sets these limits.
 
 AN− uses `references.microbial`, `references.human` and `references.contaminant`.
-AN+ adds the retained AlphaNovo peptides. MSFragger digests reference proteins as
-configured and searches added targets and decoys as complete peptides. Source
-assignments and target/decoy labels are established before confidence estimation.
-Accepted target PSMs require reported `Probability >= 0.99`, inclusively.
+AN+ adds the retained AlphaNovo peptides. MSFragger digests reference proteins and
+added peptides alike, so an added peptide with more than one internal cleavage site
+is searched only as its pieces. A PSM is AlphaNovo-only when every target protein it
+maps to is an added entry. Accepted target PSMs require reported
+`Probability >= 0.99`, inclusively.
 Peptide-report membership also requires qualifying PSM support.
 
 ## Checking identified AlphaNovo spectra against the reference
@@ -123,11 +124,13 @@ also evaluated on the same four held-out injections for comparison. With the
 pooled AN−/AN+ searches, this gives eleven independent search and rescoring runs.
 Recovery counts retain every discovery candidate in the denominator and report
 exact I/L-equivalent matches separately from additional compatible matches.
+Only candidates that digestion keeps whole can be recovered at full length; they
+are reported as a separate denominator.
 Technical injections are not biological replicates.
 
 Ambiguity groups contain only observed peptide sequences; unseen intermediates
-do not connect groups. An AlphaNovo-only group has no reference-assigned or
-unresolved member in the search being counted. Groups, distinct peptides and PSMs
+do not connect groups. An AlphaNovo-only group has no reference-assigned member
+in the search being counted. Groups, distinct peptides and PSMs
 are reported separately.
 
 Complete UniRef100 mapping supports taxonomic interpretation. Genus composition

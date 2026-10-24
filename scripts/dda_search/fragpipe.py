@@ -1,14 +1,12 @@
-"""Private FragPipe runtimes and acquisition staging."""
+"""FragPipe runtimes, commands and private acquisition staging."""
 
 import os
-import re
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 COPY_CHUNK_BYTES = 8 * 1024 * 1024
-WORKFLOW_SETTING_PATTERN = re.compile(r"^([ \t]*([^=\r\n]+?)[ \t]*=)[^\r\n]*", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -36,45 +34,21 @@ class FragPipeRuntime:
             raise ValueError("FragPipe threads must be positive")
 
 
-def prepare_fragpipe_tools(tools: Path, adapter: Path, stage: Path) -> Path:
-    """Expose the wrapper as the sole MSFragger JAR in a new private tools view.
-
-    Parameters
-    ----------
-    tools, adapter, stage : pathlib.Path
-        Installed tools directory, compiled adapter and existing search workspace.
-
-    Returns
-    -------
-    pathlib.Path
-        Stage-local directory linking the adapter and other installed tools.
-    """
-    view = stage / "tools"
-    view.mkdir(mode=0o700, exist_ok=False)
-    for tool in sorted(tools.iterdir()):
-        if tool.match("MSFragger*.jar"):
-            continue
-        (view / tool.name).symlink_to(tool.resolve(), target_is_directory=tool.is_dir())
-    (view / "MSFragger-4.1.jar").symlink_to(adapter.resolve(strict=True))
-    return view
-
-
-def fragpipe_command(runtime: FragPipeRuntime, adapter: Path, workflow: Path, manifest: Path, stage: Path) -> list[str]:
-    """Prepare private tools and build a headless search command for FragPipe 22.
+def fragpipe_command(runtime: FragPipeRuntime, workflow: Path, manifest: Path, stage: Path) -> list[str]:
+    """Build a headless search command for FragPipe 22.
 
     Parameters
     ----------
     runtime : FragPipeRuntime
         Installed tools and explicit resource budget.
-    adapter, workflow, manifest, stage : pathlib.Path
-        Private wrapper JAR, supplied workflow, acquisition manifest and workdir.
+    workflow, manifest, stage : pathlib.Path
+        Supplied workflow, acquisition manifest and workdir.
 
     Returns
     -------
     list of str
-        Command selecting the wrapper through the private ``--config-tools-folder``.
+        FragPipe command line.
     """
-    tools = prepare_fragpipe_tools(runtime.tools, adapter, stage)
     return [
         str(runtime.fragpipe),
         "--headless",
@@ -87,7 +61,7 @@ def fragpipe_command(runtime: FragPipeRuntime, adapter: Path, workflow: Path, ma
         "--workdir",
         str(stage),
         "--config-tools-folder",
-        str(tools),
+        str(runtime.tools),
         "--ram",
         str(runtime.ram_gb),
         "--threads",
@@ -109,7 +83,7 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
     Returns
     -------
     dict of str to str
-        Process environment for FragPipe and its native-index adapter.
+        Process environment for FragPipe.
     """
     if not stage.is_dir():
         raise FileNotFoundError(f"Search workspace does not exist: {stage}")
@@ -126,54 +100,6 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
     environment["JDK_JAVA_OPTIONS"] = f'{jdk_options} -Djava.io.tmpdir="{temporary}"'.strip()
     environment["TMPDIR"] = str(temporary)
     return environment
-
-
-def execution_phases(command: list[str], workflow: Path, stage: Path) -> list[dict]:
-    """Separate native search from confidence without changing scientific fields.
-
-    Parameters
-    ----------
-    command : list of str
-        Prepared FragPipe command with its private tools and acquisition manifest.
-    workflow, stage : pathlib.Path
-        Database-adjusted caller workflow and existing private output directory.
-
-    Returns
-    -------
-    list of dict
-        Ordered commands and bound workflows. Confidence is included when any
-        original execution flag besides MSFragger is enabled.
-    """
-    with workflow.open(newline="", encoding="utf-8") as handle:
-        contents = handle.read()
-    flags = {}
-    for match in WORKFLOW_SETTING_PATTERN.finditer(contents):
-        key = match[2].strip()
-        if ".run-" in key or ".run_" in key or key.startswith("run-"):
-            if key in flags:
-                raise ValueError(f"Repeated FragPipe execution field: {key}")
-            value = match[0].split("=", 1)[1].strip()
-            if value not in {"true", "false"}:
-                raise ValueError(f"FragPipe execution field must be boolean: {key}={value}")
-            flags[key] = value
-    if flags.get("msfragger.run-msfragger") != "true":
-        raise ValueError("Fresh intact DDA searches require msfragger.run-msfragger=true")
-    definitions = [("native_search", "native-search.workflow", dict.fromkeys(flags, "false"))]
-    definitions[0][2]["msfragger.run-msfragger"] = "true"
-    if any(value == "true" for key, value in flags.items() if key != "msfragger.run-msfragger"):
-        definitions.append(("confidence", "confidence.workflow", flags | {"msfragger.run-msfragger": "false"}))
-    phases = []
-    for phase, filename, values in definitions:
-        rewritten = WORKFLOW_SETTING_PATTERN.sub(
-            lambda match: match[1] + values[match[2].strip()] if match[2].strip() in values else match[0], contents
-        )
-        destination = stage / filename
-        with destination.open("x", newline="", encoding="utf-8") as handle:
-            handle.write(rewritten)
-        phase_command = command.copy()
-        phase_command[phase_command.index("--workflow") + 1] = str(destination)
-        phases.append({"phase": phase, "command": phase_command, "workflow": str((destination).resolve())})
-    return phases
 
 
 def read_fragpipe_manifest(path: Path) -> list[Path]:

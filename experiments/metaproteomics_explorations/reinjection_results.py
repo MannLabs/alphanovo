@@ -16,7 +16,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
-from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, TextIO
@@ -37,10 +36,6 @@ from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations import reinjection_screen_workflow as screen_workflow
 from experiments.metaproteomics_explorations.reference_files import NumericFile
 from experiments.metaproteomics_explorations.reinjection_cohort import screen_cohort
-from experiments.metaproteomics_explorations.reinjection_search_space import (
-    BOUNDARY,
-    searchable_product_forms,
-)
 from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -69,14 +64,11 @@ JOIN_POLICY = {
     "spectrum_unit": "acquisition run plus integer native scan; charge excluded",
 }
 SOURCE_POLICY = {
-    "fields": ["Protein", "Mapped Proteins", "Assigned Modifications"],
-    "assignment_report": "accepted PSM rows; peptide and ion reports establish independent acceptance, not assignments borrowed across observations",
-    "accessions": "exact identifiers in bound target FASTA components; AN support additionally requires the intact I/L-normalized parent and an actually offered localized chemical form",
-    "rejected_an_assignments": "reported AN accessions with no intact offered form are retained in the results and excluded from AN support; valid reference alternatives retain reference support",
-    "completeness": "Mapped Proteins column required; empty means no alternatives reported, missing cell remains unresolved; no claim of unreported biological provenance",
-    "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the frozen report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
-    "categories": "reference_shared if any reference; otherwise an_only if explicit AN and no unresolved assignment; otherwise unresolved",
-    "shared_assignments": "any accepted reference assignment AND any accepted AN assignment, including separate observations",
+    "fields": ["Protein", "Mapped Proteins"],
+    "rule": "AlphaNovo if every target protein is an appended a| entry; reference if any target protein is a reference protein",
+    "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
+    "categories": "reference_shared if any observation is reference-credited; otherwise an_only",
+    "shared_assignments": "any reference-credited AND any AlphaNovo-credited observation of the same sequence",
 }
 
 
@@ -134,68 +126,17 @@ def _spectrum_identity(row: dict, runs: set[str]) -> tuple[str, int, int]:
     return run, scan, charge
 
 
-def _appended_form_inventory(
-    products: pd.DataFrame, appended_accessions: set[str], settings: screen.ScreenSettings
-) -> dict[str, set[tuple[str, str, str]]]:
-    owners = products[["candidate_id", "protein_id", "parent_sequence"]].rename(columns={"parent_sequence": "sequence"})
-    validate_candidate_products(products, owners)
-    _require(
-        bool(set(products.protein_id) <= appended_accessions),
-        "Offered AN forms have accessions outside the bound additions",
-    )
-    inventory = {protein: set() for protein in appended_accessions}
-    for product in products.to_dict("records"):
-        for form in searchable_product_forms(product, settings):
-            mods, sites, _ = screen._chemistry(form.sequence, form.mods, form.mod_sites, settings, protein_nterm=False)
-            inventory[product["protein_id"]].add((normalize_peptide_sequence(form.sequence), mods, sites))
-    return inventory
-
-
-@lru_cache(maxsize=65536)
-def _reported_form(sequence: str, assigned_modifications: str, settings: screen.ScreenSettings) -> tuple[str, str, str]:
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
-    translated = translator.translate(pd.DataFrame([{"_tmp_mods": assigned_modifications}])).iloc[0]
-    mods, sites, _ = screen._chemistry(sequence, translated.mods, translated.mod_sites, settings, protein_nterm=True)
-    return normalize_peptide_sequence(sequence), mods, sites
-
-
-def _source_assignments(
-    row: dict, reference_accessions: set[str], offered_forms: dict, settings: screen.ScreenSettings
-) -> dict:
-    proteins = _proteins(row)
-    reference = any(protein in reference_accessions for protein in proteins)
-    reported = [protein for protein in proteins if protein in offered_forms]
-    supported = []
-    if reported:
-        form = _reported_form(row["Peptide"], row["Assigned Modifications"], settings)
-        supported = [protein for protein in reported if form in offered_forms[protein]]
-    rejected = [protein for protein in reported if protein not in supported]
-    unknown = [protein for protein in proteins if protein not in reference_accessions and protein not in offered_forms]
-    unresolved = not row["Protein"] or row["Mapped Proteins"] is None or bool(unknown) or not (reference or supported)
-    return {
-        "appended_assignment": bool(supported),
-        "protein_ids": json.dumps(proteins),
-        "appended_protein_ids": json.dumps(supported),
-        "rejected_appended_protein_ids": json.dumps(rejected),
-        "reference_assignment": reference,
-        "unresolved_assignment": unresolved,
-        "unresolved_protein_ids": json.dumps(unknown),
-        "mapped_proteins_complete": row["Mapped Proteins"] is not None,
-    }
-
-
 def source_summary(observations: pd.DataFrame, unit: str) -> pd.DataFrame:
-    """Count accepted peptides by reference, AlphaNovo-only and unresolved assignments."""
+    """Count accepted peptides by reference and AlphaNovo-only assignments."""
     _require(
         unit in {"sequence", "normalized_sequence"},
         "Source counting unit must be literal or I/L-normalized sequence",
     )
-    flags = ["reference_assignment", "appended_assignment", "unresolved_assignment"]
+    flags = ["reference_assignment", "appended_assignment"]
     accepted = observations.loc[observations.accepted]
     grouped = accepted.groupby(["fold", "arm", unit], as_index=False)[flags].any()
     grouped["shared_source"] = grouped.reference_assignment & grouped.appended_assignment
-    grouped["source_category"] = "unresolved"
-    grouped.loc[grouped.appended_assignment & ~grouped.unresolved_assignment, "source_category"] = "an_only"
+    grouped["source_category"] = "an_only"
     grouped.loc[grouped.reference_assignment, "source_category"] = "reference_shared"
     return grouped
 
@@ -209,10 +150,9 @@ def source_counts(observations: pd.DataFrame, fold: str, run: str | None = None)
         sources = source_summary(frame, unit)
         for arm, name in (("standard", "an_minus"), ("augmented", "an_plus")):
             part = sources.loc[sources.arm.eq(arm)]
-            for category in ("reference_shared", "an_only", "unresolved"):
+            for category in ("reference_shared", "an_only"):
                 counts[f"{name}_{label}_{category}"] = int(part.source_category.eq(category).sum())
             counts[f"{name}_{label}_shared_source"] = int(part.shared_source.sum())
-            counts[f"{name}_{label}_unresolved_assignment"] = int(part.unresolved_assignment.sum())
     return counts
 
 
@@ -346,83 +286,43 @@ def recovery_coverage_state(states: Iterable[str]) -> str:
     return "complete_no_hit" if state == "complete_hit" else state
 
 
-def searchable_candidate_forms(
-    products: pd.DataFrame, settings: screen.ScreenSettings
-) -> Iterator[screen.ReferenceForm]:
-    """List complete AlphaNovo peptides and modifications offered to MSFragger."""
-    _require(
-        bool(products.full_length.eq(other=True).all()), "Candidate form inventory contains non-intact AN products"
-    )
-    for product in products.loc[products.searchable].to_dict("records"):
-        yield from searchable_product_forms(product, settings)
+def candidate_forms(candidates: pd.DataFrame, settings: screen.ScreenSettings) -> Iterator[screen.ReferenceForm]:
+    """List the modified forms of every complete candidate that the search digests intact.
 
-
-def _validate_intact_product(product: dict, parent: dict) -> None:
-    _require(
-        parent["protein_id"] == product["protein_id"] and parent["sequence"] == product["parent_sequence"],
-        "Intact AN product changed its frozen parent candidate",
-    )
-    start, end = product["parent_start0"], product["parent_end0"]
-    _require(
-        start == 0 and end == len(parent["sequence"]) and (product["sequence"] == parent["sequence"]),
-        "Intact AN product changed its complete parent sequence or interval",
-    )
-    _require(
-        product["search_start0"] == len(BOUNDARY) and product["search_end0"] == len(BOUNDARY) + end,
-        "Intact AN product has incompatible encoded search coordinates",
-    )
-
-
-def validate_candidate_products(products: pd.DataFrame, candidates: pd.DataFrame) -> None:
-    """Check that MSFragger searched the complete retained AlphaNovo peptides.
+    Appended candidates are digested like proteins, so a candidate is searched as a
+    complete peptide only when it is one of its own digestion products.
 
     Parameters
     ----------
-    products : pandas.DataFrame
-        Peptides offered to MSFragger, with their complete source sequences and positions.
     candidates : pandas.DataFrame
-        Retained AlphaNovo peptide identifiers, FASTA accessions and complete sequences.
+        Retained candidates with ``candidate_id`` and I/L-normalized ``sequence``.
+    settings : ScreenSettings
+        Enzyme, peptide limits and allowed modifications of the search.
 
-    Raises
+    Yields
     ------
-    ValueError
-        A peptide was truncated, given a protein-terminal modification or changed
-        relative to the retained AlphaNovo sequence.
+    ReferenceForm
+        Complete candidate with one allowed modification placement.
     """
-    required = {
-        "candidate_id",
-        "protein_id",
-        "parent_sequence",
-        "sequence",
-        "parent_start0",
-        "parent_end0",
-        "search_start0",
-        "search_end0",
-        "protein_nterm",
-        "full_length",
-        "searchable",
-    }
-    _require(
-        not required - set(products.columns), "Intact AN products lack candidate, interval or searchability provenance"
-    )
-    _require(
-        not candidates.candidate_id.duplicated().any() and (not candidates.protein_id.duplicated().any()),
-        "Frozen candidates have ambiguous candidate/accession owners",
-    )
-    _require(
-        bool(products[["protein_nterm", "full_length", "searchable"]].isin([True, False]).all().all()),
-        "Intact AN product flags are missing or invalid",
-    )
-    _require(not products.protein_nterm.any(), "Artificial AN entries cannot establish biological protein N-termini")
-    owners = candidates.set_index("candidate_id").to_dict("index")
-    _require(bool(products.full_length.all()), "AN products must be intact full-length parent candidates")
-    _require(
-        not products.duplicated(["candidate_id", "protein_id"]).any(), "Intact AN product repeats a parent candidate"
-    )
-    for product in products.to_dict("records"):
-        parent = owners.get(product["candidate_id"])
-        _require(parent is not None, "Intact AN product changed its frozen parent candidate")
-        _validate_intact_product(product, parent)
+    for candidate in candidates.itertuples():
+        if full_length_searchable(candidate.sequence, settings):
+            yield from screen.enumerate_reference_forms(
+                candidate.candidate_id, candidate.sequence, protein_nterm=True, settings=settings
+            )
+
+
+def full_length_searchable(sequence: str, settings: screen.ScreenSettings) -> bool:
+    """Report whether digesting an appended candidate keeps it complete.
+
+    Example
+    -------
+    >>> from experiments.metaproteomics_explorations.reinjection_results import full_length_searchable
+    >>> from experiments.metaproteomics_explorations.reinjection_screen import ScreenSettings
+    >>> settings = ScreenSettings(missed_cleavages=1, max_length=30)
+    >>> full_length_searchable("PEPTLDEKAAAAR", settings), full_length_searchable("PEPKTLDEKAAAAR", settings)
+    (True, False)
+    """
+    return (0, sequence) in screen.digest_intervals(sequence, settings)
 
 
 def validate_psm_precursor(
@@ -735,19 +635,19 @@ def _write_assessment_pools(  # noqa: PLR0913 -- explicit accepted population an
     observations: pd.DataFrame,
     output: Path,
     outputs: dict,
-    products: pd.DataFrame,
+    candidates: pd.DataFrame,
     settings: screen.ScreenSettings,
     memory_bytes: int,
 ) -> None:
     for fold in FOLD_INJECTION_NUMBERS:
         minus = observations.loc[observations.accepted & observations.arm.eq("standard") & observations.fold.eq(fold)]
-        fold_products = products.loc[products.fold.eq(fold)]
+        fold_candidates = candidates.loc[candidates.fold.eq(fold)]
         pool: dict = {"fold": fold}
         for name, rows, schema, key, unique in (
             ("minus", _minus_pool_rows(minus, settings, owners=False), PEPTIDE_FORM_SCHEMA, "neutral_mass", True),
             (
                 "candidate",
-                _form_rows(searchable_candidate_forms(fold_products, settings), settings),
+                _form_rows(candidate_forms(fold_candidates, settings), settings),
                 PEPTIDE_FORM_SCHEMA,
                 "neutral_mass",
                 False,
@@ -850,12 +750,11 @@ def prepare_assessment(
     caches = {run: {"cache": str(root / "results/raw" / run / "spectra.json")} for run in sorted(set(queries.run))}
     outputs = {f"pool_{fold}": str(output / f"pool_{fold}.json") for fold in FOLD_INJECTION_NUMBERS}
     if not reuse_pools:
-        products = pd.read_parquet(accepted["outputs"]["searchable_products"])
         _write_assessment_pools(
             observations=observations,
             output=output,
             outputs=outputs,
-            products=products,
+            candidates=pd.read_parquet(accepted["outputs"]["candidates"]),
             settings=settings,
             memory_bytes=memory_bytes,
         )

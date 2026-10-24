@@ -1,1 +1,1 @@
-"""DDA search inputs and pinned native MSFragger adapter."""
+"""DDA search runtime for stock FragPipe."""
