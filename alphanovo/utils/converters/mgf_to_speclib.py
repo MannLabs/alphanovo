@@ -179,6 +179,12 @@ class MGFParser(BaseSpectrumConverter):
         -------
         int
             Number of processed spectra
+
+        Notes
+        -----
+        Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
+        search-engine assignments can differ. Conversion preserves ``CHARGE``
+        as ``charge`` and ``PEPMASS`` as ``precursor_mz``.
         """
         precursor_list = []
         fragment_mz = array("d")
