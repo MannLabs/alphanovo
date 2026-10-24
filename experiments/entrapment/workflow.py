@@ -419,13 +419,14 @@ def _submit_fdp_reports(
 ) -> str:
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis, resolve=True))
     launcher.name = "entrapment-fdp-report"
-    options = OmegaConf.merge(
-        config.workflow.executor, {"folder": str(output_root / f"{panel_prefix}_fdp_logs" / "%j")}
-    )
     launcher.timeout_min = 360
     launcher.cpus_per_task = 4
     launcher.mem_gb = 32
-    executor = submitit.AutoExecutor(**OmegaConf.to_container(options, resolve=True))
+    executor = submitit.AutoExecutor(
+        cluster=config.workflow.executor.cluster,
+        folder=str(output_root / f"{panel_prefix}_fdp_logs" / "%j"),
+        slurm_max_num_timeout=config.workflow.executor.slurm_max_num_timeout,
+    )
     executor.update_parameters(**OmegaConf.to_container(launcher))
     if dependencies:
         executor.update_parameters(slurm_dependency=f"afterok:{':'.join(dependencies)}")
@@ -545,13 +546,14 @@ def run(  # noqa: PLR0913
     config = configs[0]
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis, resolve=True))
     launcher.name = "entrapment-build-submit"
-    options = OmegaConf.merge(
-        config.workflow.executor, {"folder": str(output_root / f"{panel_prefix}_coordinator_logs" / "%j")}
-    )
     launcher.timeout_min = 1440
     launcher.cpus_per_task = PANEL_BUILD_CPUS
     launcher.mem_gb = PANEL_BUILD_MEM_GB
-    executor = submitit.AutoExecutor(**OmegaConf.to_container(options, resolve=True))
+    executor = submitit.AutoExecutor(
+        cluster=config.workflow.executor.cluster,
+        folder=str(output_root / f"{panel_prefix}_coordinator_logs" / "%j"),
+        slurm_max_num_timeout=config.workflow.executor.slurm_max_num_timeout,
+    )
     executor.update_parameters(**OmegaConf.to_container(launcher))
     apply_submission_fallback(executor, launcher)
     job = executor.submit(
