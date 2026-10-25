@@ -10,9 +10,12 @@ import pytest
 from alphanovo.constants.search import MASS_UNITS_PER_DA
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
+from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
 
 
-def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
+def _observation(
+    run: str, scan: int, sequence: str, *, appended: bool, primary: str | None = None, mapped: str = ""
+) -> dict:
     mass = (
         sum(
             taxonomy.evidence.RESIDUE_MASS_UNITS[aa]
@@ -39,11 +42,11 @@ def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
         "precursor_mz": mass / 2 + 1.007276,
         "retention": 90.0,
         "protein_start": "1",
-        "primary_protein": "a|alphanovo|whole" if appended else "reference",
+        "primary_protein": primary or ("a|alphanovo|whole" if appended else "reference"),
         "accepted": True,
         "target": True,
         "appended_assignment": appended,
-        "psm_raw": json.dumps({"Probability": "0.99"}),
+        "psm_raw": json.dumps({"Probability": "0.99", "Mapped Proteins": mapped}),
     }
 
 
@@ -51,7 +54,7 @@ def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
 def cohort(tmp_path):
     rows = [
         _observation("runA", 1, "PEPTIDE", appended=True),
-        _observation("runA", 2, "PEPTLDE", appended=False),
+        _observation("runA", 2, "PEPTLDE", appended=False, primary="a|alphanovo|whole", mapped="reference"),
         _observation("runB", 1, "MACKRKR", appended=True),
         _observation("runB", 2, "ACDEFGK", appended=False),
         {**_observation("runA", 900, "YYYYYYY", appended=False), "search_name": "pooled_standard"},
@@ -87,6 +90,13 @@ def test_augmented_taxonomy_census_preserves_sources_and_empty_runs(tmp_path, co
         psms = pd.read_csv(output / f"{run}.tsv", sep="\t")
         assert len(psms) == (0 if empty or run == "empty_run" else 2)
         assert all(".900." not in spectrum for spectrum in psms["Spectrum"])
+        credited = [pooled._source(row) for row in psms.fillna("").astype(str).to_dict("records")]
+        expected = [
+            "appended" if row["appended_assignment"] else "catalogue"
+            for row in rows
+            if row["run"] == run and row["search_name"] == "pooled_augmented" and not empty
+        ]
+        assert credited == expected
 
 
 def test_duplicate_accepted_spectrum_owners_never_publish_run_tables(tmp_path, cohort):

@@ -161,6 +161,7 @@ def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, s
         "Peptide Length": len(sequence),
         "Charge": row["charge"],
         "Protein": row["primary_protein"],
+        "Mapped Proteins": raw["Mapped Proteins"],
         "Assigned Modifications": row["assigned_modifications"],
         "Calibrated Observed Mass": row["observed_mass"],
         "Calculated Peptide Mass": row["calculated_mass"],
@@ -179,7 +180,7 @@ def _stream_observations(  # noqa: PLR0913 -- explicit cohort, source ownership 
     run_set = set(runs)
     per_run = {run: pooled._new_counts() for run in runs}
     cohort = pooled._new_counts()
-    columns = sorted(evidence.PSM_COLUMNS | {"Probability"})
+    columns = sorted(evidence.PSM_COLUMNS | {"Probability", "Mapped Proteins"})
     census_schema = pa.schema([("run", pa.string()), ("spectrum", pa.string())])
     with TemporaryDirectory(prefix="taxonomy-spectrum-census-") as scratch:
         with ExitStack() as stack:
