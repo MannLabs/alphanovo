@@ -1463,35 +1463,6 @@ class TestErrorHandling:
         with pytest.raises(FileNotFoundError):
             MGFParser.process_single_file(nonexistent_file, output_folder)
 
-    @pytest.mark.parametrize(
-        ("column", "invalid_value", "message"),
-        [
-            ("precursor_mz", None, "requires precursor fields"),
-            ("charge", None, "requires precursor fields"),
-            ("charge", np.nan, "requires finite nonnegative integer precursor charges"),
-            ("charge", -1.0, "requires finite nonnegative integer precursor charges"),
-            ("charge", 2.5, "requires finite nonnegative integer precursor charges"),
-            ("precursor_mz", np.nan, "requires finite positive precursor"),
-            ("precursor_mz", 0.0, "requires finite positive precursor"),
-        ],
-    )
-    def test_hdf_export_requires_valid_library_precursors(
-        self, tmp_path, converted_mgf, column, invalid_value, message
-    ):
-        library = SpecLibFlat()
-        library.load_hdf(str(converted_mgf[0]))
-        if invalid_value is None:
-            library.precursor_df.drop(columns=column, inplace=True)
-        else:
-            library.precursor_df[column] = library.precursor_df[column].astype(float)
-            library.precursor_df.loc[0, column] = invalid_value
-        input_hdf = tmp_path / "invalid_metadata.hdf"
-        library.save_hdf(str(input_hdf))
-        output = tmp_path / "invalid_metadata.mgf"
-        with pytest.raises(ValueError, match=message):
-            convert_speclib_to_mgf(input_hdf, output)
-        assert not output.exists()
-
 
 def _assert_column_values_match(converted, reference, column):
     """Assert two precursor columns hold the same values, tolerating integer width."""

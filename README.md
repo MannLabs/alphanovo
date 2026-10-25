@@ -80,13 +80,14 @@ Precursor matching defaults to `inference.precursor_match_mode=ppm` with
 For per-file metrics and predictions:
 
 ```bash
-uv run python -m alphanovo.cli.submit joint_eval -- \
+uv run python scripts/evaluate_per_file.py \
   --checkpoint outputs/checkpoints/model.ckpt --peak-dir data/evaluation \
-  --output-csv outputs/evaluation/metrics.csv --predictions-dir outputs/evaluation/predictions
+  --output-csv outputs/evaluation/metrics.csv --predictions-dir outputs/evaluation/predictions \
+  --override model.prediction_method=greedy --override model.n_beams=1
 ```
 
-This recipe uses greedy decoding. Append `--override model.prediction_method=constrained
---override model.n_beams=5` for constrained decoding. Hardware and resource overrides
+For constrained decoding, use `--override model.prediction_method=constrained`
+and `--override model.n_beams=5`. Hardware and resource overrides
 are described in the [workflow guide](experiments/README.md).
 
 ## Tests

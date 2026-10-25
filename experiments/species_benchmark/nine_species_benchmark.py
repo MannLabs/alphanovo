@@ -14,7 +14,6 @@ from tqdm import tqdm
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import Results
-from alphanovo.utils.slurm_fallback import apply_submission_fallback
 
 
 def evaluate_species(
@@ -73,7 +72,6 @@ def main(config: DictConfig) -> None:
     assert launcher.gpus_per_node == 1, "species inference requires one GPU per task"
     executor = submitit.AutoExecutor(**OmegaConf.to_container(config.inference.compute.executor, resolve=True))
     executor.update_parameters(**OmegaConf.to_container(launcher, resolve=True))
-    apply_submission_fallback(executor, launcher)
     results_by_species = {}
 
     with executor.batch():

@@ -18,7 +18,6 @@ from omegaconf import DictConfig, ListConfig, OmegaConf
 
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.slurm_fallback import apply_submission_fallback
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -748,7 +747,6 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
             executor.update_parameters(**OmegaConf.to_container(parameters))
             if previous_job_id is not None:
                 executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
-            apply_submission_fallback(executor, parameters)
             if step is DiaSearchStep.INFERENCE:
                 jobs = executor.map_array(
                     _run_inference_job,

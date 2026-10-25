@@ -22,7 +22,6 @@ from alphanovo.cli.dia_search import (
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.slurm_fallback import apply_submission_fallback
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
@@ -430,7 +429,6 @@ def _submit_fdp_reports(
     executor.update_parameters(**OmegaConf.to_container(launcher))
     if dependencies:
         executor.update_parameters(slurm_dependency=f"afterok:{':'.join(dependencies)}")
-    apply_submission_fallback(executor, launcher)
     job = executor.submit(_run_fdp_reports, output_root, panel_prefix, max_length)
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
@@ -555,7 +553,6 @@ def run(  # noqa: PLR0913
         slurm_max_num_timeout=config.workflow.executor.slurm_max_num_timeout,
     )
     executor.update_parameters(**OmegaConf.to_container(launcher))
-    apply_submission_fallback(executor, launcher)
     job = executor.submit(
         _run_generation,
         output_root,

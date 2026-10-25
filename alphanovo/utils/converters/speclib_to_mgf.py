@@ -1,6 +1,5 @@
 """Export HDF spectral libraries as MGF files."""
 
-import math
 from pathlib import Path
 from typing import Annotated
 
@@ -45,18 +44,6 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
     mode = ConversionMode(mode)
     precursor_df = mode.apply_labels(speclib.precursor_df, source=str(input_hdf))
     fragment_df = speclib._fragment_df
-    missing = {"precursor_mz", "charge"} - set(precursor_df.columns)
-    if missing:
-        raise ValueError(f"MGF export requires precursor fields: {sorted(missing)}")
-    precursor_mzs = precursor_df["precursor_mz"]
-    if any(not math.isfinite(float(mz)) or float(mz) <= 0 for mz in precursor_mzs):
-        raise ValueError("MGF export requires finite positive precursor m/z values")
-    precursor_charges = precursor_df["charge"]
-    if any(
-        not math.isfinite(float(charge)) or float(charge) < 0 or float(charge) != int(charge)
-        for charge in precursor_charges
-    ):
-        raise ValueError("MGF export requires finite nonnegative integer precursor charges")
 
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
 

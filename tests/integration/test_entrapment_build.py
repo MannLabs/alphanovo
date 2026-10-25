@@ -27,11 +27,6 @@ from experiments.entrapment.workflow import (
 )
 
 
-@pytest.fixture(autouse=True)
-def scheduler_preflight(monkeypatch):
-    monkeypatch.setattr("alphanovo.utils.slurm_fallback._preflight", Mock(return_value=SimpleNamespace(returncode=0)))
-
-
 @pytest.fixture
 def contaminant_records(tmp_path) -> dict[str, str]:
     first = tmp_path / "first.fasta"
