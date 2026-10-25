@@ -1000,6 +1000,47 @@ class TestMzMLParser:
         assert info["spec_idx"] == expected_id
         assert info["ms_level"] == 2
 
+    @pytest.mark.parametrize(
+        ("measured_mz", "charge", "expected_mz", "source"),
+        [
+            (499.5, 3, 499.5, "selected_ion"),
+            (None, None, 500.0, "isolation_target"),
+            (0, 0, 500.0, "isolation_target"),
+        ],
+    )
+    def test_acquisition_precursors_survive_conversion(
+        self, tmp_path, monkeypatch, caplog, measured_mz, charge, expected_mz, source
+    ):
+        spectrum = _mzml_spectrum(include_peaks=True)
+        ion = spectrum["precursorList"]["precursor"]["selectedIonList"]["selectedIon"]
+        ion.clear()
+        if measured_mz is not None:
+            ion["selected ion m/z"] = measured_mz
+        if charge is not None:
+            ion["charge state"] = charge
+        spectrum.update(sequence="PEPTIDE", precursor_mz=999.0, charge=7)
+        monkeypatch.setattr(
+            "alphanovo.utils.converters.mzml_to_speclib.mzml.MzML",
+            lambda *args, **kwargs: nullcontext(iter([spectrum])),
+        )
+
+        assert MzMLParser.process_single_file(tmp_path / "acquired.mzML", tmp_path) == 1
+        library = SpecLibFlat()
+        library.load_hdf(str(tmp_path / "acquired.hdf"))
+        precursor = library.precursor_df.iloc[0]
+        assert precursor.precursor_mz == expected_mz
+        assert precursor.charge == (charge or 0)
+        assert precursor.precursor_mz_source == source
+        assert f"{int(source == 'isolation_target')} spectra use the instrument isolation target" in caplog.text
+        assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
+
+    @pytest.mark.parametrize("charge", [-1, 2.5, float("inf")])
+    def test_invalid_acquisition_charge_is_not_truncated(self, charge):
+        spectrum = _mzml_spectrum()
+        spectrum["precursorList"]["precursor"]["selectedIonList"]["selectedIon"]["charge state"] = charge
+        with pytest.raises(ValueError, match="acquisition charge"):
+            MzMLParser._extract_precursor_info(spectrum, 0)
+
     def test_extract_precursor_info_with_isolation_window(self):
         """Test extracting precursor isolation-window metadata from spectrum dict."""
         spectrum = _mzml_spectrum(

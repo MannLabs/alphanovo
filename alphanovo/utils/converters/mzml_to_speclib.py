@@ -113,9 +113,9 @@ class MzMLParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Supply acquisition charge upstream in the selected ion's ``charge state``;
-        search-engine assignments can differ. Conversion preserves this value
-        as ``charge``.
+        Use the measured selected-ion m/z, or the instrument isolation target
+        when the selected-ion measurement is unavailable. Missing acquisition
+        charge remains zero; search annotations never supply precursor fields.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
@@ -131,11 +131,11 @@ class MzMLParser(BaseSpectrumConverter):
             measured_mz = sel_ion.get("selected ion m/z")
             precursor_mz = float(measured_mz) if measured_mz is not None else 0.0
             precursor_mz_source = "selected_ion"
-            if precursor_mz <= 0:
+            if not math.isfinite(precursor_mz) or precursor_mz <= 0:
                 precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
                 precursor_mz_source = "isolation_target"
             charge_value = sel_ion.get("charge state")
-            charge = int(charge_value) if charge_value is not None else math.nan
+            charge_observed = float(charge_value) if charge_value is not None else 0.0
 
             try:
                 rt = float(spectrum["scan start time"])
@@ -147,10 +147,17 @@ class MzMLParser(BaseSpectrumConverter):
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
 
+        if not math.isfinite(precursor_mz) or precursor_mz <= 0:
+            raise ValueError("acquisition precursor m/z must be finite and positive")
+        if not math.isfinite(charge_observed) or charge_observed < 0 or not charge_observed.is_integer():
+            raise ValueError("acquisition charge must be a nonnegative integer")
+        charge = int(charge_observed)
+
         isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
         return {
             "precursor_mz": precursor_mz,
+            "precursor_mz_source": precursor_mz_source,
             "charge": charge,
             "rt": rt,
             "spec_idx": MzMLParser._parse_scan_number(spectrum.get("id", f"scan_{spectrum_index}"), spectrum_index),
@@ -237,6 +244,12 @@ class MzMLParser(BaseSpectrumConverter):
                     continue
 
         cls.log_conversion_summary(file_path.name, spectrum_count_ms2, precursor_list)
+        logger.info(
+            "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
+            file_path.name,
+            sum(precursor["precursor_mz_source"] == "isolation_target" for precursor in precursor_list),
+            sum(precursor["charge"] == 0 for precursor in precursor_list),
+        )
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(
