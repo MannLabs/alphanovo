@@ -118,6 +118,9 @@ class PreparedBagIndex:
     integer-valued Aho-Corasick automaton is compiled only during construction
     and never modified during scanning. Both can be inherited copy-on-write by
     forkserver workers without traversing a per-query Python object graph.
+    Each process converts a pattern's checks to Python objects once, when its
+    seed first occurs, and reuses them for later reference chunks; the
+    rarest-first residue order is taken from that first chunk.
 
     Attributes
     ----------
@@ -142,6 +145,7 @@ class PreparedBagIndex:
     _query_offsets: np.ndarray
     _query_ids: np.ndarray
     _max_pattern_length: int
+    _prepared: dict[int, PreparedPattern]
 
     @classmethod
     def build(
@@ -233,7 +237,7 @@ class PreparedBagIndex:
             _freeze(np.frombuffer(query_ids, dtype=np.int64)[query_order]),
         )
         memory_bytes = sum(table.nbytes for table in tables) + automaton.get_stats()["total_size"]
-        return cls(query_count, memory_bytes, automaton, *tables, max_pattern_length)
+        return cls(query_count, memory_bytes, automaton, *tables, max_pattern_length, {})
 
     def iter_hits(
         self,
@@ -264,7 +268,8 @@ class PreparedBagIndex:
         seeds. Only patterns with an observed seed receive local verification
         views. Matching delegates exact residue and bag checks to the existing
         verifier, in bounded candidate chunks. No reverse hit map is built and
-        no index storage is mutated, including when an iterator is abandoned.
+        the packed tables are not mutated, including when an iterator is
+        abandoned.
         """
         if self._seed_lengths.size == 0 or not fasta:
             return
@@ -275,7 +280,10 @@ class PreparedBagIndex:
             seed_positions = np.frombuffer(occurrences, dtype=np.int64)
             pattern_start, pattern_stop = self._seed_offsets[seed_id : seed_id + 2]
             for pattern_id in self._seed_patterns[pattern_start:pattern_stop]:
-                prepared = self._prepared_pattern(pattern_id, flat.residue_counts)
+                prepared = self._prepared.get(pattern_id)
+                if prepared is None:
+                    prepared = self._prepared_pattern(pattern_id, flat.residue_counts)
+                    self._prepared[pattern_id] = prepared
                 query_start, query_stop = self._query_offsets[pattern_id : pattern_id + 2]
                 query_ids = self._query_ids[query_start:query_stop]
                 for record_id in _matching_protein_records(prepared, seed_positions, flat):
