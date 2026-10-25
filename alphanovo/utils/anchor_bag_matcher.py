@@ -17,14 +17,19 @@ Example
 ['PEPTIDE']
 """
 
+import multiprocessing
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Literal
 
 import numpy as np
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
+
+# Fork workers inherit the patterns and reference read-only instead of receiving pickled copies.
+_SHARED: tuple = ()
 
 MASS_EQUIVALENCES: list[tuple[str, str]] = [
     ("N", "GG"),  # Asparagine <-> Gly-Gly (114.04 Da)
@@ -844,3 +849,65 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
 
     not_found = set(patterns_list) - set(pattern_to_proteins)
     return not_found, pattern_to_proteins, protein_to_patterns
+
+
+def _matched_patterns(bounds: tuple[int, int]) -> set[str]:
+    patterns, proteins, normalizer = _SHARED
+    start, stop = bounds
+    _, pattern_to_proteins, _ = anchor_bag_search(patterns, dict(proteins[start:stop]), normalizer, find_any=True)
+    return set(pattern_to_proteins)
+
+
+def anchor_bag_matches(
+    patterns: Iterable[str],
+    fasta: dict[str, str],
+    normalizer: Callable[[str], str] = normalize_peptide_sequence,
+    workers: int = 1,
+) -> set[str]:
+    """Return the anchor-bag patterns that match any protein.
+
+    Answers the membership question of :func:`anchor_bag_search` and splits the
+    reference across forked processes; a pattern matches when any slice matches.
+
+    Parameters
+    ----------
+    patterns : Iterable[str]
+        Anchor-bag patterns such as ``[FL]ELIQQ[AM]``.
+    fasta : dict[str, str]
+        Protein IDs mapped to sequences.
+    normalizer : Callable[[str], str], optional
+        Applied to patterns and proteins; default collapses I/L.
+    workers : int, optional
+        Processes searching disjoint slices of the reference.
+
+    Returns
+    -------
+    set[str]
+        Patterns with at least one match.
+
+    Example
+    -------
+    >>> from alphanovo.utils.anchor_bag_matcher import anchor_bag_matches
+    >>> sorted(anchor_bag_matches(["P[EP]TIDE", "W[AW]W"], {"P1": "MPEPTIDEK", "P2": "MPPETIDE"}, workers=2))
+    ['P[EP]TIDE']
+    """
+    global _SHARED  # noqa: PLW0603
+    if workers < 1:
+        raise ValueError(f"workers must be positive, got {workers}")
+    patterns_list = list(dict.fromkeys(patterns))
+    proteins = list(fasta.items())
+    if not patterns_list or not proteins:
+        return set()
+    edges = np.linspace(0, len(proteins), workers * 4 + 1, dtype=np.int64)
+    bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
+
+    _SHARED = (patterns_list, proteins, normalizer)
+    try:
+        if workers == 1:
+            parts = [_matched_patterns(bound) for bound in bounds]
+        else:
+            with multiprocessing.get_context("fork").Pool(workers) as pool:
+                parts = pool.map(_matched_patterns, bounds, chunksize=1)
+    finally:
+        _SHARED = ()
+    return set().union(*parts)
