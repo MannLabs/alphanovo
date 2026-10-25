@@ -25,11 +25,15 @@ From the repository root:
 
 ```bash
 uv run python -m experiments.metaproteomics_explorations.figure5_workflow check --config experiments/metaproteomics_explorations/figure5.yaml
+uv run python -m experiments.metaproteomics_explorations.figure5_workflow submit --config experiments/metaproteomics_explorations/figure5.yaml --stage inputs
+uv run python -m experiments.metaproteomics_explorations.figure5_workflow submit --config experiments/metaproteomics_explorations/figure5.yaml --stage candidates
 uv run python -m experiments.metaproteomics_explorations.figure5_workflow submit --config experiments/metaproteomics_explorations/figure5.yaml --stage prepare
 uv run python -m experiments.metaproteomics_explorations.figure5_workflow submit --config experiments/metaproteomics_explorations/figure5.yaml --stage search --search-parallelism 3
 ```
 
-Wait for `prepare` before `search`, and for every search before `report`. After
+`candidates` submits one array task per discovery set (pooled, all12 and each
+fold), which run in parallel after `inputs`. Wait for every `candidates` task
+before `prepare`, for `prepare` before `search`, and for every search before `report`. After
 `report`, run `taxonomy` and `validation` in parallel; `render` requires both to
 finish. Each `submit` command uses `sbatch`. Resources and search concurrency must
 fit the cluster's limits. Temporary processing files use `scratch_root`.

@@ -37,6 +37,8 @@ class Stage(StrEnum):
     """Processing steps that can run in separate SLURM jobs."""
 
     ALL = "all"
+    INPUTS = "inputs"
+    CANDIDATES = "candidates"
     PREPARE = "prepare"
     SEARCH = "search"
     REPORT = "report"
@@ -70,14 +72,33 @@ def _raw(config: dict) -> dict:
     return inputs.read_json(Path(config["output_root"]) / "inputs" / "COMPLETE.json")
 
 
+def prepare_inputs(config: dict) -> None:
+    """Save eligible predictions with their acquisition and prediction file paths."""
+    inputs.prepare_inputs(config)
+
+
+def _sequence_preparation(config: dict) -> dict:
+    return {**config, "output_root": str(Path(config["output_root"]) / "sequence_preparation")}
+
+
+def candidates(config: dict, scope: str | None = None) -> None:
+    """Select discovery peptides for one or every discovery set."""
+    raw = _raw(config)
+    scopes = list(screening.discovery_scopes(raw))
+    if scope is not None:
+        if scope not in scopes:
+            raise ValueError(f"Unknown discovery set: {scope}")
+        scopes = [scope]
+    for selected in scopes:
+        logger.info("Discovery set: {}", selected)
+        screening.prepare_scope(_sequence_preparation(config), raw, selected)
+
+
 def prepare(config: dict) -> None:
-    """Read saved predictions, select discovery peptides and prepare the searches."""
-    raw = inputs.read_json(inputs.prepare_inputs(config))
-    root = Path(config["output_root"])
-    output = root / "sequence_preparation"
-    screening.prepare_candidates({**config, "output_root": str(output)}, raw)
-    candidates = inputs.read_json(output / "candidates" / "COMPLETE.json")["populations"]
-    inputs.prepare_searches(config, raw, candidates)
+    """Combine the discovery sets and prepare the searches."""
+    raw = _raw(config)
+    populations = screening.combine_candidates(_sequence_preparation(config), raw)
+    inputs.prepare_searches(config, raw, populations)
 
 
 def search(config: dict, name: str | None = None) -> None:
@@ -151,13 +172,17 @@ def render(config: dict) -> None:
     )
 
 
-def execute(config: dict, stage: Stage, *, search_name: str | None = None) -> None:
+def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope: str | None = None) -> None:
     """Run the selected processing steps in the current allocation."""
     if stage != Stage.RENDER:
         allocation(config)
     if search_name is not None and stage != Stage.SEARCH:
         raise ValueError("--search-name is valid only for --stage search")
+    if scope is not None and stage != Stage.CANDIDATES:
+        raise ValueError("--scope is valid only for --stage candidates")
     functions = {
+        Stage.INPUTS: prepare_inputs,
+        Stage.CANDIDATES: candidates,
         Stage.PREPARE: prepare,
         Stage.SEARCH: search,
         Stage.REPORT: report,
@@ -174,25 +199,33 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None) -> No
             logger.info("Figure 5 stage: {}", selected)
             if selected == Stage.SEARCH:
                 search(configuration, search_name)
+            elif selected == Stage.CANDIDATES:
+                candidates(configuration, scope)
             else:
                 functions[selected](configuration)
 
 
 @app.command("run")
-def run_cli(
+def run_cli(  # noqa: PLR0913
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     stage: Annotated[Stage, typer.Option()] = Stage.ALL,
     search_name: Annotated[str | None, typer.Option()] = None,
     search_index: Annotated[int | None, typer.Option(min=0, max=10, hidden=True)] = None,
+    scope: Annotated[str | None, typer.Option()] = None,
+    scope_index: Annotated[int | None, typer.Option(min=0, hidden=True)] = None,
 ) -> None:
     """Run the analysis or one selected processing step."""
     configuration = inputs.load_config(config)
+    if scope_index is not None:
+        if stage != Stage.CANDIDATES or scope is not None:
+            raise ValueError("An array scope index requires stage candidates without --scope")
+        scope = list(screening.discovery_scopes(_raw(configuration)))[scope_index]
     if search_index is not None:
         if stage != Stage.SEARCH or search_name is not None:
             raise ValueError("An array search index requires stage search without --search-name")
         prepared = inputs.read_json(Path(configuration["output_root"]) / "PREPARED.json")
         search_name = prepared["searches"][search_index]["name"]
-    execute(configuration, stage, search_name=search_name)
+    execute(configuration, stage, search_name=search_name, scope=scope)
 
 
 @app.command("check")
@@ -291,6 +324,10 @@ def submit_cli(
             raise ValueError("Require all eleven prepared independent search populations")
         arguments.append(f"--array=0-10%{search_parallelism}")
         wrapped += ' --search-index "$SLURM_ARRAY_TASK_ID"'
+    if stage == Stage.CANDIDATES:
+        scopes = screening.discovery_scopes(_raw(configuration))
+        arguments.append(f"--array=0-{len(scopes) - 1}")
+        wrapped += ' --scope-index "$SLURM_ARRAY_TASK_ID"'
     arguments.extend(["--wrap", wrapped])
     result = subprocess.run(arguments, check=True, capture_output=True, text=True)  # noqa: S603
     typer.echo(result.stdout.strip())

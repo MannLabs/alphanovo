@@ -52,7 +52,7 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
         "cam": "PEPCGIDE",
     }
     options = extend_fasta.FilterOptions(score_min=0.9)
-    selected, stats = discovery.population_candidates(runs, predictions, {"discovery"}, fasta, options)
+    selected, stats = discovery.population_candidates(runs, predictions, {"discovery"}, fasta, options, 1)
     selected = selected.set_index("candidate_id")
     assert stats.rows_total == len(records) == selected.observation_count.sum()
     assert (stats.match_exact, stats.match_bag, stats.match_mass_equiv, stats.appended) == (0, 1, 2, 2)
@@ -62,7 +62,9 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
     assert json.loads(selected.loc["shared", "literal_sequences"]) == ["ACDEFGHIMNPQRST", "ACDEFGHLMNPQRST"]
     assert selected.loc["novel", "retained"]
     assert not selected.loc[["bag_hit", "deamidated", "cam"], "retained"].any()
-    pooled, pooled_stats = discovery.population_candidates(runs, predictions, {"discovery", "heldout"}, fasta, options)
+    pooled, pooled_stats = discovery.population_candidates(
+        runs, predictions, {"discovery", "heldout"}, fasta, options, 2
+    )
     pooled = pooled.set_index("candidate_id")
     assert pooled_stats.rows_total == len(records) + 1 == pooled.observation_count.sum()
     assert pooled_stats.appended == pooled.retained.sum() == 1
