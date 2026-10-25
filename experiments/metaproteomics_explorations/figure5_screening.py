@@ -48,9 +48,11 @@ def prepare_reference(config: dict) -> Path:
         JSON file listing the reference peptide indexes and search settings."""
     root = Path(config["output_root"]) / "validation" / "reference"
     root.mkdir(parents=True, exist_ok=False)
-    workflow = dda_search._workflow_fields(Path(config["search"]["workflow"]))[1]
-    settings = workflow_settings({"settings": {"workflow": workflow}})
     prepared = read_json(Path(config["output_root"]) / "PREPARED.json")
+    # The configured template lacks the per-search overrides; digest with the settings actually searched.
+    searched = {row["name"]: row for row in prepared["searches"]}["pooled_augmented"]["prepared"]["workflow"]
+    workflow = dda_search._workflow_fields(Path(searched))[1]
+    settings = workflow_settings({"settings": {"workflow": workflow}})
     common = Path(prepared["common_reference"])
 
     indexes.prepare_partitions(common, root, config["resources"]["reference_partitions"])
@@ -68,12 +70,13 @@ def prepare_reference(config: dict) -> Path:
     return indexes.merge_partitions(partitioning, root, settings)
 
 
-def population_candidates(
+def population_candidates(  # noqa: PLR0913
     runs: list[dict],
     predictions: dict[str, Path],
     selected: set[str],
     fasta: dict[str, str],
     options: extend_fasta.FilterOptions,
+    workers: int,
 ) -> tuple[pd.DataFrame, extend_fasta.FilterStats]:
     """Filter one discovery set and retain peptide spellings and prediction counts.
 
@@ -89,6 +92,8 @@ def population_candidates(
         Reference protein sequences indexed by accession.
     options : FilterOptions
         Exact, ambiguity-bag and mass-equivalent filtering settings.
+    workers : int
+        Processes scanning disjoint slices of the reference.
 
     Returns
     -------
@@ -98,7 +103,9 @@ def population_candidates(
     known = {run["run"] for run in runs}
     require(len(known) == len(runs) and selected <= known, "Discovery contains unknown or repeated acquisitions")
     discovery = [run for run in runs if run["run"] in selected]
-    result = extend_fasta.filter_novel_peptides([predictions[run["run"]] for run in discovery], fasta, options)
+    result = extend_fasta.filter_novel_peptides(
+        [predictions[run["run"]] for run in discovery], fasta, options, workers=workers
+    )
     columns = ["candidate_id", "normalized_sequence", "sequence"]
     frames = [pd.read_parquet(run["observations"], columns=columns) for run in discovery]
     if not frames:
@@ -125,8 +132,30 @@ def population_candidates(
     return candidates, result.stats
 
 
-def prepare_candidates(config: dict, inputs: dict) -> dict:
-    """Write candidate FASTAs for pooled and technical-injection discovery sets.
+def discovery_scopes(inputs: dict) -> dict[str, set[str]]:
+    """Name the acquisitions that build each discovery set.
+
+    Parameters
+    ----------
+    inputs : dict
+        Prediction table paths and discovery/held-out injection splits.
+
+    Returns
+    -------
+    dict of str to set of str
+        Acquisitions for the pooled cohort, all technical injections and each fold."""
+    technical = {run["run"] for run in inputs["runs"] if run["group"] == "Technical"}
+    return {
+        "pooled": {run["run"] for run in inputs["runs"]},
+        "all12": technical,
+        **{fold: set(split["discovery"]) for fold, split in inputs["folds"].items()},
+    }
+
+
+def prepare_scope(config: dict, inputs: dict, scope: str) -> dict:
+    """Write the candidate FASTA and retention table for one discovery set.
+
+    Discovery sets are independent, so each can run in its own allocation.
 
     Parameters
     ----------
@@ -134,69 +163,75 @@ def prepare_candidates(config: dict, inputs: dict) -> dict:
         Output paths, shared discovery filters and execution resources.
     inputs : dict
         Prediction table paths and discovery/held-out injection splits.
+    scope : str
+        Discovery set named by ``discovery_scopes``.
+
+    Returns
+    -------
+    dict
+        Target FASTA and retention-table paths for this discovery set."""
+    selected = discovery_scopes(inputs)[scope]
+    stage = Path(config["output_root"]) / "candidates" / scope
+    stage.mkdir(parents=True, exist_ok=False)
+    options = extend_fasta.FilterOptions(**config["discovery"])
+    fasta = extend_fasta.load_reference_fasta(
+        [Path(config["references"][name]) for name in ("microbial", "human", "contaminant")]
+    )
+    with TemporaryDirectory(prefix=f"discovery-{scope}-", dir=config["scratch_root"]) as temporary:
+        predictions = {}
+        for run in inputs["runs"]:
+            if run["run"] in selected:
+                path = Path(temporary) / f"{run['run']}.csv"
+                pd.read_parquet(run["observations"], columns=sorted(PREDICTION_COLUMNS)).to_csv(path, index=False)
+                predictions[run["run"]] = path
+        retention, stats = population_candidates(
+            inputs["runs"], predictions, selected, fasta, options, config["resources"]["workers"]
+        )
+    del fasta
+
+    retention["protein_id"] = retention["candidate_id"].map(lambda value: f"a|alphanovo_{scope}_{value}")
+    retention.to_parquet(stage / "retention.parquet", index=False)
+    with (stage / "targets.faa").open("x") as handle:
+        for row in retention.loc[retention["retained"]].itertuples():
+            handle.write(f">{row.protein_id}\n{row.sequence}\n")
+    outputs = {"targets": str(stage / "targets.faa"), "retention": str(stage / "retention.parquet")}
+    write_json(
+        stage / "COMPLETE.json",
+        {
+            "status": "complete",
+            "scope": scope,
+            "runs": sorted(selected),
+            "outputs": outputs,
+            "discovery": asdict(options),
+            "filter_counts": asdict(stats),
+        },
+    )
+    return outputs
+
+
+def combine_candidates(config: dict, inputs: dict) -> dict:
+    """Record the completed candidate sets of every discovery set.
+
+    Parameters
+    ----------
+    config : dict
+        Output paths and shared discovery filters.
+    inputs : dict
+        Prediction table paths and discovery/held-out injection splits.
 
     Returns
     -------
     dict
         Target FASTA and retention-table paths for each discovery set."""
-    root = Path(config["output_root"])
-    options = extend_fasta.FilterOptions(**config["discovery"])
-    fasta = extend_fasta.load_reference_fasta(
-        [Path(config["references"][name]) for name in ("microbial", "human", "contaminant")]
-    )
-    technical = {run["run"] for run in inputs["runs"] if run["group"] == "Technical"}
-    scopes = {
-        "pooled": {run["run"] for run in inputs["runs"]},
-        "all12": technical,
-        **{fold: set(split["discovery"]) for fold, split in inputs["folds"].items()},
-    }
+    root = Path(config["output_root"]) / "candidates"
+    options = asdict(extend_fasta.FilterOptions(**config["discovery"]))
     populations = {}
-    counts = {}
-    with TemporaryDirectory(prefix="discovery-", dir=config["scratch_root"]) as temporary:
-        predictions = {}
-        for run in inputs["runs"]:
-            path = Path(temporary) / f"{run['run']}.csv"
-            pd.read_parquet(run["observations"], columns=sorted(PREDICTION_COLUMNS)).to_csv(path, index=False)
-            predictions[run["run"]] = path
-
-        for scope, selected in scopes.items():
-            stage = root / "candidates" / scope
-            stage.mkdir(parents=True, exist_ok=False)
-            retention, stats = population_candidates(inputs["runs"], predictions, selected, fasta, options)
-            counts[scope] = asdict(stats)
-            retention["protein_id"] = retention["candidate_id"].map(lambda value: f"a|alphanovo_{scope}_{value}")
-            retention.to_parquet(stage / "retention.parquet", index=False)
-            with (stage / "targets.faa").open("x") as handle:
-                for row in retention.loc[retention["retained"]].itertuples():
-                    handle.write(f">{row.protein_id}\n{row.sequence}\n")
-            populations[scope] = {
-                name: str(stage / filename)
-                for name, filename in (
-                    ("targets", "targets.faa"),
-                    ("retention", "retention.parquet"),
-                )
-            }
-    del fasta
-
-    for scope, selected in scopes.items():
-        write_json(
-            root / "candidates" / scope / "COMPLETE.json",
-            {
-                "status": "complete",
-                "scope": scope,
-                "runs": sorted(selected),
-                "outputs": populations[scope],
-                "discovery": asdict(options),
-                "filter_counts": counts[scope],
-            },
+    for scope, selected in discovery_scopes(inputs).items():
+        completed = read_json(root / scope / "COMPLETE.json")
+        require(
+            completed["runs"] == sorted(selected) and completed["discovery"] == options,
+            f"Candidate set {scope} was prepared from other acquisitions or filters",
         )
-    write_json(
-        root / "candidates" / "COMPLETE.json",
-        {
-            "status": "complete",
-            "populations": populations,
-            "discovery": asdict(options),
-        },
-    )
-
+        populations[scope] = completed["outputs"]
+    write_json(root / "COMPLETE.json", {"status": "complete", "populations": populations, "discovery": options})
     return populations
