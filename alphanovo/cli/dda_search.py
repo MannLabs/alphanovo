@@ -47,6 +47,8 @@ DECOY_PREFIX = "rev_"
 DATABASE_LINE = re.compile(r"^([ \t]*database\.db-path[ \t]*=)[^\r\n]*", re.MULTILINE)
 INPUT_PATHS = ("target_decoy_fasta", "fragpipe_workflow", "fragpipe_manifest")
 TOOL_PATHS = ("fragpipe", "tools_folder", "java_home")
+# FragPipe passes its thread count to Percolator, which rejects more than 128.
+PERCOLATOR_MAX_THREADS = 128
 
 
 def _workflow_fields(path: Path) -> tuple[str, dict[str, str]]:
@@ -184,7 +186,10 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
         ram_gb, threads_configured = _launcher_resources(
             config.workflow.stages.search.launcher, config.msfragger.ram_gb
         )
-        threads = len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured
+        threads = min(
+            len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
+            PERCOLATOR_MAX_THREADS,
+        )
         runtime = FragPipeRuntime(
             Path(config.tools.fragpipe), Path(config.tools.tools_folder), Path(config.tools.java_home), ram_gb, threads
         )
