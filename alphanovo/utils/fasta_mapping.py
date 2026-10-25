@@ -25,18 +25,25 @@ The function returns three collections:
 """
 
 import gzip
+import multiprocessing
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from itertools import pairwise
 from pathlib import Path
 
 import ahocorasick
+import numpy as np
 from loguru import logger
 
 __all__ = [
+    "matched_peptides",
     "parse_fasta",
     "peptide_search",
     "validate_fasta_format",
 ]
+
+# Fork workers inherit the automaton and reference read-only instead of receiving pickled copies.
+_SHARED: tuple = ()
 
 
 def _identity(value: str) -> str:
@@ -223,3 +230,78 @@ def peptide_search(
     not_found: set[str] = original_peptides - set(peptide_to_proteins.keys())
 
     return not_found, peptide_to_proteins, protein_to_peptides
+
+
+def _matched_indices(bounds: tuple[int, int]) -> np.ndarray:
+    automaton, normalizer, sequences = _SHARED
+    start, stop = bounds
+    found: set[int] = set()
+    for sequence in sequences[start:stop]:
+        found.update(index for _end, index in automaton.iter(normalizer(sequence)))
+    return np.fromiter(found, dtype=np.int64, count=len(found))
+
+
+def matched_peptides(
+    peptides: Iterable[str],
+    fasta: dict[str, str],
+    normalizer: Callable[[str], str] = _identity,
+    workers: int = 1,
+) -> set[str]:
+    """Return the peptides that occur in any protein sequence.
+
+    Answers the membership question of :func:`peptide_search` without building
+    protein mappings, and splits the reference scan across forked processes that
+    share one automaton.
+
+    Parameters
+    ----------
+    peptides : Iterable[str]
+        Peptide strings to search for.
+    fasta : dict[str, str]
+        Protein IDs mapped to sequences.
+    normalizer : Callable[[str], str], optional
+        Applied to peptides and protein sequences before matching.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference.
+
+    Returns
+    -------
+    set[str]
+        Input peptides whose normalized form occurs in at least one protein.
+
+    Example
+    -------
+    >>> from alphanovo.utils.fasta_mapping import matched_peptides
+    >>> sorted(matched_peptides(["ACD", "XYZ", "LKM"], {"P1": "ACDIKM"}, str.upper, workers=2))
+    ['ACD']
+    """
+    global _SHARED  # noqa: PLW0603
+    if workers < 1:
+        raise ValueError(f"workers must be positive, got {workers}")
+    normalized_to_original: dict[str, list[str]] = defaultdict(list)
+    for peptide in dict.fromkeys(peptides):
+        normalized_to_original[normalizer(peptide)].append(peptide)
+    if not normalized_to_original:
+        return set()
+
+    keys = list(normalized_to_original)
+    automaton = ahocorasick.Automaton()
+    for index, key in enumerate(keys):
+        automaton.add_word(key, index)
+    automaton.make_automaton()
+    sequences = list(fasta.values())
+    slices = max(1, workers * 8)
+    edges = np.linspace(0, len(sequences), slices + 1, dtype=np.int64)
+    bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
+
+    _SHARED = (automaton, normalizer, sequences)
+    try:
+        if workers == 1:
+            parts = [_matched_indices(bound) for bound in bounds]
+        else:
+            with multiprocessing.get_context("fork").Pool(workers) as pool:
+                parts = pool.map(_matched_indices, bounds, chunksize=1)
+    finally:
+        _SHARED = ()
+    matched = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
+    return {peptide for index in matched for peptide in normalized_to_original[keys[index]]}

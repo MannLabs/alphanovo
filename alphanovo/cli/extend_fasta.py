@@ -22,7 +22,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
-    anchor_bag_search,
+    anchor_bag_matches,
     is_searchable_pattern,
 )
 from alphanovo.utils.data import (
@@ -31,7 +31,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_SCORE,
 )
-from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
+from alphanovo.utils.fasta_mapping import matched_peptides, parse_fasta, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentSearchOptions,
@@ -254,6 +254,7 @@ def _perform_anchor_bag_search(
     not_found_exact: set[str],
     peptide_to_bags: dict[str, set[str]],
     fasta: dict[str, str],
+    workers: int,
 ) -> tuple[set[str], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
@@ -278,9 +279,8 @@ def _perform_anchor_bag_search(
         return set(), unsearchable, 0
 
     patterns_to_search = sorted(pattern_to_peptides)
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
     found_by_bags: set[str] = set()
-    for pattern in pattern_to_proteins:
+    for pattern in anchor_bag_matches(patterns_to_search, fasta, workers=workers):
         found_by_bags.update(pattern_to_peptides.get(pattern, set()))
     return found_by_bags, unsearchable, len(patterns_to_search)
 
@@ -402,6 +402,7 @@ def filter_novel_peptides(
     prediction_paths: list[Path],
     fasta: dict[str, str],
     options: FilterOptions,
+    workers: int = 1,
 ) -> FilterResult:
     """Run the full peptide filtering pipeline.
 
@@ -418,6 +419,8 @@ def filter_novel_peptides(
     options : FilterOptions
         Filtering options controlling the score threshold and anchor-bag,
         mass-equivalent, coverage, and precursor penalty behavior.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference in each search.
 
     Returns
     -------
@@ -451,11 +454,13 @@ def filter_novel_peptides(
 
     unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
 
-    not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_peptide_sequence)
+    not_found_exact = set(unique_peptides) - matched_peptides(
+        unique_peptides, fasta, normalize_peptide_sequence, workers
+    )
     found_exact = set(unique_peptides) - not_found_exact
 
     found_bag, unsearchable, bag_patterns_searched = (
-        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, workers)
         if options.use_anchor_bags and peptide_to_bag
         else (set(), set(), 0)
     )
@@ -469,6 +474,7 @@ def filter_novel_peptides(
             options=MassEquivalentSearchOptions(
                 max_substitutions=options.mass_equiv_max_substitutions,
             ),
+            workers=workers,
         )
         if options.use_mass_equiv
         else set()
