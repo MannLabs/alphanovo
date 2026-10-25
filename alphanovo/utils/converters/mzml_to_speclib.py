@@ -164,7 +164,8 @@ class MzMLParser(BaseSpectrumConverter):
         file_path: Path,
         output_folder: Path,
         *,
-        mode: ConversionMode = ConversionMode.LABELED,
+        reference_labels: bool = False,
+        require_labels: bool = False,
     ) -> int:
         """Process a single mzML file and save the result.
 
@@ -174,9 +175,10 @@ class MzMLParser(BaseSpectrumConverter):
             Path to the mzML file
         output_folder : Path
             The folder to save the output files
-        mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
-            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
+        require_labels : bool
+            Exclude empty labels when preparing supervised model data. The default retains spectra.
 
         Returns
         -------
@@ -185,11 +187,8 @@ class MzMLParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Invalid spectrum data stops conversion before writing the output file in either
-        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
-
-        Spectrum identifiers are stored as numeric ``spec_idx`` scan numbers, or
-        zero-based file positions when the mzML ID contains no scan number.
+        Invalid or unsupported peptide labels emit a warning with the reason; their
+        spectra are retained with empty label fields unless ``require_labels`` is enabled.
         """
         mode = ConversionMode(mode)
         precursor_list = []
@@ -204,8 +203,9 @@ class MzMLParser(BaseSpectrumConverter):
                 if spectrum.get("ms level", None) != 2:
                     continue
                 spectrum_count_ms2 += 1
-                # Invalid reference labels must abort conversion rather than silently drop spectra.
-                label = cls.label_columns(spectrum.get("seq"))
+                label = cls.label_columns(spectrum.get("seq"), reference_labels=reference_labels)
+                if require_labels and not label["sequence"]:
+                    continue
 
                 try:
                     precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)

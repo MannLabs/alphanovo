@@ -13,17 +13,25 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
-from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.peptides.masses import reference_residue_masses
+from alphanovo.peptides.parsing import parse_modified_sequence
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import distribute_function, make_chunks
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+
+_ALPHANOVO_ALPHABET = Alphabet()
 
 
 class BaseSpectrumConverter(ABC):
     """Abstract base class for converting spectrum files to HDF spectral libraries.
 
-    Default ``labeled`` conversion preserves valid peptide labels and clears unusable
-    annotations. ``spectra-only`` conversion discards all peptide annotations.
-    Labels preserve chemistry independently of the model vocabulary.
+    This class contains shared functionality for processing spectrum files
+    and converting them to HDF spectral library format.
+
+    Conversion owns label validation and supervised exclusion. Use ``require_labels=True``
+    to prepare supervised inputs; dataset backends trust those labels. Default conversion
+    retains spectra for prediction, clearing unusable labels. Prepare benchmark truths
+    separately with ``reference_labels=True`` and ``require_labels=False``.
 
     Attributes
     ----------
@@ -86,7 +94,7 @@ class BaseSpectrumConverter(ABC):
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
-    def label_columns(seq: str | None) -> dict[str, str | int]:
+    def label_columns(seq: str | None, *, reference_labels: bool = False) -> dict[str, str | int]:
         """
         Convert a spectrum's peptide label into spectral-library label columns.
 
@@ -94,28 +102,37 @@ class BaseSpectrumConverter(ABC):
         ----------
         seq : str | None
             Modified peptide from the spectrum file, or None or empty for an unlabelled spectrum.
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
 
         Returns
         -------
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
             names use alphabase spellings (``MODIFICATION_ALIASES``). An unlabelled spectrum gets
-            empty strings and ``nAA`` 0.
-
-        Raises
-        ------
-        ValueError
-            If the label's notation or modifications are not recognized.
+            empty strings and ``nAA`` 0. Invalid labels emit a warning explaining
+            the parsing or encoding failure and use the same empty fields.
         """
-        if not seq:
-            return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
-        sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(seq)
+        empty_label = {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
+        if not seq or not seq.strip():
+            return empty_label
+        try:
+            sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
+            names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
+            sites = ";".join(map(str, mod_sites))
+            if reference_labels:
+                reference_residue_masses(sequence, names, sites)
+            else:
+                _ALPHANOVO_ALPHABET.encode(sequence, names, sites)
+        except ValueError as error:
+            logger.warning(f"Invalid peptide label {seq!r}: {error}. Clearing label.")
+            return empty_label
         assert len(mods) == len(mod_sites)
         assert n_aa == len(sequence) > 0
         return {
             "sequence": sequence,
-            "mods": normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES),
-            "mod_sites": ";".join(map(str, mod_sites)),
+            "mods": names,
+            "mod_sites": sites,
             "nAA": n_aa,
         }
 
@@ -146,8 +163,7 @@ class BaseSpectrumConverter(ABC):
             )
         if spectrum_count_dropped:
             logger.warning(
-                f"{file_name}: dropped {spectrum_count_dropped} of {spectrum_count} spectra during conversion "
-                "(failed validation/parsing)"
+                f"{file_name}: dropped {spectrum_count_dropped} of {spectrum_count} spectra during conversion"
             )
 
     @staticmethod
@@ -253,13 +269,15 @@ class BaseSpectrumConverter(ABC):
         return list({f for f in dict.fromkeys(all_files) if f.is_file()})
 
     @classmethod
-    def process_files_parallel(
+    def process_files_parallel(  # noqa: PLR0913
         cls,
         input_files: list[Path],
         output_folder: Path,
         n_jobs: int = 1,
+        description: str = "Processing files",
         *,
-        mode: ConversionMode = ConversionMode.LABELED,
+        reference_labels: bool = False,
+        require_labels: bool = False,
     ) -> None:
         """Process multiple files in parallel.
 
@@ -271,17 +289,12 @@ class BaseSpectrumConverter(ABC):
             Output directory for HDF files
         n_jobs : int
             Number of parallel jobs to run
-        mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
-            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
-
-        Raises
-        ------
-        ValueError
-            If no input files are provided.
-        ExceptionGroup
-            If any conversions fail, after all files have finished. Includes the failed
-            input paths and each file's original exception.
+        description : str
+            Description for progress bar
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
+        require_labels : bool
+            Exclude empty labels when preparing supervised model data. The default retains spectra.
         """
         if not input_files:
             raise ValueError("No input files provided")
@@ -289,7 +302,10 @@ class BaseSpectrumConverter(ABC):
         logger.info(f"Found {len(input_files)} files to process")
 
         if n_jobs == 1:
-            failures = cls.process_file_worker(input_files, output_folder, cls, mode=mode)
+            for file_path in input_files:
+                cls.process_single_file(
+                    file_path, output_folder, reference_labels=reference_labels, require_labels=require_labels
+                )
         else:
             chunks = make_chunks(input_files, n=10)
             failures_by_chunk = distribute_function(
@@ -299,7 +315,8 @@ class BaseSpectrumConverter(ABC):
                 n_jobs=n_jobs,
                 total=len(chunks),
                 output_folder=output_folder,
-                mode=mode,
+                reference_labels=reference_labels,
+                require_labels=require_labels,
             )
             failures = [failure for chunk_failures in failures_by_chunk for failure in chunk_failures]
 
@@ -316,9 +333,11 @@ class BaseSpectrumConverter(ABC):
         output_folder: Path,
         cls: type["BaseSpectrumConverter"],
         *,
-        mode: ConversionMode = ConversionMode.LABELED,
-    ) -> list[tuple[Path, Exception]]:
-        """Process a batch of files and convert them to HDF format.
+        reference_labels: bool = False,
+        require_labels: bool = False,
+    ) -> None:
+        """
+        Process a batch of files and convert them to HDF format.
 
         Parameters
         ----------
@@ -328,23 +347,16 @@ class BaseSpectrumConverter(ABC):
             Directory where the output HDF files will be saved
         cls : type["BaseSpectrumConverter"]
             The converter class
-        mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
-            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
-
-        Returns
-        -------
-        list[tuple[Path, Exception]]
-            Failed input paths and their exceptions, collected after attempting every file.
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
+        require_labels : bool
+            Exclude empty labels when preparing supervised model data. The default retains spectra.
         """
         failures = []
         for file_path in files:
-            try:
-                cls.process_single_file(file_path, output_folder, mode=mode)
-            except Exception as error:  # noqa: BLE001 # Defer failures until all HDF writers finish.
-                error.add_note(f"Input file: {file_path}")
-                failures.append((file_path, error))
-        return failures
+            cls.process_single_file(
+                file_path, output_folder, reference_labels=reference_labels, require_labels=require_labels
+            )
 
     @classmethod
     def validate_precursor_data(cls, precursor_data: dict) -> None:
@@ -374,7 +386,8 @@ class BaseSpectrumConverter(ABC):
         file_path: Path,
         output_folder: Path,
         *,
-        mode: ConversionMode = ConversionMode.LABELED,
+        reference_labels: bool = False,
+        require_labels: bool = False,
     ) -> int:
         """Process a single file and save the result.
 
@@ -384,9 +397,10 @@ class BaseSpectrumConverter(ABC):
             Path to the input file
         output_folder : Path
             The folder to save the output files
-        mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
-            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
+        require_labels : bool
+            Exclude empty labels when preparing supervised model data. The default retains spectra.
 
         Returns
         -------
@@ -395,13 +409,15 @@ class BaseSpectrumConverter(ABC):
         """
 
     @staticmethod
-    def process_file_patterns(
+    def process_file_patterns(  # noqa: PLR0913
         file_patterns: list[str],
         output_folder: Path,
         converter_class: type["BaseSpectrumConverter"],
         n_jobs: int = 1,
+        description: str = "Processing files",
         *,
-        mode: ConversionMode = ConversionMode.LABELED,
+        reference_labels: bool = False,
+        require_labels: bool = False,
     ) -> None:
         """Process files from patterns or explicit file paths.
 
@@ -415,22 +431,29 @@ class BaseSpectrumConverter(ABC):
             The converter class to use
         n_jobs : int
             Number of parallel jobs to run
-        mode : ConversionMode, optional
-            Preserve valid labels and clear unusable labels in the default
-            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
+        description : str
+            Description for progress bar
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
+        require_labels : bool
+            Exclude empty labels when preparing supervised model data. The default retains spectra.
         """
         files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
 
         if len(files) == 1:
             logger.info(f"Processing single file: {files[0]}")
-            converter_class.process_single_file(files[0], output_folder, mode=mode)
+            converter_class.process_single_file(
+                files[0], output_folder, reference_labels=reference_labels, require_labels=require_labels
+            )
         else:
             logger.info(f"Processing {len(files)} files")
             converter_class.process_files_parallel(
                 files,
                 output_folder,
                 n_jobs=n_jobs,
-                mode=mode,
+                description=description,
+                reference_labels=reference_labels,
+                require_labels=require_labels,
             )
 
     @staticmethod
@@ -470,10 +493,12 @@ class BaseSpectrumConverter(ABC):
                 typer.Option("--jobs", "-j", help="Number of parallel jobs to run"),
             ] = 1,
             *,
-            mode: Annotated[
-                ConversionMode,
-                typer.Option("--mode", help="Preserve usable peptide labels or discard all labels"),
-            ] = ConversionMode.LABELED,
+            reference_labels: Annotated[
+                bool, typer.Option("--reference-labels", help="Preserve valid chemistry outside the model vocabulary")
+            ] = False,
+            require_labels: Annotated[
+                bool, typer.Option("--require-labels", help="Exclude empty labels for supervised model data")
+            ] = False,
         ) -> None:
             """Convert files to HDF spectral library format with parallel processing."""
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -483,7 +508,9 @@ class BaseSpectrumConverter(ABC):
                 output_dir,
                 converter_class,
                 n_jobs=n_jobs,
-                mode=mode,
+                description=f"Processing {file_type} files",
+                reference_labels=reference_labels,
+                require_labels=require_labels,
             )
 
         convert.__doc__ = f"Convert {file_type} files to HDF spectral library format with parallel processing."

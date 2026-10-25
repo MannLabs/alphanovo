@@ -157,7 +157,14 @@ class MGFParser(BaseSpectrumConverter):
             return count
 
     @classmethod
-    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
+    def process_single_file(
+        cls,
+        file_path: Path,
+        output_folder: Path,
+        *,
+        reference_labels: bool = False,
+        require_labels: bool = False,
+    ) -> int:
         """
         Process a single MGF file and save the result.
 
@@ -167,19 +174,21 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
+        reference_labels : bool
+            Preserve valid reference chemistry independently of the model vocabulary.
+        require_labels : bool
+            Exclude empty labels when preparing supervised model data. The default retains spectra.
 
         Returns
         -------
         int
             Number of processed spectra
 
-        Raises
-        ------
-        ValueError
-            Invalid peptide annotations abort conversion before writing HDF.
-
         Notes
         -----
+        Invalid or unsupported peptide labels emit a warning with the reason; their
+        spectra are retained with empty label fields unless ``require_labels`` is enabled.
+
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``
         as ``charge`` and ``PEPMASS`` as ``precursor_mz``.
@@ -196,8 +205,9 @@ class MGFParser(BaseSpectrumConverter):
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             params = spectrum.get("params", {})
-            # Invalid reference labels must abort conversion rather than silently drop spectra.
-            label = cls.label_columns(params.get("seq"))
+            label = cls.label_columns(params.get("seq"), reference_labels=reference_labels)
+            if require_labels and not label["sequence"]:
+                continue
 
             try:
                 isolation_window = cls._extract_isolation_window_info(params)

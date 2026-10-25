@@ -617,10 +617,18 @@ class InferenceMixin:
 
         return predictions_df.map(_tensor_to_list)
 
-    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float]:
+    def _compute_dataset_metrics(self, predictions_df: pd.DataFrame) -> dict[str, float] | None:
         """Compute metrics for the dataset predictions."""
         if "beam_rank" in predictions_df.columns:
             predictions_df = predictions_df[predictions_df["beam_rank"] == 0].reset_index(drop=True)
+        has_truth = [
+            bool(self.alphabet.decode(tokens, remove_special_tokens=True))
+            for tokens in coerce_token_sequences(predictions_df["truth"])
+        ]
+        predictions_df = predictions_df.loc[has_truth].reset_index(drop=True)
+        if predictions_df.empty:
+            logger.info("No labelled spectra; skipping metrics.")
+            return None
         metric_values = {}
         logger.info(f"Computing metrics for {len(predictions_df)} predictions")
         batchable_metrics = get_batchable_metrics(

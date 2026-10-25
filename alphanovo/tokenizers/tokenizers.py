@@ -15,8 +15,8 @@ import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
-from alphanovo.constants import AMINO_ACIDS, MODIFICATION_ALIASES, MODIFICATIONS, SMILES_EQUIVALENCES
-from alphanovo.peptides.annotations import Modification, _modification_from_alphabase, peptide_annotations
+from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.peptides.annotations import _modification_from_alphabase, peptide_annotations
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
@@ -112,15 +112,10 @@ class Alphabet:
             ],
             dtype=torch.long,
         )
-        self._n_term_mod_indices = frozenset(self.possible_n_term_mod_tokens.tolist())
-        self._c_term_mod_indices = frozenset(self.possible_c_term_mod_tokens.tolist())
-        self._terminal_mod_indices = self._n_term_mod_indices | self._c_term_mod_indices
-        self._n_term_residue_indices = frozenset(
-            token for token, name in self.idx_to_tok.items() if "^" in name and "_N-term" in name
-        )
-        self._c_term_residue_indices = frozenset(
-            token for token, name in self.idx_to_tok.items() if "^" in name and "_C-term" in name
-        )
+        self.modification_sites = {
+            self.tok_to_idx[token]: _modification_from_alphabase(token.strip("[]"), delta)
+            for token, delta in modifications.items()
+        }
 
     @staticmethod
     def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
@@ -767,6 +762,57 @@ class Alphabet:
 
         raise TypeError("tokens must be a Tensor or list of Tensors")
 
+    def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
+        """
+        Calculate masses for a batch of token sequences.
+
+        Parameters
+        ----------
+        token_sequences : torch.Tensor
+            A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
+        charges : torch.Tensor
+            A 1D tensor of charge states. Shape: (batch_size,)
+
+        Returns
+        -------
+        torch.Tensor
+            A 1D tensor of calculated masses (m/z values). Shape: (batch_size,)
+        """
+        sequence_masses = self._neutral_sequence_masses(token_sequences)
+        return (sequence_masses + charges * MASS_PROTON) / charges
+
+    def _neutral_sequence_masses(self, token_sequences: torch.Tensor) -> torch.Tensor:
+        """Share scalar and batch arithmetic without changing token precision."""
+        device = token_sequences.device
+        valid_tokens_mask = (
+            (token_sequences != self.padding_idx)
+            & (token_sequences != self.cls_idx)
+            & (token_sequences != self.eos_idx)
+        )
+
+        token_masses = self.token_masses.to(device)[token_sequences]
+
+        token_masses = token_masses * valid_tokens_mask.float()
+        sequence_masses = token_masses.sum(dim=1)
+        sequence_masses += MASS_H2O
+        return sequence_masses
+
+    def residue_mass_rows(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
+        """Resolve emitted tokens to residue masses, folding terminal shifts.
+
+        Parameters
+        ----------
+        token_sequences : torch.Tensor | list[torch.Tensor]
+            Canonical token rows. Token masses retain their existing precision.
+
+        Returns
+        -------
+        list[list[float]]
+            Per-residue masses; unresolved emitted tokens occupy NaN positions.
+            Empty emissions have no residue masses.
+        """
+        return [self.get_residue_masses(self._strip_special_tokens(row.tolist())) for row in token_sequences]
+
     def get_residue_masses(self, tokens: Sequence[int]) -> list[float]:
         """Convert peptide token IDs to residue masses.
 
@@ -793,119 +839,6 @@ class Alphabet:
         interpreting native emissions must first select the emitted prefix and
         map unresolved tokens according to their input contract. Nonempty NaN
         masses let metrics retain invalid emitted predictions in denominators.
-        """
-        row = [token for token in tokens if token == self.unk_idx or token not in self.special_indices]
-        if not row:
-            return []
-        start, end = 0, len(row)
-        while start < end and row[start] in self._n_term_mod_indices:
-            start += 1
-        while end > start and row[end - 1] in self._c_term_mod_indices:
-            end -= 1
-        if start == end:
-            return [float("nan")]
-        masses = [
-            float("nan")
-            if (
-                token == self.unk_idx
-                or token in self._terminal_mod_indices
-                or (token in self._n_term_residue_indices and index != start)
-                or (token in self._c_term_residue_indices and index != end - 1)
-            )
-            else float(self.idx_to_mass[token])
-            for index, token in enumerate(row[start:end], start=start)
-        ]
-        masses[0] += sum(self.idx_to_mass[token] for token in row[:start])
-        masses[-1] += sum(self.idx_to_mass[token] for token in row[end:])
-        return masses
-
-    def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
-        """Calculate precursor m/z for a batch of token sequences.
-
-        Parameters
-        ----------
-        token_sequences : torch.Tensor
-            Token IDs of shape ``(batch_size, sequence_length)``. Tokens after
-            the first EOS are ignored; sequences without EOS use all tokens.
-        charges : torch.Tensor
-            A 1D tensor of positive charge states. Shape: (batch_size,)
-
-        Returns
-        -------
-        torch.Tensor
-            Precursor m/z values of shape ``(batch_size,)``, including water and
-            charge contributions, computed on the token device using float32
-            token masses.
-        """
-        assert token_sequences.ndim == 2, "precursor masses require a batch of token sequences"
-        assert charges.shape == token_sequences.shape[:1], "each peptide requires one precursor charge"
-        sequence_masses = self._neutral_sequence_masses(token_sequences)
-        return (sequence_masses + charges * MASS_PROTON) / charges
-
-    def _neutral_sequence_masses(self, token_sequences: torch.Tensor) -> torch.Tensor:
-        """Calculate neutral peptide masses without changing token precision."""
-        token_sequences, _ = self.trim_after_eos(token_sequences)
-        device = token_sequences.device
-        token_masses = self.token_masses.to(device)[token_sequences]
-        sequence_masses = token_masses.sum(dim=1)
-        sequence_masses += MASS_H2O
-        return sequence_masses
-
-    def get_residue_masses(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
-        """Return residue masses with terminal shifts folded into adjacent residues.
-
-        Parameters
-        ----------
-        token_sequences : torch.Tensor | list[torch.Tensor]
-            Peptide token IDs in N-to-C order, as a rectangular 2D tensor or a
-            list of 1D tensors. Tokens after the first EOS are ignored; sequences
-            without EOS use all supplied tokens. Pass a batch of one for a
-            single peptide.
-
-        Returns
-        -------
-        list[list[float]]
-            Precise residue masses without water or charge contributions.
-            Unknown and misplaced terminal tokens retain NaN positions. Empty
-            or framing-only emissions return empty lists; terminal-only
-            emissions return one NaN.
-        """
-        if isinstance(token_sequences, torch.Tensor):
-            assert token_sequences.ndim == 2, "residue masses require a batch of token sequences"
-            tokens_trimmed, _ = self.trim_after_eos(token_sequences)
-            return [self._fold_residue_masses(tokens) for tokens in tokens_trimmed.tolist()]
-        masses = []
-        for tokens in token_sequences:
-            assert tokens.ndim == 1, "ragged batches require one tensor per peptide"
-            tokens_trimmed, _ = self.trim_after_eos(tokens)
-            masses.append(self._fold_residue_masses(tokens_trimmed.tolist()))
-        return masses
-
-    def _fold_residue_masses(self, tokens: Sequence[int]) -> list[float]:
-        """Convert peptide token IDs to residue masses.
-
-        Generic N- and C-terminal modification deltas fold into the first and
-        last residue. Residue-specific terminal tokens already include their
-        residue mass and must occupy their declared terminus.
-
-        Parameters
-        ----------
-        tokens : collections.abc.Sequence[int]
-            Peptide token IDs in N-to-C order.
-
-        Returns
-        -------
-        list[float]
-            Residue masses without water or charge contributions. Unknown and
-            misplaced terminal tokens retain NaN masses. A terminal-only
-            sequence returns a single NaN; empty or framing-only input returns
-            an empty list. Token identities and annotations are preserved.
-
-        Notes
-        -----
-        Input has already been trimmed after EOS. PAD, CLS, EOS, and MASK tokens
-        are filtered. Nonempty NaN masses let metrics retain invalid emitted
-        predictions in denominators.
         """
         row = [token for token in tokens if token == self.unk_idx or token not in self.special_indices]
         if not row:

@@ -74,25 +74,24 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
   --by-species
 ```
 
-## Spectrum labels
+TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
 
-### Conversion
+## Model labels
 
-- **`--mode labeled` (default):** preserve usable peptide labels. Missing or malformed labels become empty annotations with `nAA=0`; malformed nonempty labels emit a warning. Preserve their spectra and acquisition metadata.
-- **`--mode spectra-only`:** discard labels without parsing and remove derived annotations. Omit MGF `SEQ`; clear HDF/Arrow `sequence`, `mods`, `mod_sites`; set `nAA=0`. Preserve peaks, acquisition metadata and provenance; HDF regenerates empty-label hashes.
-- **Charges:** preserve supplied values (`NaN` if missing); omit missing/zero MGF `CHARGE`.
-- **MGF spectrum identity:** HDF export writes stored `spectrum_title` as `TITLE`, `spec_idx` as `SCANS`, and `source_file` as `SOURCE_FILE`. Missing title or source metadata uses a generated title or the HDF filename.
-- **Batch errors:** attempt all MGF/mzML files before reporting failures together.
+Prepare separate inputs with the MGF/mzML converters:
 
-### Modifications
+- Default conversion retains every valid spectrum and clears labels that fail
+  chemistry parsing or standard alphabet encoding. Use this output for prediction.
+- `--require-labels` excludes empty or unsupported labels. Use this output for
+  training, validation, and test.
 
-- **Import:** accept signed/bracketed deltas, names and UniMod IDs. MGF/mzML imports resolve deltas to the closest residue/terminal-compatible default modification within 0.02 Da; unmatched deltas retain precision. The general parser preserves all numeric deltas.
-- **Export:** ProForma `SEQ` with UniMod IDs or signed deltas; preserve precision, sites and multiplicity. Names without accessions become catalogue deltas; source names remain.
+Dataset backends trust these prepared inputs and apply configured decoder-length
+and sequence-coverage filters. Existing HDF and Arrow datasets require reconversion
+to adopt this label policy.
 
-### Loading
-
-- **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.
-- **Training:** encoding/length filtering use stored `mod_sites`, even if catalogue terminal positions differ. Check residues and bounds; parsing/conversion enforce terminal specificity.
+Native metrics use compatible, nonempty labels. Full-reference benchmark scoring
+uses separately prepared references with `reference_labels=True`, preserving
+valid chemistry independently of the model vocabulary.
 
 ## Validation
 
