@@ -5,7 +5,6 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
-import math
 from collections.abc import Sequence
 from itertools import takewhile
 from typing import ClassVar, cast

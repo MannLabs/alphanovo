@@ -644,8 +644,13 @@ class TestAlphabetMassCalculations:
         mass_expected = AA_ASCII_MASS[ord("P")] + MODIFICATIONS[modification_residue]
         token_index = alphabet.tok_to_idx[modification_residue]
 
-        assert alphabet.masses[modification_residue] == AA_ASCII_MASS[ord("P")] + MODIFICATIONS[modification_residue]
+        assert alphabet.masses["P"] == AA_ASCII_MASS[ord("P")]
         assert alphabet.masses[modification_terminal] == MODIFICATIONS[modification_terminal]
+        assert alphabet.masses[modification_residue] == mass_expected
+        assert alphabet.idx_to_mass[token_index] == mass_expected
+        assert alphabet.token_masses.dtype == torch.float32
+        assert alphabet.token_masses[token_index] == torch.tensor(mass_expected, dtype=torch.float32)
+
     @pytest.mark.parametrize("sequence", ["A", "AC"])
     def test_get_residue_masses_folds_both_termini_without_losing_precision(self, sequence):
         n_term_delta = 12.345678901
