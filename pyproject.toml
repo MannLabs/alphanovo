@@ -37,6 +37,7 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
+    "scipy>=1.17.1",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -61,6 +62,8 @@ dev = [
     "pytest-cov>=6.2.1",
     "ipykernel>=6.29.5",
     "matplotlib",
+    "plotly>=6.3.0",
+    "kaleido>=1.1.0",
     "upsetplot",
     "seaborn",
     "matplotlib_venn",
@@ -162,6 +165,23 @@ ignore = [
     "D",
     "ANN",
     "ARG"
+]
+# The numbered plasma BCR stages are brought under version control as they ran: their
+# outputs are frozen and quoted in the manuscript, so idiom rewrites here would break the
+# correspondence between the code and the tables it produced. New code belongs in
+# experiments/plasma/panels or alphanovo, which are linted in full.
+"experiments/plasma/bcr/**.py" = [
+    "PD",     # pandas-vet idioms (.values, .iat, .pivot)
+    "PLR",    # refactor thresholds on the stage entry points
+    "PLC0415", # imports inside the SLURM-only branches
+    "N999",   # numbered stage filenames are the pipeline order
+    "B905",   # zip() without strict= over equal-length frame columns
+    "C901",   # stage complexity
+    "PERF401",
+    "FBT001",
+    "FBT003",
+    "ANN",
+    "T201",
 ]
 
 

@@ -1,0 +1,344 @@
+"""Assemble the plasma personal-proteome composite from rendered panel PNGs.
+
+Panels are pasted at their native pixel size. Any rescale here would change the
+printed point size of text baked into a panel at 5-7 pt, so a row that does not
+fit is an error in the panel's authored width rather than something to shrink:
+the panel scripts own width, this module only places.
+
+Panel letters are stamped here and nowhere else. The panel scripts stay unlettered so
+they can be re-ordered or dropped, and assembly is the only place that knows the reading
+order; letters are 8 pt bold, the one text size the artwork spec exempts from the 5-7 pt
+band (paper/figures/FIGURE_LAYOUT_SPEC.md, sections 4 and 5).
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import typer
+from loguru import logger
+from matplotlib import image as mpimg
+from matplotlib import pyplot as plt
+from matplotlib.figure import Figure
+
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
+from experiments.plasma.panels.panel_style import DEFAULT_OUT_DIR, FIGURE_STEM, PANEL_SIZES_MM
+
+app = typer.Typer(add_completion=False)
+
+OUTPUT_STEM = FIGURE_STEM
+
+# One tuple per composite block, in reading order; inside a block, one tuple per column, top to
+# bottom. A block's columns are authored to reach the same height and its widths to tile the double
+# column, give or take the gutter `compose` distributes.
+#
+# The figure reads left to right: what the search bought, the origins the assignment could name, and
+# how the antibody signal splits across donors. The bottom strips place the retained peptides on
+# antibody domains, then show spectra spanning the variable-to-constant boundary.
+BLOCKS: tuple[tuple[tuple[str, ...], ...], ...] = (
+    (
+        ("plasma_search_yield", "plasma_search_yield_legend"),
+        ("plasma_partial_origins_pie",),
+        ("plasma_private_pair_counts", "plasma_private_pair_fractions"),
+    ),
+    (
+        ("plasma_bcr_imgt_coverage",),
+        ("plasma_vc_junction_mirrors",),
+    ),
+)
+
+# Stems that carry a colour key rather than data. They are placed but never lettered -- a key is
+# not a panel and numbering it would renumber everything after it -- and they align to the left
+# edge of the block above instead of to the page centre, because a key belongs under the column it
+# explains rather than floating in the middle of the figure.
+LEGEND_STEMS: frozenset[str] = frozenset({"plasma_search_yield_legend", "unassigned_peptide_legend"})
+
+PANEL_LETTERS: dict[str, str] = {
+    stem: chr(ord("a") + index)
+    for index, stem in enumerate(
+        stem for block in BLOCKS for column in block for stem in column if stem not in LEGEND_STEMS
+    )
+}
+
+LETTER_POINT_SIZE = plot_settings.panel_label["size"]
+LETTER_INSET_MM = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class Placement:
+    """Where one panel landed: ``x``/``y`` are its top-left corner in canvas pixels."""
+
+    stem: str
+    letter: str
+    x: int
+    y: int
+
+
+def _millimetres_to_pixels(millimetres: float) -> int:
+    return round(millimetres / 25.4 * plot_settings.resolution["dpi"])
+
+
+# create_figure truncates inches times dpi to size its canvas while _millimetres_to_pixels rounds,
+# so a panel at the right preset can still land one pixel off its nominal cell.
+CELL_PIXEL_TOLERANCE = 1
+
+
+def check_cell_size(stem: str, image: np.ndarray, width: str, height: str) -> None:
+    """Raise when a rendered panel is not the size its cell declares.
+
+    A panel left at an older preset tiles a row that no longer fills the page, and centring hides
+    that as a gutter rather than raising, so the mismatch is checked before placement.
+
+    Parameters
+    ----------
+    stem : str
+        Panel filename stem, for the message.
+    image : numpy.ndarray
+        Panel raster, indexed height first.
+    width : str
+        ``plot_settings.preset_sizes`` key the panel must be rendered at.
+    height : str
+        ``plot_settings.preset_sizes`` key the panel must be rendered at.
+
+    Raises
+    ------
+    ValueError
+        If either side is off by more than :data:`CELL_PIXEL_TOLERANCE`.
+    """
+    expected = (
+        _millimetres_to_pixels(PANEL_SIZES_MM[height]),
+        _millimetres_to_pixels(PANEL_SIZES_MM[width]),
+    )
+    drift = [abs(actual - want) for actual, want in zip(image.shape[:2], expected, strict=True)]
+    if max(drift) > CELL_PIXEL_TOLERANCE:
+        raise ValueError(
+            f"{stem} is {image.shape[1]}x{image.shape[0]} px, not the {expected[1]}x{expected[0]} px "
+            f"its cell declares; re-render it at figsize=({width!r}, {height!r})"
+        )
+
+
+Panel = tuple[str, np.ndarray]
+Column = tuple[Panel, ...]
+Block = tuple[Column, ...]
+
+
+def load_blocks(panel_dir: Path) -> tuple[Block, ...]:
+    """Read every panel PNG named in :data:`BLOCKS`.
+
+    Parameters
+    ----------
+    panel_dir : pathlib.Path
+        Directory holding one ``<stem>.png`` per panel.
+
+    Returns
+    -------
+    tuple[Block, ...]
+        Block-major, then column-major ``(stem, RGB array)`` pairs, alpha dropped.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a panel named in :data:`BLOCKS` has not been rendered.
+    """
+    blocks = []
+    for block in BLOCKS:
+        columns = []
+        for column in block:
+            panels = []
+            for stem in column:
+                path = panel_dir / f"{stem}.png"
+                if not path.is_file():
+                    raise FileNotFoundError(f"missing panel {path}; render it before composing")
+                panels.append((stem, mpimg.imread(path)[..., :3]))
+            columns.append(tuple(panels))
+        blocks.append(tuple(columns))
+    return tuple(blocks)
+
+
+def compose(
+    blocks: Sequence[Sequence[Sequence[Panel]]],
+    *,
+    height_ceiling_mm: float = plot_settings.max_figure_height_mm,
+) -> tuple[np.ndarray, tuple[Placement, ...]]:
+    """Paste panel blocks onto one double-column canvas at native resolution.
+
+    A block is a set of columns placed side by side, each column a vertical stack. A plain row of
+    panels is the degenerate case, one panel per column.
+
+    Every block starts at the canvas's left edge and every panel sits at the top of its own slot, so
+    the letters land on one baseline per column start and the first letter of each block shares an x.
+    Centring a block on its own width, or a panel inside its band, moved a letter whenever a
+    neighbour was a different size: a 36.6 mm panel in a 45.7 mm band took its letter 4.6 mm below
+    its row-mates. Blocks stack flush; a block narrower than the page leaves its slack on the right
+    rather than splitting it into two margins.
+
+    Letters run down a column before moving to the next, which is how a reader takes a figure whose
+    columns are its argument rather than its rows.
+
+    Parameters
+    ----------
+    blocks : Sequence[Sequence[Sequence[Panel]]]
+        Block-major, then column-major ``(stem, RGB array)`` pairs as returned by
+        :func:`load_blocks`.
+    height_ceiling_mm : float, optional
+        Height the stack may not exceed. Defaults to the artwork ceiling; only a draft still being
+        cut down raises it, and has to say so at its own callsite.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, tuple[Placement, ...]]
+        RGB canvas of the composed figure, and where each panel landed on it.
+
+    Raises
+    ------
+    ValueError
+        If the stack is taller than the ceiling, or a block wider than the canvas.
+    """
+    canvas_width = _millimetres_to_pixels(PANEL_SIZES_MM["double"])
+    block_heights = [max(sum(image.shape[0] for _, image in column) for column in block) for block in blocks]
+    canvas_height = sum(block_heights)
+    height_ceiling = _millimetres_to_pixels(height_ceiling_mm)
+    if canvas_height > height_ceiling:
+        raise ValueError(f"composite is {canvas_height} px tall, over the {height_ceiling} px ceiling")
+
+    canvas = np.ones((canvas_height, canvas_width, 3), dtype=np.float32)
+    placements: list[Placement] = []
+    lettered = sum(1 for block in blocks for column in block for stem, _ in column if stem not in LEGEND_STEMS)
+    letters = iter(chr(ord("a") + index) for index in range(lettered))
+    top = 0
+    for block, height in zip(blocks, block_heights, strict=True):
+        block_width = sum(max(image.shape[1] for _, image in column) for column in block)
+        if block_width > canvas_width:
+            stems = tuple(stem for column in block for stem, _ in column)
+            raise ValueError(
+                f"block {stems} is {block_width} px wide, over the {canvas_width} px canvas; "
+                "re-author a panel at a narrower preset instead of scaling it here"
+            )
+        # Slack left on the right edge shows as one block ending short of the others -- the ragged
+        # edge a reader sees before anything else -- so it is spent on equal gutters between the
+        # columns instead, where it holds nothing and only has to read as a gap.
+        gutter = (canvas_width - block_width) // (len(block) - 1) if len(block) > 1 else 0
+        left = 0
+        for column in block:
+            offset = top
+            for stem, image in column:
+                canvas[offset : offset + image.shape[0], left : left + image.shape[1]] = image
+                letter = "" if stem in LEGEND_STEMS else next(letters)
+                placements.append(Placement(stem=stem, letter=letter, x=left, y=offset))
+                offset += image.shape[0]
+            left += max(image.shape[1] for _, image in column) + gutter
+        top += height
+    return canvas, tuple(placements)
+
+
+def lettered_figure(canvas: np.ndarray, placements: Sequence[Placement]) -> Figure:
+    """Return the composite as a figure whose panel letters are still text.
+
+    The panel bodies are a pasted raster, so only the letters this function draws stay vector. Any
+    format written from this figure inherits that split: selectable letters over a 300 dpi image of
+    the panels. Editable panel text would require composing the panels' own PDFs instead of their
+    PNGs, which this assembly does not do.
+
+    Parameters
+    ----------
+    canvas : numpy.ndarray
+        RGB canvas from :func:`compose`.
+    placements : Sequence[Placement]
+        Panel positions from :func:`compose`.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Open figure sized to the canvas. The caller closes it.
+    """
+    dpi = plot_settings.resolution["dpi"]
+    inset = _millimetres_to_pixels(LETTER_INSET_MM)
+    height, width = canvas.shape[:2]
+    plt.rcParams.update(MANUSCRIPT_RCPARAMS)
+    assert_manuscript_font()
+    figure = plt.figure(dpi=dpi)
+    # nextafter keeps the canvas from rounding down a pixel, which would crop the
+    # right and bottom edges of the pasted panels.
+    figure.set_size_inches(np.nextafter(width / dpi, np.inf), np.nextafter(height / dpi, np.inf))
+    figure.figimage(canvas, 0, 0, origin="upper")
+    for placement in placements:
+        if not placement.letter:
+            continue
+        figure.text(
+            (placement.x + inset) / width,
+            1 - (placement.y + inset) / height,
+            placement.letter,
+            fontsize=plot_settings.panel_label["size"],
+            fontweight=plot_settings.panel_label["weight"],
+            fontstyle=plot_settings.panel_label["style"],
+            ha="left",
+            va="top",
+            color="black",
+        )
+    return figure
+
+
+def stamp_letters(canvas: np.ndarray, placements: Sequence[Placement]) -> np.ndarray:
+    """Draw the panel letter at the top-left corner of every placed panel.
+
+    Parameters
+    ----------
+    canvas : numpy.ndarray
+        RGB canvas from :func:`compose`.
+    placements : Sequence[Placement]
+        Panel positions from :func:`compose`.
+
+    Returns
+    -------
+    numpy.ndarray
+        RGB canvas of the same shape, with the letters rasterized into it.
+    """
+    figure = lettered_figure(canvas, placements)
+    try:
+        figure.canvas.draw()
+        lettered = np.asarray(figure.canvas.buffer_rgba())[..., :3].astype(np.float32) / 255.0
+    finally:
+        plt.close(figure)
+    if lettered.shape != canvas.shape:
+        raise RuntimeError(f"lettered canvas is {lettered.shape}, expected {canvas.shape}")
+    return lettered
+
+
+@app.command()
+def render(
+    panel_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Directory holding the rendered panel PNGs."),
+    output: Path | None = typer.Option(None, help=f"Composite path. Defaults to PANEL_DIR/{OUTPUT_STEM}.png."),
+) -> None:
+    """Compose the plasma personal-proteome panels into a PNG and a PDF.
+
+    Both come from one figure, because a PDF written separately from the PNG drifts out of date
+    without looking any different -- and the stale one is the file that gets submitted.
+    """
+    destination = output if output is not None else panel_dir / f"{OUTPUT_STEM}.png"
+    canvas, placements = compose(load_blocks(panel_dir))
+    dpi = plot_settings.resolution["dpi"]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    figure = lettered_figure(canvas, placements)
+    try:
+        written = [destination.with_suffix(f".{suffix}") for suffix in ("png", "pdf")]
+        for path in written:
+            figure.savefig(path, dpi=dpi)
+    finally:
+        plt.close(figure)
+    height, width = canvas.shape[:2]
+    logger.info(
+        "Wrote {} at {}x{} px ({:.1f} x {:.1f} mm, {} dpi); panel letters are vector, panel bodies raster; letters {}",
+        ", ".join(str(path) for path in written),
+        width,
+        height,
+        width / dpi * 25.4,
+        height / dpi * 25.4,
+        dpi,
+        " ".join(f"{placement.letter}={placement.stem}" for placement in placements),
+    )
+
+
+if __name__ == "__main__":
+    app()
