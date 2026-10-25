@@ -112,9 +112,10 @@ def _scan_partition(task: tuple[str, int]) -> dict:
     def progress(stage: str) -> None:
         nonlocal last_progress
         state["stage"] = stage
-        _require_worker_memory()
         now = time.monotonic()
         if now - last_progress >= _WORK["progress_seconds"]:
+            # Reading smaps on every chunk costs a large share of scan time; check at the progress interval.
+            _require_worker_memory()
             with suppress(queue.Full):
                 _PROGRESS.put_nowait(dict(state))
             last_progress = now
