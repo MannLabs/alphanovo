@@ -770,7 +770,7 @@ class Alphabet:
         token_sequences : torch.Tensor
             A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
         charges : torch.Tensor
-            A 1D tensor of charge states. Shape: (batch_size,)
+            A 1D tensor of positive charge states. Shape: (batch_size,)
 
         Returns
         -------
@@ -781,7 +781,7 @@ class Alphabet:
         return (sequence_masses + charges * MASS_PROTON) / charges
 
     def _neutral_sequence_masses(self, token_sequences: torch.Tensor) -> torch.Tensor:
-        """Share scalar and batch arithmetic without changing token precision."""
+        """Calculate neutral peptide masses without changing token precision."""
         device = token_sequences.device
         valid_tokens_mask = (
             (token_sequences != self.padding_idx)

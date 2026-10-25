@@ -1142,6 +1142,8 @@ class TestSpecLibToMGF:
             ("PEPTMIDE", "Oxidation@M", "5", "PEPTM[Oxidation@M]IDE"),
             ("PEPTIDE", "Acetyl@Any_N-term", "0", "[Acetyl@Any_N-term]-PEPTIDE"),
             ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "[Acetyl@Any_N-term]-PEPTM[Oxidation@M]IDE"),
+            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP[Pro->(2S,4R)-4-fluoroproline@P]NSALR"),
+            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "[Glc-TA@Any_N-term]-TKPEKLELK"),
         ],
     )
     def test_format_sequence_with_mods(self, sequence, modifications, sites, expected):
