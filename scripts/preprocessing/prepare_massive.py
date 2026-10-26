@@ -88,8 +88,6 @@ def training_target_reason(  # noqa: PLR0913
 def _target_reasons(table: pa.Table, task: ConversionTask) -> pa.Array:
     columns = [table[name].to_pylist() for name in ("sequence", "mods", "mod_sites", "charge")]
     reasons = [training_target_reason(*row, task.max_length, task.max_charge) for row in zip(*columns, strict=True)]
-    assert len(reasons) == table.num_rows
-    assert all(isinstance(reason, str) for reason in reasons)
     return pa.array(reasons, type=pa.string())
 
 
@@ -110,10 +108,7 @@ def _add_training_columns(table: pa.Table, source_id: int, source: Path, row_off
     table = table.append_column("source_row_idx", pa.array(indices))
     table = table.append_column("source_file", pa.array([str(source)] * table.num_rows))
     rt = table["rt"].to_numpy(zero_copy_only=False)
-    table = table.append_column("rt_norm", pa.array(rt / rt_max if rt_max > 0 else np.zeros(len(rt))))
-    assert len(indices) == table.num_rows
-    assert table["spec_idx"].null_count == 0
-    return table
+    return table.append_column("rt_norm", pa.array(rt / rt_max if rt_max > 0 else np.zeros(len(rt))))
 
 
 def normalize_terminal_sites(table: pa.Table) -> pa.Table:
@@ -159,10 +154,7 @@ def normalize_terminal_sites(table: pa.Table) -> pa.Table:
     result = table.set_column(
         table.schema.get_field_index("mod_sites"), "mod_sites", pa.array(normalized, type=original.type)
     )
-    result = result.append_column("source_mod_sites", original)
-    assert result.num_rows == table.num_rows
-    assert result["source_mod_sites"].equals(original)
-    return result
+    return result.append_column("source_mod_sites", original)
 
 
 def _add_labels(table: pa.Table, *, annotate: bool, mass_error_ppm: float) -> pa.Table:
@@ -178,8 +170,6 @@ def _add_labels(table: pa.Table, *, annotate: bool, mass_error_ppm: float) -> pa
         }
     for name in _LABEL_COLUMNS:
         table = table.append_column(name, pa.array(arrays[name], type=pa.list_(pa.uint8())))
-    assert all(name in table.column_names for name in _LABEL_COLUMNS)
-    assert all(table[name].null_count == 0 for name in _LABEL_COLUMNS)
     return table
 
 
@@ -238,7 +228,6 @@ def _convert_file(source: tuple[int, Path], task: ConversionTask, writers: dict[
                     counts[split] += batch_counts[split]
     after = path.stat()
     assert (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
-    assert rows == sum(counts.values())
     return {
         "path": str(path),
         "source_id": source_id,
@@ -277,8 +266,6 @@ def _convert_worker(task: ConversionTask) -> dict[str, Any]:
         finally:
             for writer in writers.values():
                 writer.close()
-    assert writers
-    assert receipt_path.is_file()
     return {
         "paths": {split: writer.paths for split, writer in writers.items()},
         "counts": {split: writer.rows_written for split, writer in writers.items()},
@@ -305,7 +292,6 @@ def _finalize(output_root: Path, results: list[dict[str, Any]], tasks: list[Conv
         "max_charge": tasks[0].max_charge,
     }
     assert counts["train"] > 0
-    assert len(sources) == len(set(sources))
     (output_root / "preparation_summary.json").write_text(json.dumps(summary, indent=2))
     logger.info("Completed conversion: {}", counts)
 

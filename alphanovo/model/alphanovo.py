@@ -395,22 +395,7 @@ class AlphaNovo(
     @property
     def decoder(self) -> PeptideDecoder:
         """Return the configured default decoder."""
-        return self._decoder_for_direction()
-
-    def _decoder_for_direction(self, direction: DecodeDirection | None = None) -> PeptideDecoder:
-        """Return one direction-specific decoder.
-
-        Parameters
-        ----------
-        direction : DecodeDirection or None, optional
-            Decoder direction. ``None`` selects ``self.default_decoder_direction``.
-
-        Returns
-        -------
-        PeptideDecoder
-            The requested decoder module.
-        """
-        return self.decoders[self.default_decoder_direction if direction is None else direction]
+        return self.decoders[self.default_decoder_direction]
 
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
@@ -528,7 +513,7 @@ class AlphaNovo(
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
-        dec = self._decoder_for_direction(decode_direction)(
+        dec = self.decoders[self.default_decoder_direction if decode_direction is None else decode_direction](
             input_ids,
             precursors,
             memory,

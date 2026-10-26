@@ -94,15 +94,10 @@ def _modification_from_token(name: str, delta: float) -> Modification:
     return Modification(residue=site, mass_shift=delta, name=name)
 
 
-def _alphabet_modifications() -> tuple[Modification, ...]:
-    """Retain every declared name, including distinct isobaric annotations."""
-    candidates = tuple(_modification_from_token(token.strip("[]"), delta) for token, delta in MODIFICATIONS.items())
-    assert len(candidates) == len(MODIFICATIONS)
-    assert len({candidate.name for candidate in candidates}) == len(candidates)
-    return candidates
-
-
-ModificationConfig.ALLOWED_MODIFICATIONS = _alphabet_modifications() + ModificationConfig.ADDITIONAL_MODIFICATIONS
+ModificationConfig.ALLOWED_MODIFICATIONS = (
+    tuple(_modification_from_token(token.strip("[]"), delta) for token, delta in MODIFICATIONS.items())
+    + ModificationConfig.ADDITIONAL_MODIFICATIONS
+)
 
 
 class ModificationParser:

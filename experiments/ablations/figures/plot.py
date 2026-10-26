@@ -38,6 +38,7 @@ def render_analysis(path: Path, output_root: Path, plot_config: Path | None = No
     output_root = validate_output_root(output_root, [])
     if output_root.exists():
         raise FileExistsError(f"Use a fresh output directory: {output_root}.")
+    configure_logging(output_root.parent / f"{output_root.name}-render.log")
     if "spec" in report:
         if plot_config is not None:
             raise ValueError("--plot-config applies to recall analyses only.")
@@ -78,8 +79,6 @@ def render(
     plot_config : pathlib.Path, optional
         Recall plot YAML containing only cohort-specific ``x_ranges``.
     """
-    analysis, output_root = Path(analysis), validate_output_root(Path(output_root), [])
-    configure_logging(output_root.parent / f"{output_root.name}-render.log")
     render_analysis(analysis, output_root, plot_config)
     logger.info("Rendered ablation figure to {}", output_root)
 
@@ -101,7 +100,7 @@ def refresh_recall(
     plot_config : pathlib.Path, optional
         Recall plot YAML containing only cohort-specific ``x_ranges``.
     """
-    study, output_root = Path(study), validate_output_root(Path(output_root), [])
+    output_root = output_root.expanduser().resolve()
     peptide_recall.analyze_peptide_recall(study, output_root)
     render_analysis(output_root / "statistics" / "analysis.json", output_root / "figures", plot_config)
     logger.info("Rendered absolute ablation recall to {}", output_root)
@@ -121,7 +120,7 @@ def refresh_beam(
     output_root : pathlib.Path
         Fresh root for statistics and the figure.
     """
-    spec, output_root = Path(spec), validate_output_root(Path(output_root), [])
+    output_root = output_root.expanduser().resolve()
     beam_curve.analyze(spec, output_root)
     render_analysis(output_root / "analysis.json", output_root / "figures")
     logger.info("Rendered beam curves to {}", output_root)

@@ -28,8 +28,6 @@ def _theoretical_fragments(precursor: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     working = precursor.loc[:, list(_PRECURSOR_COLUMNS)].copy().reset_index(drop=True)
     working["mods"] = working["mods"].map(lambda mods: normalize_mod_names(mods, MODIFICATION_ALIASES))
     working["_source_row"] = np.arange(len(working), dtype=np.int64)
-    assert len(working) == len(precursor)
-    assert working["_source_row"].is_unique
     charged_types = get_charged_frag_types(list(METAPTCM_FRAGMENT_TYPES), max_frag_charge=2)
     dense = create_fragment_mz_dataframe(
         working,
@@ -103,5 +101,4 @@ def annotate_fragments(
         assert len(labels[0]) == len(observed)
         assert np.array_equal(labels[0] == 255, labels[2] == 255)
         annotations.append({"fragment_types": labels[0], "fragment_charges": labels[2], "fragment_numbers": labels[3]})
-    assert len(annotations) == len(precursor)
     return annotations

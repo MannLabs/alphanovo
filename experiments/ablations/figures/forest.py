@@ -18,7 +18,6 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.panels import apply_panel_style, save_tile, text_size, wrap_text
 from experiments.ablations.figures.intervals import IntervalRow, _rows, _ticks
 from experiments.ablations.figures.shared import panel_style
-from experiments.ablations.inference.validation import validate_output_root
 from experiments.ablations.labels import LABELS
 from experiments.ablations.species import SPECIES
 
@@ -143,13 +142,6 @@ def _validate_comparison(parsed: dict, comparison: str, variants: tuple[str, ...
             raise ValueError("A comparison must identify only its declared reference.")
 
 
-def _display_label(intervals: tuple, variant: str) -> str:
-    labels = {row.label for row in intervals}
-    if len(labels) > 1:
-        raise ValueError("A component must have the same label in every cohort.")
-    return LABELS[variant]
-
-
 def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...]) -> list[DisplayRow]:
     """Align absolute peptide recall for the declared cohort columns.
 
@@ -183,7 +175,7 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...]) -> list[D
         _validate_comparison(parsed, comparison, variants, cohorts)
         for variant in variants:
             intervals = tuple(parsed[(comparison, panel, variant)] for panel, _ in cohorts)
-            label = _display_label(intervals, variant)
+            label = LABELS[variant]
             if variant == "pooled" and report["direction_total_beams"] == 20:
                 label = "Baseline"
             selected.append(DisplayRow(comparison, variant, label, intervals))
@@ -378,8 +370,6 @@ def _group_minimum(fig: Figure, groups: tuple[ColumnGroup, ...], n_columns: int,
 def _wrap_group_headings(
     fig: Figure, groups: tuple[ColumnGroup, ...], column_width: float, gap: float
 ) -> tuple[ColumnGroup, ...]:
-    assert column_width > 0
-    assert gap >= 0
     return tuple(
         ColumnGroup(
             wrap_text(
@@ -402,7 +392,6 @@ def _layout(
     *,
     spec: FigureSpec,
 ) -> ForestLayout:
-    assert rows
     cohorts, column_groups = spec.cohorts, spec.column_groups
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     pad, gap = plot_settings.linewidths["large"], small / 2
@@ -477,7 +466,7 @@ def _layout(
 def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.ndarray) -> None:
     interval = row.intervals[index]
     identity = f"{index}-{row.comparison.replace('/', '-')}-{row.variant}"
-    color = panel_style.ablation_color(row.variant, reference=interval.is_reference)
+    color = panel_style.REFERENCE_COLOR if interval.is_reference else panel_style.ABLATION_COLORS[row.variant]
     if interval.ci_available:
         panel_style.draw_interval(ax, (interval.lower, interval.upper), y, color=color, identity=identity)
     else:
@@ -704,9 +693,6 @@ def render_forest(
     rows = select_rows(report, cohorts=cohorts)
     spec = _figure_spec(report, cohorts, column_groups)
     axes = _axis_segments(rows, cohorts, x_ranges)
-    output_root = validate_output_root(output_root, [])
-    if output_root.exists():
-        raise FileExistsError(f"Use a fresh output directory: {output_root}.")
     with mpl.rc_context():
         apply_panel_style()
         fig = plt.figure()

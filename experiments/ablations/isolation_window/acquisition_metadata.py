@@ -191,7 +191,7 @@ def finalize(output: Path) -> None:
     spectra = pd.read_csv(output / "source_offsets.csv", keep_default_na=False, float_precision="round_trip")
     keys = ["dataset", "metadata_project_name", "normalized_raw_name", "source_spec_idx"]
     joined = spectra.merge(raw, on=keys, how="left", validate="many_to_one", sort=False, indicator=True)
-    if not joined.pop("_merge").eq("both").all() or len(joined) != len(spectra):
+    if not joined.pop("_merge").eq("both").all():
         raise ValueError("Every spectrum-label entry requires recorded acquisition metadata.")
     if not joined[["dataset", "spec_idx"]].equals(spectra[["dataset", "spec_idx"]]):
         raise ValueError("Spectrum-label order changed while joining scan metadata.")

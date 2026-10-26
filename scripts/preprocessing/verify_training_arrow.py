@@ -57,7 +57,6 @@ _AUDIT_CONTEXT: _AuditContext | None = None
 
 def _fingerprint(path: Path, *, content_path: Path | None = None) -> dict[str, Any]:
     before = path.stat()
-    assert path.is_file()
     content = path if content_path is None else content_path
     content_before = content.stat()
     if content_before.st_size != before.st_size:
@@ -72,7 +71,6 @@ def _fingerprint(path: Path, *, content_path: Path | None = None) -> dict[str, A
     after = path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise ValueError(f"Input changed while fingerprinting: {path}")
-    assert after.st_size == before.st_size
     return {
         "path": str(path.resolve()),
         "size_bytes": after.st_size,
@@ -82,16 +80,12 @@ def _fingerprint(path: Path, *, content_path: Path | None = None) -> dict[str, A
 
 
 def _normalized(sequences: pa.Array) -> pa.Array:
-    assert pa.types.is_string(sequences.type) or pa.types.is_large_string(sequences.type)
-    assert sequences.null_count == 0
     return pc.replace_substring(pc.utf8_upper(pc.utf8_trim_whitespace(sequences)), pattern="L", replacement="I")
 
 
 def _require(condition: pa.Array, description: str) -> None:
-    assert pa.types.is_boolean(condition.type)
     if condition.null_count or not pc.all(condition).as_py():
         raise ValueError(description)
-    assert condition.null_count == 0
 
 
 def _read_evaluation(directory: Path) -> tuple[set[str], dict[str, Any]]:
@@ -139,7 +133,6 @@ def _load_exclusions(manifest: Path | None, directories: list[Path]) -> tuple[li
         sequences.update(additional)
         provenance["sources"].append(source)
     provenance["sequence_count"] = len(sequences)
-    assert all(sequence == sequence.upper().replace("L", "I") for sequence in sequences)
     assert len(sequences) <= sum(source["sequence_count"] for source in provenance["sources"])
     return sorted(sequences), provenance
 
@@ -170,9 +163,7 @@ def _initialize_auditor(
 def _initialize_auditor_from_file(
     exclusion_path: Path, max_length: int, max_charge: int, scratch_root: Path | None = None
 ) -> None:
-    assert exclusion_path.is_file()
     exclusions = json.loads(exclusion_path.read_text())
-    assert isinstance(exclusions, list)
     _initialize_auditor(exclusions, max_length, max_charge, scratch_root)
 
 
@@ -190,8 +181,6 @@ def _validate_modification_site(sequence: str, name: str, position: int) -> None
         raise ValueError(f"Residue-specific modification needs a residue site: {sequence!r}, {name!r}")
     elif (position == 0 and "N-term" not in location) or (position == -1 and "C-term" not in location):
         raise ValueError(f"Terminal modification/site mismatch: {sequence!r}, {name!r}, {position}")
-    assert position >= -1
-    assert position <= len(sequence)
 
 
 @lru_cache(maxsize=65536)
@@ -217,10 +206,9 @@ def _validate_modifications(sequence: str, mods: str, sites: str) -> None:
     encoded = context.alphabet.encode(sequence, mods, sites)
     if context.alphabet.unk_idx in encoded:
         raise ValueError(f"Unknown target token: {sequence!r}, {mods!r}")
-    if len(encoded) + 3 > context.max_length + 2:
+    if len(encoded) >= context.max_length:
         raise ValueError(f"Over-length training target: {sequence!r}, {mods!r}")
     assert len(encoded) == context.alphabet.encoded_length(sequence, mods, sites)
-    assert len(encoded) <= context.max_length - 1
 
 
 def _validate_spectrum_identity(batch: pa.RecordBatch) -> None:
@@ -245,8 +233,6 @@ def _validate_spectrum_identity(batch: pa.RecordBatch) -> None:
             raise ValueError("One source file has several encoded source IDs")
         if pc.count_distinct(distinct["source_id"]).as_py() != distinct.num_rows:
             raise ValueError("One encoded source ID identifies several source files")
-    assert len(indices) == batch.num_rows
-    assert indices.null_count == 0
 
 
 def _validate_precursors(batch: pa.RecordBatch, context: _AuditContext) -> None:
@@ -275,8 +261,6 @@ def _validate_precursors(batch: pa.RecordBatch, context: _AuditContext) -> None:
     for peptide, mods, sites in set(triples):
         if mods or sites:
             _validate_modifications(peptide, mods, sites)
-    assert batch.num_rows > 0
-    assert all(columns[name].null_count == 0 for name in columns)
 
 
 def _validate_peaks(batch: pa.RecordBatch) -> int:
@@ -303,8 +287,6 @@ def _validate_peaks(batch: pa.RecordBatch) -> int:
     n_aa = pc.take(batch.column("nAA"), pc.list_parent_indices(fields["mzs"]))
     valid_number = pc.and_(pc.greater_equal(numbers, 1), pc.less(numbers, n_aa))
     _require(pc.or_(unlabeled, valid_number), "Fragment number is outside the peptide cleavage range")
-    assert len(types) == len(charges)
-    assert len(types) == len(numbers)
     return int(pc.sum(pc.cast(pc.invert(unlabeled), pa.int64())).as_py() or 0)
 
 
@@ -331,8 +313,6 @@ def _audit_shard_content(path: Path, context: _AuditContext) -> dict[str, int]:
             rows += batch.num_rows
     if leakage:
         raise ValueError(f"Training/evaluation overlap in {path}: {leakage} spectra")
-    assert rows >= 0
-    assert leakage == 0
     return {"rows": rows, "labeled_peaks": labeled_peaks, "overlapping_spectra": leakage}
 
 
@@ -360,7 +340,6 @@ def _audit_shard(path: Path) -> dict[str, Any]:
             fingerprint = _fingerprint(path, content_path=local)
     if (before.st_size, before.st_mtime_ns) != (fingerprint["size_bytes"], fingerprint["mtime_ns"]):
         raise ValueError(f"Training shard changed during audit: {path}")
-    assert counts["overlapping_spectra"] == 0
     if context.scratch_root is not None:
         return {**fingerprint, **counts, "staging_seconds": staging_seconds}
     return {**fingerprint, **counts}
@@ -369,8 +348,6 @@ def _audit_shard(path: Path) -> dict[str, Any]:
 def _audit_shards(
     paths: list[Path], exclusions: list[str], config: DictConfig, workers: int, scratch_root: Path | None = None
 ) -> dict[str, Any]:
-    assert paths
-    assert workers > 0
     options = (exclusions, int(config.model.max_length), int(config.model.max_charge), scratch_root)
     receipts = []
     if workers == 1:
@@ -395,7 +372,6 @@ def _audit_shards(
                     futures = [executor.submit(_audit_shard, path) for path in group]
                     receipts.extend(future.result() for future in futures)
                     logger.info("Audited {}/{} training shards", len(receipts), len(paths))
-    assert len(receipts) == len(paths)
     return {
         "files": receipts,
         "rows": sum(item["rows"] for item in receipts),
@@ -405,7 +381,6 @@ def _audit_shards(
 
 
 def _baseline_configuration() -> DictConfig:
-    assert (REPOSITORY / "config/train.yaml").is_file()
     with initialize_config_dir(config_dir=str(REPOSITORY / "config"), version_base="1.3"):
         config = compose(
             config_name="train",
@@ -417,8 +392,6 @@ def _baseline_configuration() -> DictConfig:
 
 
 def _smoke_module(path: Path, config: DictConfig, batch_size: int, buffer_size: int) -> DeNovoDataModule:
-    assert batch_size > 0
-    assert buffer_size > 0
     preprocessing = PreprocessingConfig(
         **{
             name: config.preprocessing[name]
@@ -495,7 +468,6 @@ def _loader_smoke(
     finally:
         resumed_iterator._shutdown_workers()
     assert labeled > 0
-    assert len(expected) == 2
     return {
         "batches": max_batches,
         "batch_size": batch_size,
@@ -578,8 +550,6 @@ def main(  # noqa: PLR0913
     with receipt_path.open("x") as handle:
         json.dump(receipt, handle, indent=2)
         handle.write("\n")
-    assert receipt_path.is_file()
-    assert smoke["restart_batches_equal"] == 2
     logger.success("Training Arrow verification complete: {}", receipt_path)
 
 

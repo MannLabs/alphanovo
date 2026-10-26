@@ -154,7 +154,7 @@ class EncoderDecoderGenerationMixin:
         """
         past = model_kwargs.get("past_key_values")
         decode_direction = model_kwargs.get("decode_direction")
-        decoder = self._decoder_for_direction(decode_direction)
+        decoder = self.decoders[self.default_decoder_direction if decode_direction is None else decode_direction]
         step_mass_last = None
         if past is not None and past.get_seq_length() > 0:
             cum_mass = compute_cumulative_mass(input_ids, decoder.token_masses)

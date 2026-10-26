@@ -107,6 +107,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
 - Run saved inference configurations through `scripts.inference`; use analysis indexes only to locate evaluation outputs.
 - Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
+- Inline trivial lookups instead of wrapping them in helpers. Do not repeat validation already guaranteed earlier in the call path.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers. Do not document migration or reuse of old local experiment artifacts unless explicitly requested.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly. Specify inference decoder directions explicitly and reject `null` rather than inferring them from the model.

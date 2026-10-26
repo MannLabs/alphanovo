@@ -236,8 +236,6 @@ def _bootstrap_draws(pair: PairedDataset, replicates: int, seed: int) -> tuple[n
     for start in range(0, replicates, 32):
         stop = min(start + 32, replicates)
         weights = rng.multinomial(n_groups, probabilities, size=stop - start)
-        if not np.all(weights.sum(axis=1) == n_groups):
-            raise RuntimeError("Bootstrap did not retain the full observed cluster draw size.")
         sampled = _rate_array(weights @ counts, weights @ retained, weights @ correct)
         draws[start:stop] = sampled.reshape(stop - start, 2, 2, 3)
     return draws, n_groups
@@ -262,11 +260,10 @@ def paired_differences(pair: PairedDataset, *, replicates: int = 2000, seed: int
         ``(replicates, operating_points, modes, metrics)``. An undefined
         precision replicate invalidates its interval and is counted explicitly.
     """
-    _validate_pair(pair)
     if replicates < 2:
         raise ValueError("Require at least two bootstrap replicates.")
-    draws, n_groups = _bootstrap_draws(pair, replicates, seed)
     points = operating_points(pair)
+    draws, n_groups = _bootstrap_draws(pair, replicates, seed)
     rows = []
     for point_index, point_name in enumerate(OPERATING_POINTS):
         for metric_index, metric in enumerate(METRICS):

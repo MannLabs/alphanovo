@@ -44,24 +44,6 @@ SPECIES_MARKERS = {
 }
 
 
-def ablation_color(variant: str, *, reference: bool) -> str:
-    """Return a consistent component colour or black for a supplied baseline.
-
-    Parameters
-    ----------
-    variant : str
-        Declared ablation identifier.
-    reference : bool
-        Whether this estimate is the comparison's reference.
-
-    Returns
-    -------
-    str
-        Colour shared by the point, interval and caps across all cohorts.
-    """
-    return REFERENCE_COLOR if reference else ABLATION_COLORS[variant]
-
-
 def model_color(key: str) -> str:
     """Return the canonical benchmark colour for a model.
 
@@ -111,8 +93,6 @@ def draw_interval(ax: Axes, endpoints: tuple[float, float], y: float, *, color: 
         Unique row identifier retained in the vector exports.
     """
     lower, upper = endpoints
-    assert np.isfinite([lower, upper, y]).all()
-    assert lower <= upper
     (interval,) = ax.plot([lower, upper], [y, y], color=color, linewidth=plot_settings.linewidths["large"])
     interval.set_gid(f"interval-{identity}")
     (caps,) = ax.plot(
