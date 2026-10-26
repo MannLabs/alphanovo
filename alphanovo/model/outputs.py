@@ -68,10 +68,6 @@ class InferenceOutput(ModelOutput):
         """Validate tensor coordinate-system metadata."""
         if (self.logits is None) != (self.logits_decode_direction is None):
             raise ValueError("logits and logits_decode_direction must either both be set or both be None")
-        if self.logits_decode_direction is not None and self.logits_decode_direction not in DECODER_DIRECTIONS:
-            raise ValueError(
-                f"logits_decode_direction must be one of {DECODER_DIRECTIONS}, got {self.logits_decode_direction!r}"
-            )
         super().__post_init__()
 
     def to_cpu(self) -> Self:
