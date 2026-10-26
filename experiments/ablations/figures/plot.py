@@ -36,23 +36,15 @@ def render_analysis(path: Path, output_root: Path, plot_config: Path | None = No
     """
     report = json.loads(path.read_text())
     output_root = validate_output_root(output_root, [])
-    if output_root.exists():
-        raise FileExistsError(f"Use a fresh output directory: {output_root}.")
     configure_logging(output_root.parent / f"{output_root.name}-render.log")
     if "spec" in report:
-        if plot_config is not None:
-            raise ValueError("--plot-config applies to recall analyses only.")
         return beam_curve.render_beam_curve(report, output_root)
     if report["measure"] != peptide_recall.MEASURE:
         raise ValueError("Ablation figures require absolute peptide recall.")
     x_ranges = None
     if plot_config is not None:
         config = OmegaConf.to_container(OmegaConf.load(plot_config), resolve=True)
-        if not isinstance(config, dict) or set(config) != {"x_ranges"}:
-            raise ValueError("Recall plot configuration must contain only x_ranges.")
         x_ranges = config["x_ranges"]
-        if not isinstance(x_ranges, dict):
-            raise ValueError("x_ranges must map every displayed cohort to its visible ranges.")
     return render_forest(
         report,
         output_root,
@@ -64,9 +56,9 @@ def render_analysis(path: Path, output_root: Path, plot_config: Path | None = No
 
 @app.command()
 def render(
-    analysis: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    analysis: Annotated[Path, typer.Option()],
     output_root: Annotated[Path, typer.Option()],
-    plot_config: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+    plot_config: Annotated[Path | None, typer.Option()] = None,
 ) -> None:
     """Render an existing analysis as the canonical PDF and PNG figure.
 
@@ -85,9 +77,9 @@ def render(
 
 @app.command("recall")
 def refresh_recall(
-    study: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    study: Annotated[Path, typer.Option()],
     output_root: Annotated[Path, typer.Option()],
-    plot_config: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+    plot_config: Annotated[Path | None, typer.Option()] = None,
 ) -> None:
     """Compute absolute recall and render the absolute species figure.
 
@@ -108,7 +100,7 @@ def refresh_recall(
 
 @app.command("beam")
 def refresh_beam(
-    spec: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    spec: Annotated[Path, typer.Option()],
     output_root: Annotated[Path, typer.Option()],
 ) -> None:
     """Compute the declared beam curve and render its species figure.

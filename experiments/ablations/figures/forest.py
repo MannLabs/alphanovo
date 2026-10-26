@@ -100,7 +100,6 @@ class FigureSpec:
 
     cohorts: tuple[tuple[str, str], ...]
     column_groups: tuple[ColumnGroup, ...]
-    bootstrap_replicates: int
     bootstrap_sizes: tuple[int, ...]
     baselines: dict[str, tuple[float, ...]]
     direction_total_beams: int
@@ -127,25 +126,10 @@ class ForestLayout:
     group_height: float
 
 
-def _validate_comparison(parsed: dict, comparison: str, variants: tuple[str, ...], cohorts: tuple) -> None:
-    reference_variant = "pooled" if comparison == "decoder_direction" else "baseline"
-    expected = set(variants) | {reference_variant}
-    for panel, _ in cohorts:
-        supplied = set(parsed.get(panel, {}))
-        if supplied != expected:
-            raise ValueError(f"Unexpected or undeclared ablations for {comparison}, {panel}: {supplied ^ expected}.")
-        if not parsed[panel][reference_variant].is_reference:
-            raise ValueError("Each comparison requires its declared reference.")
-        if any(row.is_reference and variant != reference_variant for variant, row in parsed[panel].items()):
-            raise ValueError("A comparison must identify only its declared reference.")
-
-
 def _index_rows(report: dict) -> dict:
     records = defaultdict(list)
     for row in report["rows"]:
         records[row["comparison"]].append(row)
-    if set(records) != {block[0] for block in BLOCKS}:
-        raise ValueError("Supply the declared training, decoder-direction and beam-search comparisons.")
     parsed = {}
     for comparison, values in records.items():
         panels = defaultdict(dict)
@@ -156,14 +140,10 @@ def _index_rows(report: dict) -> dict:
 
 
 def _prepare_rows(report: dict, cohorts: tuple[tuple[str, str], ...]) -> tuple[list[DisplayRow], dict, tuple]:
-    if not cohorts or len({panel for panel, _ in cohorts}) != len(cohorts):
-        raise ValueError("Declare unique, nonempty cohort columns.")
     parsed = _index_rows(report)
     declared_training = {variant for panel in parsed["training"].values() for variant in panel}
     additions = tuple(variant for variant in ("peaks_200", "massive_deleaked") if variant in declared_training)
     direction_beams = report["direction_total_beams"]
-    if direction_beams not in (10, 20):
-        raise ValueError("Declare the measured direction beam budget.")
     blocks, selected = [], []
     for comparison, heading, base_annotation, base_variants in BLOCKS:
         variants = (*base_variants, *additions) if comparison == "training" else base_variants
@@ -171,7 +151,6 @@ def _prepare_rows(report: dict, cohorts: tuple[tuple[str, str], ...]) -> tuple[l
         if direction_beams == 20:
             annotation = "" if comparison == "beam_search" else "Baseline: 10 + 10 beams"
         blocks.append((comparison, heading, annotation, variants))
-        _validate_comparison(parsed[comparison], comparison, variants, cohorts)
         for variant in variants:
             intervals = tuple(parsed[comparison][panel][variant] for panel, _ in cohorts)
             label = "Baseline" if variant == "pooled" and direction_beams == 20 else LABELS[variant]
@@ -184,27 +163,9 @@ def _prepare_rows(report: dict, cohorts: tuple[tuple[str, str], ...]) -> tuple[l
 
 
 def _figure_spec(report: dict, parsed: dict, cohorts: tuple, groups: tuple) -> FigureSpec:
-    replicates = report["bootstrap"]["replicates"]
-    if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates < 2:
-        raise ValueError("Supply the actual positive bootstrap replicate count.")
-    sizes, baselines = [], {}
-    sources_by_panel = defaultdict(list)
-    for source in report["sources"]:
-        sources_by_panel[source["panel"]].append(source)
-    comparisons = set(parsed)
-    for panel, _ in cohorts:
-        sources = sources_by_panel[panel]
-        if len(sources) != len(comparisons) or {source["comparison"] for source in sources} != comparisons:
-            raise ValueError(f"Every comparison needs bootstrap metadata in {panel}.")
-        draw_sizes = {source["draw_size"] for source in sources}
-        if len(draw_sizes) != 1 or any(source["num_replicates"] != replicates for source in sources):
-            raise ValueError(f"Bootstrap sizes and replicate counts must agree across comparisons in {panel}.")
-        size = next(iter(draw_sizes))
-        counts = {row.n_groups for comparison in parsed.values() for row in comparison[panel].values()}
-        if counts != {size}:
-            raise ValueError(f"Bootstrap draws must retain the full observed backbone count in {panel}.")
-        sizes.append(size)
-    for comparison in comparisons:
+    sizes = tuple(parsed["training"][panel]["baseline"].n_groups for panel, _ in cohorts)
+    baselines = {}
+    for comparison in parsed:
         reference = "pooled" if comparison == "decoder_direction" else "baseline"
         baselines[comparison] = tuple(parsed[comparison][panel][reference].estimate for panel, _ in cohorts)
     if baselines["training"] != baselines["beam_search"]:
@@ -212,7 +173,7 @@ def _figure_spec(report: dict, parsed: dict, cohorts: tuple, groups: tuple) -> F
     direction_beams = report["direction_total_beams"]
     if direction_beams == 20 and baselines["training"] != baselines["decoder_direction"]:
         raise ValueError("Common-baseline direction rows require the same joint reference.")
-    return FigureSpec(cohorts, groups, replicates, tuple(sizes), baselines, direction_beams)
+    return FigureSpec(cohorts, groups, sizes, baselines, direction_beams)
 
 
 def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
@@ -228,15 +189,9 @@ def _axis_segments(rows: list[DisplayRow], cohorts: tuple, x_ranges: dict | None
         ticks, labels = _ticks([interval for row in rows for interval in row.intervals])
         segment = AxisSegment((float(ticks[0]), float(ticks[-1])), tuple(ticks), labels)
         return tuple((segment,) for _ in cohorts)
-    if set(x_ranges) != {panel for panel, _ in cohorts}:
-        raise ValueError("x_ranges must identify exactly the displayed cohorts.")
     columns = []
     for index, (panel, _) in enumerate(cohorts):
         ranges = np.asarray(x_ranges[panel], dtype=float)
-        if ranges.shape not in ((1, 2), (2, 2)):
-            raise ValueError(f"Declare one or two x ranges for {panel}.")
-        if not np.isfinite(ranges).all() or not (ranges >= 0).all() or not (ranges <= 100).all():
-            raise ValueError(f"Recall ranges must be finite percentages in {panel}.")
         if not (np.diff(ranges.ravel()) > 0).all():
             raise ValueError(f"Recall ranges must be increasing and separated in {panel}.")
         _validate_visible_intervals(rows, index, panel, ranges)
@@ -337,14 +292,9 @@ def _bands(
     return cursor, tuple(cursor - offset for offset in offsets), tuple(blocks)
 
 
-def _group_minimum(fig: Figure, groups: tuple[ColumnGroup, ...], n_columns: int, gap: float) -> float:
+def _group_minimum(fig: Figure, groups: tuple[ColumnGroup, ...], gap: float) -> float:
     if not groups:
         return 0.0
-    coverage = [index for group in groups for index in range(group.start, group.stop)]
-    if coverage != list(range(n_columns)) or any(
-        not group.label.strip() or not 0 <= group.start < group.stop <= n_columns for group in groups
-    ):
-        raise ValueError("Column headings must partition the ordered cohort columns exactly.")
     return max(
         (
             max(text_size(fig, word, plot_settings.axes["title_size"])[0] for word in group.label.split())
@@ -401,7 +351,7 @@ def _layout(
             for index, segments in enumerate(axes)
         ),
         *(size[0] for size in heading_sizes),
-        _group_minimum(fig, column_groups, len(cohorts), column_gap),
+        _group_minimum(fig, column_groups, column_gap),
     )
     required = (left + len(cohorts) * column_min + (len(cohorts) - 1) * column_gap + right) * 25.4 / 72
     widths = sorted(set(plot_settings.preset_sizes.values()))

@@ -3,7 +3,6 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from numbers import Integral
 
 import numpy as np
 from matplotlib.ticker import MaxNLocator
@@ -34,8 +33,6 @@ def _interval_values(record: Mapping) -> tuple[list[float], str, bool]:
     keys = ("recall_percent", "lower_percent", "upper_percent")
     values = [float(record[key]) for key in keys]
     status = str(record["status"])
-    if status not in {"estimable", "degenerate", "insufficient_units", "incomplete_support"}:
-        raise ValueError(f"Unknown interval status: {status!r}.")
     if not math.isfinite(values[0]):
         raise ValueError("Supply finite observed point estimates.")
     if status == "estimable" and (not all(math.isfinite(value) for value in values[1:]) or values[1] > values[2]):
@@ -48,29 +45,16 @@ def _interval_values(record: Mapping) -> tuple[list[float], str, bool]:
 
 def _rows(records: Sequence[Mapping]) -> list[IntervalRow]:
     rows = []
-    identities = set()
     for record in records:
         variant, panel = str(record["variant"]), str(record["panel"])
-        identity = (variant, panel)
-        if not variant or not panel or identity in identities:
-            raise ValueError("Each panel requires one uniquely named row per model.")
         values, status, is_reference = _interval_values(record)
         counts = [record[key] for key in ("n_spectra", "n_groups")]
-        if any(not isinstance(value, Integral) or isinstance(value, bool) or value <= 0 for value in counts):
-            raise ValueError("Supply positive integer spectrum and group counts.")
         label = record["label"]
-        if not label:
-            raise ValueError("Ablation labels must not be empty.")
         estimate, lower, upper = values
         n_spectra, n_groups = map(int, counts)
-        if n_groups > n_spectra:
-            raise ValueError("The backbone count cannot exceed the spectrum count.")
         rows.append(
             IntervalRow(variant, label, panel, estimate, lower, upper, status, n_spectra, n_groups, is_reference)
         )
-        identities.add(identity)
-    if not rows:
-        raise ValueError("No completed ablation intervals were supplied.")
     return rows
 
 

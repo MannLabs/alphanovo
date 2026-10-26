@@ -12,7 +12,7 @@ uv run --no-sync python -m experiments.ablations.figures.plot render \
 
 `recall` and `beam` calculate statistics before plotting. `render` uses saved estimates and intervals without recalculating statistics. Outputs contain the panel, analysis metadata and measured geometry in `layout.json`. Only complete comparisons with consistent spectrum and backbone denominators are plotted.
 
-For recall, `--plot-config` accepts a YAML file whose only setting is `x_ranges`. Its keys are the displayed cohort identifiers:
+For recall, `--plot-config` reads `x_ranges` from a YAML file. Its keys are the displayed cohort identifiers:
 
 - `Validation: Monodelphis domestica`
 - `Test: Phaeodactylum tricornutum`
