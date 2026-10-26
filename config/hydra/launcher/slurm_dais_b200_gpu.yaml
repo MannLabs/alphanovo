@@ -1,9 +1,8 @@
 # @package hydra.launcher
 _target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
 partition: gpu
-qos: g0008
-nodes: 1
-tasks_per_node: 8
+nodes: ${compute.num_nodes}
+tasks_per_node: ${compute.devices}
 cpus_per_task: 12
 mem_gb: 512
 timeout_min: 1440
@@ -13,7 +12,7 @@ array_parallelism: 1
 max_num_timeout: 0
 signal_delay_s: 120
 additional_parameters:
-  gres: gpu:b200:8
+  gres: gpu:b200:${compute.devices}
   no-requeue: true
 srun_args:
   - --gpu-bind=none

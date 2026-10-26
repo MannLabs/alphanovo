@@ -1,8 +1,4 @@
 # @package _global_
-defaults:
-  - override /hydra/launcher: slurm_dais_b200_gpudev
-  - _self_
-
 data:
   hf_streaming:
     shuffle_buffer_size: 1024
@@ -33,7 +29,6 @@ debug:
   limit_val_batches: 2
 
 logs:
-  prefix: ./logs/ablations/training/smoke/quick
   level: INFO
   log_every_n_steps: 1
   wandb:

@@ -13,16 +13,18 @@ The C-to-N training variant selects `c_to_n` and uses that decoder's validation
 loss through `model.default_decoder_direction=c_to_n`.
 
 Run from the repository root. Preview a configuration by replacing `--multirun`
-with `--cfg job --resolve`. Submit a smoke for the selected variant through
-Hydra/Submitit:
+with `--cfg job --resolve`. Submit a four-step, two-GPU check for the selected
+variant through Hydra/Submitit:
 
 ```bash
 uv run --no-sync python -m scripts.train --multirun \
-  +ablations/training=rope_off +ablations/training/smoke=quick \
+  +ablations/training=rope_off +ablations/training/full=reference \
+  +debug@_global_=training hydra.launcher.partition=gpudev hydra.launcher.qos=null \
+  hydra.launcher.mem_gb=64 hydra.launcher.timeout_min=15 \
   "hydra.sweep.dir=$PWD/logs/ablations/smoke" 'hydra.sweep.subdir=${ablation.name}'
 ```
 
-Check the smoke's training loss and decoded validation metrics in its CSV logs
+Check the short run's training loss and decoded validation metrics in its CSV logs
 before submitting the full training run:
 
 ```bash
@@ -40,8 +42,9 @@ uv run --no-sync python -m scripts.train --multirun \
   "hydra.sweep.dir=$PWD/logs/ablations/training" 'hydra.sweep.subdir=${ablation.name}'
 ```
 
-Smoke the same variants first by replacing `+ablations/training/full=reference`
-with `+ablations/training/smoke=quick` and using the smoke output directory.
+Check the same variants first by appending `+debug@_global_=training` after the
+experiment presets and adding the `gpudev`, QoS, 64 GB and 15-minute overrides
+shown above. Use a separate output directory for the short runs.
 Choose fresh output directories when repeating these commands.
 
 Hydra/Submitit saves resolved configurations, logs and checkpoints per run.
@@ -61,5 +64,6 @@ uv run --no-sync python -m scripts.train --multirun \
   "hydra.sweep.dir=$PWD/logs/ablations/massive-training" 'hydra.sweep.subdir=${ablation.name}'
 ```
 
-For a MASSIVE smoke, add `+ablations/training/smoke=quick` and select a separate
-smoke output directory; its variant subdirectory is `massive_baseline`.
+For a short MASSIVE check, append `+debug@_global_=training` after
+`+ablations/training/full=massive` and use the same launcher overrides shown above.
+Select a separate output directory; its variant subdirectory is `massive_baseline`.

@@ -21,10 +21,10 @@ precursor metadata, decoder selection and beam budgets across peptide regimes.
 beam budgets; validation and test datasets are separate comparisons.
 
 Launch studies directly through Hydra/Submitit from the repository root. Follow
-the [training commands](training/README.md) to smoke and train selected
+the [training commands](training/README.md) to check a short run and train selected
 variants, then the [inference commands](inference/README.md) to prepare and submit
 saved evaluation configurations. Supply checkpoint/dataset paths in an
 [input YAML](inference/species_panel.yaml) and cohorts/bootstrap settings in a
-figure study. Keep the checkout unchanged while its jobs run.
+figure study.
 
 See [isolation-window analysis](isolation_window/README.md) for the metadata comparison.
