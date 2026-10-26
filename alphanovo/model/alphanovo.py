@@ -513,7 +513,8 @@ class AlphaNovo(
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
-        dec = self.decoders[self.default_decoder_direction if decode_direction is None else decode_direction](
+        decoder = self.decoder if decode_direction is None else self.decoders[decode_direction]
+        dec = decoder(
             input_ids,
             precursors,
             memory,
