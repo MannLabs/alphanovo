@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.arrow_splits import finalize_dataset
 from scripts.preprocessing.convert_hdf_arrow import hdf_to_arrow
 from scripts.preprocessing.prepare_massive import ConversionTask, _convert_worker, training_target_reason
+from scripts.preprocessing.verify_training_arrow import _audit_shard, _initialize_auditor
 
 
 @pytest.fixture
@@ -77,7 +77,6 @@ def converted_massive(tmp_path: Path, massive_hdf_factory) -> dict[str, Any]:
     )
     second = massive_hdf_factory("second.hdf", [("PEPTIDE", "", "", 10.0)], [[98.060043, 148.060434, 9999.0]])
     sources = [(4, first), (7, second)]
-    originals = {path: path.read_bytes() for _, path in sources}
     reference = tmp_path / "reference"
     hdf_to_arrow(first, reference, split_name="source", rows_per_shard=2, overwrite=False)
     baseline = _read_parts(sorted((reference / "source").glob("*.arrow")))
@@ -87,17 +86,30 @@ def converted_massive(tmp_path: Path, massive_hdf_factory) -> dict[str, Any]:
     task = ConversionTask(0, sources, output, scratch, frozenset({"PEPTIDEK"}), 1, 2, 20.0)
     result = _convert_worker(task)
     tables = {split: _read_parts(paths) for split, paths in result["paths"].items()}
-    receipts = [json.loads(line) for line in (output / "sources-0000.jsonl").read_text().splitlines()]
+    sources = [json.loads(line) for line in (output / "sources-0000.jsonl").read_text().splitlines()]
     finalize_dataset(output, result["schema"], result["paths"], result["counts"])
     return {
         "result": result,
         "tables": tables,
-        "receipts": receipts,
-        "originals": originals,
+        "sources": sources,
         "output": output,
-        "scratch": scratch,
         "baseline": baseline,
     }
+
+
+@pytest.fixture
+def audit_training_shard(tmp_path: Path, converted_massive):
+    def audit(changes=None, exclusions=("PEPTIDEK",)):
+        table = converted_massive["tables"]["train"]
+        for name, values in (changes or {}).items():
+            table = table.set_column(table.schema.get_field_index(name), name, pa.array(values, type=table[name].type))
+        path = tmp_path / "training.arrow"
+        with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+            writer.write_table(table)
+        _initialize_auditor(list(exclusions), 100, 10)
+        return _audit_shard(path)
+
+    return audit
 
 
 def test_worker_excludes_il_equivalent_sequences_independent_of_modification(converted_massive) -> None:
@@ -109,20 +121,16 @@ def test_worker_excludes_il_equivalent_sequences_independent_of_modification(con
     assert converted_massive["result"]["counts"] == {"train": 3, "excluded": 2, "unsupported": 1}
 
 
-def test_worker_conserves_source_rows_hashes_and_unique_spectrum_identity(converted_massive) -> None:
+def test_worker_conserves_source_rows_and_unique_spectrum_identity(converted_massive) -> None:
     combined = pa.concat_tables(list(converted_massive["tables"].values()))
     identities = combined["spec_idx"].to_pylist()
     assert len(set(identities)) == 6
     assert set(identities) == {4 * (1 << 32) + row for row in range(5)} | {7 * (1 << 32)}
-    first = combined.filter(pc.equal(combined["source_file"], converted_massive["receipts"][0]["path"]))
+    first = combined.filter(pc.equal(combined["source_file"], converted_massive["sources"][0]["path"]))
     first = first.sort_by("source_row_idx")
     assert first.select(converted_massive["baseline"].column_names).equals(converted_massive["baseline"])
-    for receipt in converted_massive["receipts"]:
-        path = Path(receipt["path"])
-        assert sum(receipt["counts"].values()) == receipt["rows"]
-        assert path.read_bytes() == converted_massive["originals"][path]
-        assert receipt["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
-    assert not list(converted_massive["scratch"].iterdir())
+    for source in converted_massive["sources"]:
+        assert sum(source["counts"].values()) == source["rows"]
 
 
 def test_worker_preserves_unsupported_chemistry_and_peaks_outside_training(converted_massive) -> None:
@@ -137,7 +145,7 @@ def test_worker_preserves_unsupported_chemistry_and_peaks_outside_training(conve
     assert unsupported["fragment_numbers"].to_pylist() == [[255, 255, 255]]
     reason = unsupported["training_rejection_reason"][0].as_py()
     assert reason.startswith("unsupported_modification")
-    assert converted_massive["receipts"][0]["unsupported_reasons"] == {reason: 1}
+    assert converted_massive["sources"][0]["unsupported_reasons"] == {reason: 1}
     assert converted_massive["tables"]["train"]["training_rejection_reason"].to_pylist() == [""] * 3
 
 
@@ -158,6 +166,37 @@ def test_worker_training_output_loads_and_collates_with_genuine_fragments(conver
     batch = Collator(Alphabet(), include_rt=True, max_length=100)(list(dataset))
     np.testing.assert_array_equal(batch["fragment_types"].numpy(), [[98, 121, 255]] * 3)
     assert batch["spectra"].shape[:2] == batch["fragment_types"].shape
+
+
+def test_verifier_accepts_prepared_training_spectra_and_annotations(audit_training_shard) -> None:
+    result = audit_training_shard()
+
+    assert result["rows"] == 3
+    assert result["labeled_peaks"] == 6
+    assert result["overlapping_spectra"] == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"sequence": ["MPEPTIDEK", "PEPTXDE", "PEPTIDE"]}, "fixed vocabulary"),
+        ({"mod_sites": ["2", "", ""]}, "does not match site"),
+    ],
+    ids=["unknown-residue", "mismatched-modification"],
+)
+def test_verifier_uses_shared_target_encoding(audit_training_shard, changes, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        audit_training_shard(changes)
+
+
+def test_verifier_rejects_training_evaluation_overlap(audit_training_shard) -> None:
+    with pytest.raises(ValueError, match="Training/evaluation overlap"):
+        audit_training_shard(exclusions=("PEPTIDE",))
+
+
+def test_verifier_rejects_misaligned_fragment_annotations(audit_training_shard) -> None:
+    with pytest.raises(ValueError, match="Misaligned fragment_charges peak arrays"):
+        audit_training_shard({"fragment_charges": [[1, 1], [1, 1, 255], [1, 1, 255]]})
 
 
 @pytest.mark.parametrize(

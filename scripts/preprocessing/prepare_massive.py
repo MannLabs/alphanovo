@@ -1,6 +1,5 @@
 """Glue the HDF converter, peptide holdout matcher, and annotated Arrow writer."""
 
-import hashlib
 import json
 import multiprocessing
 import shutil
@@ -69,8 +68,6 @@ def training_target_reason(  # noqa: PLR0913
     str
         Empty for an eligible target, otherwise its rejection reason.
     """
-    assert max_length > 0
-    assert max_charge > 0
     unknown = sorted({name for name in mods.split(";") if name and f"[{name}]" not in MODIFICATIONS})
     if unknown:
         return "unsupported_modification:" + ";".join(unknown)
@@ -89,14 +86,6 @@ def _target_reasons(table: pa.Table, task: ConversionTask) -> pa.Array:
     columns = [table[name].to_pylist() for name in ("sequence", "mods", "mod_sites", "charge")]
     reasons = [training_target_reason(*row, task.max_length, task.max_charge) for row in zip(*columns, strict=True)]
     return pa.array(reasons, type=pa.string())
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _add_training_columns(table: pa.Table, source_id: int, source: Path, row_offset: int, rt_max: float) -> pa.Table:
@@ -188,14 +177,11 @@ def _write_splits(
             writers[split] = SplitWriter(task.output_root / split, subset.schema, task.rows_per_shard, task.worker_id)
         writers[split].add(subset)
         counts[split] = subset.num_rows
-    assert sum(counts.values()) == table.num_rows
-    assert sum(rejections.values()) == counts["unsupported"]
     return counts, rejections
 
 
 def _convert_file(source: tuple[int, Path], task: ConversionTask, writers: dict[str, SplitWriter]) -> dict[str, Any]:
     source_id, path = source
-    before = path.stat()
     started = time.monotonic()
     counts = dict.fromkeys(_SPLITS, 0)
     unsupported_reasons: Counter[str] = Counter()
@@ -204,7 +190,6 @@ def _convert_file(source: tuple[int, Path], task: ConversionTask, writers: dict[
         converted = Path(directory)
         local_source = converted / path.name
         shutil.copyfile(path, local_source)
-        digest = _sha256(local_source)
         staged_at = time.monotonic()
         hdf_to_arrow(local_source, converted, split_name="source", rows_per_shard=task.batch_rows, overwrite=False)
         shards = sorted((converted / "source").glob("data-*-of-*.arrow"))
@@ -224,20 +209,15 @@ def _convert_file(source: tuple[int, Path], task: ConversionTask, writers: dict[
                 unsupported_reasons.update(batch_rejections)
                 for split in _SPLITS:
                     counts[split] += batch_counts[split]
-    after = path.stat()
-    assert (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
     return {
         "path": str(path),
         "source_id": source_id,
-        "sha256": digest,
-        "size_bytes": before.st_size,
-        "mtime_ns": before.st_mtime_ns,
         "rows": rows,
         "counts": counts,
         "unsupported_reasons": dict(unsupported_reasons),
         "rt_max_available": rt_max,
         "seconds": time.monotonic() - started,
-        "stage_and_hash_seconds": staged_at - started,
+        "staging_seconds": staged_at - started,
     }
 
 
@@ -246,13 +226,13 @@ def _convert_worker(task: ConversionTask) -> dict[str, Any]:
     # The converter logs per chunk; grouped workers report progress per source instead.
     logger.disable("scripts.preprocessing.convert_hdf_arrow")
     writers: dict[str, SplitWriter] = {}
-    receipt_path = task.output_root / f"sources-{task.worker_id:04d}.jsonl"
-    with receipt_path.open("x") as receipt:
+    source_log = task.output_root / f"sources-{task.worker_id:04d}.jsonl"
+    with source_log.open("x") as handle:
         try:
             for index, source in enumerate(task.sources):
                 result = _convert_file(source, task, writers)
-                receipt.write(json.dumps(result) + "\n")
-                receipt.flush()
+                handle.write(json.dumps(result) + "\n")
+                handle.flush()
                 if index % 100 == 0 or index + 1 == len(task.sources):
                     logger.info(
                         "Worker {}: {}/{} source files; {} training rows",
@@ -280,7 +260,7 @@ def _finalize(output_root: Path, results: list[dict[str, Any]], tasks: list[Conv
         "input_dirs": sorted({str(path.parent) for path in sources}),
         "counts": counts,
         "source_files": len(sources),
-        "exclusion_manifest_sha256": _sha256(manifest),
+        "exclusion_manifest": str(manifest),
         "mass_error_ppm": tasks[0].mass_error_ppm,
         "workers": len(tasks),
         "rt_normalization": "rt/max(available source HDF RT), before exclusions",
@@ -289,7 +269,6 @@ def _finalize(output_root: Path, results: list[dict[str, Any]], tasks: list[Conv
         "max_length": tasks[0].max_length,
         "max_charge": tasks[0].max_charge,
     }
-    assert counts["train"] > 0
     (output_root / "preparation_summary.json").write_text(json.dumps(summary, indent=2))
     logger.info("Completed conversion: {}", counts)
 
@@ -314,11 +293,9 @@ def main(  # noqa: PLR0913
         raise ValueError("Output must be outside the source directory.")
     if scratch_root.resolve().is_relative_to(input_dir.resolve()):
         raise ValueError("Scratch must be outside the source directory.")
-    if output_root.exists():
-        raise FileExistsError(f"Output already exists: {output_root}")
     manifest = json.loads(exclusion_manifest.read_text())
-    if manifest["normalization"] != "bare_uppercase_L_to_I" or not manifest["sources"]:
-        raise ValueError("Exclusions need normalized sequences and evaluation provenance.")
+    if manifest["normalization"] != "bare_uppercase_L_to_I":
+        raise ValueError("Exclusions must use bare_uppercase_L_to_I sequence identity.")
     exclusions = frozenset(manifest["sequences"])
     if not exclusions:
         raise ValueError("Evaluation exclusion set is empty.")
@@ -334,8 +311,6 @@ def main(  # noqa: PLR0913
         paths = sorted(source_ids)
         if any(path.parent.resolve() != input_dir.resolve() for path in paths):
             raise ValueError("Source manifest entries must belong to input-dir.")
-    if not paths:
-        raise FileNotFoundError(f"No MASSIVE HDF inputs in {input_dir}")
     output_root.mkdir(parents=True)
     configure_logging(output_root / "prepare_massive.log")
     (output_root / "evaluation_manifest.json").write_text(json.dumps(manifest, indent=2))

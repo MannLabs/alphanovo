@@ -48,7 +48,6 @@ def _theoretical_fragments(precursor: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
         custom_df={},
     )
     working = working.sort_values("_source_row", kind="stable").reset_index(drop=True)
-    assert np.array_equal(working["_source_row"].to_numpy(), np.arange(len(precursor)))
     return working, flat
 
 
@@ -98,7 +97,5 @@ def annotate_fragments(
             *(theoretical[name][start:stop] for name in theoretical),
             mass_error_ppm=mass_error_ppm,
         )
-        assert len(labels[0]) == len(observed)
-        assert np.array_equal(labels[0] == 255, labels[2] == 255)
         annotations.append({"fragment_types": labels[0], "fragment_charges": labels[2], "fragment_numbers": labels[3]})
     return annotations

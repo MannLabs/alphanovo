@@ -2,13 +2,12 @@ MASSIVE preparation reuses `convert_hdf_arrow.hdf_to_arrow`, the sequence holdou
 matcher from `filter_annotate_split`, and the shared Arrow split writer. The
 glue adds globally unique spectrum IDs, retention-time normalization, and genuine
 MetaPTCM fragment annotations for the current training baseline.
-Each HDF is copied once into the private scratch directory; hashing and HDF
-conversion then use that copy while receipts retain the original source identity.
+Each HDF is copied once into the private scratch directory for conversion.
+Source paths, row counts and conversion timing are recorded alongside the output.
 Use the node's NVMe-backed `/scratch` rather than its smaller `/tmp`.
 
-Export an exclusion manifest from the exact evaluation Arrow inputs. It must
-contain `normalization: bare_uppercase_L_to_I`, a sorted `sequences` union, and
-`sources` with input paths, roles, row counts and file fingerprints. Peptide
+Export an exclusion manifest from the exact evaluation Arrow inputs with
+`normalization: bare_uppercase_L_to_I` and a sorted `sequences` union. Peptide
 identity ignores modifications and treats I/L as equivalent. Evaluation inputs
 remain fixed; overlapping MASSIVE rows are retained in `excluded/`.
 Other rows that cannot fit the current vocabulary, encoded length or charge
@@ -33,13 +32,12 @@ uv run python scripts/preprocessing/verify_training_arrow.py \
   --workers "$SLURM_CPUS_PER_TASK"
 ```
 
-Use a bounded `--max-source-files` pilot first. Full submissions must depend on
-successful pilot verification. Large conversions can supply disjoint
+Use `--max-source-files` for a small pilot. Large conversions can supply disjoint
 `--source-manifest` files containing `{source_id, path}` records; source IDs must
 be unique across all groups. Finalize combined group shards with the existing
 `finalize_dataset` helper, then verify the complete dataset.
 For wide worker pools, stage the uv-managed Python runtime, environment and
-frozen producer code on NVMe too. This avoids hundreds of workers importing
+code on NVMe too. This avoids hundreds of workers importing
 the same files from GPFS. Keep BLAS, OpenMP and Numba threads at one per worker,
 and match worker count to the CPUs actually exposed by SLURM.
 Set `TQDM_DISABLE=1` for grouped conversions. Keep verbose stderr on NVMe and
