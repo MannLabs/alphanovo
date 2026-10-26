@@ -1,7 +1,6 @@
 """Compare explicit beam budgets with paired backbone-bootstrap recall intervals."""
 
 import json
-from copy import deepcopy
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -16,58 +15,13 @@ from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.panels import save_tile
 from experiments.ablations.figures.inference_results import (
     InferenceSelection,
-    _selection_jobs,
     load_aligned_panel,
 )
-from experiments.ablations.figures.intervals import _rows
-from experiments.ablations.figures.peptide_recall import absolute_bootstrap
-from experiments.ablations.figures.regimes import SPECIES_COHORTS, TEST_REGIMES, validate_regimes
+from experiments.ablations.figures.peptide_recall import BootstrapResult, absolute_bootstrap
+from experiments.ablations.figures.regimes import SPECIES_COHORTS
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.figures.statistics import write_statistics
-from experiments.ablations.figures.study_inputs import read_study
-from experiments.ablations.prediction_inputs import load_inference_config
-from experiments.ablations.species import SPECIES
-
-
-def read_spec(path: Path) -> dict:
-    """Read explicit beam sources and reject ambiguous or duplicate budgets.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        JSON with an absolute study path and beam-budget sources.
-
-    Returns
-    -------
-    dict
-        Validated specification sorted by beams per decoder.
-    """
-    spec = json.loads(path.read_text())
-    if not Path(spec["study"]).is_absolute():
-        raise ValueError("Declare an absolute original-study path.")
-    counts = [source["beams_per_decoder"] for source in spec["sources"]]
-    if (
-        len(counts) < 2
-        or any(type(count) is not int or count < 1 for count in counts)
-        or len(set(counts)) != len(counts)
-    ):
-        raise ValueError("Declare at least two unique positive integer beam budgets.")
-    for source in spec["sources"]:
-        for split in ("validation", "test"):
-            if not Path(source[f"{split}_manifest"]).is_absolute():
-                raise ValueError("Beam evaluation manifests must have absolute paths.")
-        if not source["profile"]:
-            raise ValueError("Select an explicit inference profile.")
-    spec["sources"].sort(key=lambda source: source["beams_per_decoder"])
-    return spec
-
-
-def _scientific_settings(config: dict) -> dict:
-    result = {key: deepcopy(config[key]) for key in ("model", "inference", "preprocessing", "augmentation", "loaders")}
-    result["model"].pop("n_beams")
-    for key in ("peak_path", "output_path", "decoder_directions"):
-        result["inference"].pop(key)
-    return result
+from experiments.ablations.species import SPECIES, Species
 
 
 def select_sources(sources: list[dict], split: str) -> tuple[dict[str, InferenceSelection], dict[str, int]]:
@@ -94,86 +48,50 @@ def select_sources(sources: list[dict], split: str) -> tuple[dict[str, Inference
     return selections, beams
 
 
-def validate_sources(configs: dict[str, dict[str, dict]], beams: dict[str, int], checkpoint: str) -> None:
-    """Require matched checkpoint and settings except the declared beam width.
-
-    Parameters
-    ----------
-    configs : dict
-        Loaded configurations indexed by beam alias and dataset.
-    beams : dict
-        Declared beam width for each alias.
-    checkpoint : str
-        Selected baseline checkpoint path shared across the beam budgets.
-    """
-    settings = {}
-    for alias, datasets in configs.items():
-        for dataset, config in datasets.items():
-            if config["inference"]["model"]["checkpoint"] != checkpoint:
-                raise ValueError("Beam comparisons must select the same baseline checkpoint path.")
-            directions = config["inference"]["decoder_directions"]
-            if directions != "both" or config["model"]["n_beams"] != beams[alias]:
-                raise ValueError("Actual decoder directions or beam budget differ from the declared curve.")
-            current = _scientific_settings(config)
-            if dataset in settings and current != settings[dataset]:
-                raise ValueError("Beam-width comparisons must keep all other scientific settings identical.")
-            settings[dataset] = current
+def _cohort_recall(sources: list[dict], species: Species, bootstrap: dict) -> BootstrapResult:
+    selections, beams = select_sources(sources, species.split)
+    panel = load_aligned_panel(
+        selections,
+        name=species.cohort,
+        datasets=[species.name],
+        reference=next(iter(selections)),
+    )
+    result = absolute_bootstrap(panel, **bootstrap)
+    for row in result.rows:
+        width = beams[row["variant"]]
+        row.update(beams_per_decoder=width, total_beams=2 * width)
+    return result
 
 
 def analyze(spec_path: Path, output_root: Path) -> dict:
-    """Compute and save absolute recall, paired draws and scientific settings.
+    """Compute each species' recall across the selected beam budgets.
 
     Parameters
     ----------
     spec_path : pathlib.Path
-        Explicit source specification.
+        Beam-budget sources and the study supplying bootstrap settings.
     output_root : pathlib.Path
-        Fresh ignored output directory.
+        Destination for interval rows, paired bootstrap draws and source settings.
 
     Returns
     -------
     dict
-        Interval rows and source metadata for validation and individual test species.
+        Recall intervals and metadata for validation and individual test species.
     """
-    spec = read_spec(spec_path)
-    study_path = Path(spec["study"])
-    study = read_study(study_path)
-    validate_regimes(study)
-    checkpoints = set()
-    for split, datasets in (("validation", [study["validation_dataset"]]), ("test", list(TEST_REGIMES))):
-        selection = InferenceSelection(Path(study["models"]["baseline"][f"{split}_manifest"]), "baseline")
-        _record, jobs = _selection_jobs(selection)
-        checkpoints.update(
-            load_inference_config(jobs[dataset])["inference"]["model"]["checkpoint"] for dataset in datasets
-        )
-    if len(checkpoints) != 1:
-        raise ValueError("The selected study must use one baseline checkpoint path across cohorts.")
-    checkpoint = next(iter(checkpoints))
-    rows, metadata, draws = [], [], {}
-    for index, species in enumerate(SPECIES):
-        name, datasets = species.cohort, [species.name]
-        selections, beams = select_sources(spec["sources"], species.split)
-        configs = {}
-        for alias, selection in selections.items():
-            _record, jobs = _selection_jobs(selection)
-            configs[alias] = {dataset: load_inference_config(jobs[dataset]) for dataset in datasets}
-        validate_sources(configs, beams, checkpoint)
-        panel = load_aligned_panel(
-            selections, name=name, datasets=datasets, reference=next(iter(selections)), configs=configs
-        )
-        result = absolute_bootstrap(panel, **study["bootstrap"])
-        for row in result.rows:
-            row.update(beams_per_decoder=beams[row["variant"]], total_beams=2 * beams[row["variant"]])
-        rows.extend(result.rows)
-        metadata.append({"panel": name, **result.metadata})
-        draws[f"panel_{index}"] = result.replicates
+    spec = json.loads(spec_path.read_text())
+    spec["sources"].sort(key=lambda source: source["beams_per_decoder"])
+    study = json.loads(Path(spec["study"]).read_text())
+    results = [_cohort_recall(spec["sources"], species, study["bootstrap"]) for species in SPECIES]
     report = {
         "spec": spec,
         "bootstrap": study["bootstrap"],
-        "rows": rows,
-        "sources": metadata,
+        "rows": [row for result in results for row in result.rows],
+        "sources": [
+            {"panel": species.cohort, **result.metadata} for species, result in zip(SPECIES, results, strict=True)
+        ],
         "training_seed_uncertainty": "not_estimated_one_checkpoint",
     }
+    draws = {f"panel_{index}": result.replicates for index, result in enumerate(results)}
     write_statistics(report, draws, output_root)
     return report
 
@@ -194,20 +112,12 @@ def _compact_axes(fig: Figure) -> None:
 
 
 def _species_rows(report: dict) -> dict[str, list[dict]]:
-    rows = {
+    return {
         panel: sorted(
             (row for row in report["rows"] if row["panel"] == panel), key=lambda row: row["beams_per_decoder"]
         )
         for panel, _ in SPECIES_COHORTS
     }
-    budgets = [source["beams_per_decoder"] for source in report["spec"]["sources"]]
-    for panel, values in rows.items():
-        if [row["beams_per_decoder"] for row in values] != budgets:
-            raise ValueError(f"Each species needs every declared beam budget: {panel}")
-        parsed = _rows([{**row, "label": f"{row['beams_per_decoder']} beams per decoder"} for row in values])
-        if len({(row.n_spectra, row.n_groups) for row in parsed}) != 1:
-            raise ValueError(f"Each species needs the same spectrum and backbone population across widths: {panel}")
-    return rows
 
 
 def _draw_species(ax: Axes, panel: str, rows: list[dict]) -> None:

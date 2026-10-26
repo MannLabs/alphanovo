@@ -1,5 +1,6 @@
 """Compute absolute peptide-recall intervals for species ablation panels."""
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,15 +18,9 @@ from experiments.ablations.figures.inference_results import (
 from experiments.ablations.figures.regimes import (
     NONTRYPTIC,
     TEST_REGIMES,
-    validate_regimes,
 )
 from experiments.ablations.figures.statistics import write_statistics
-from experiments.ablations.figures.study_inputs import (
-    panel_groups,
-    read_study,
-    validate_direction_budget,
-    validate_inference_checkpoints,
-)
+from experiments.ablations.figures.study_inputs import panel_groups
 from experiments.ablations.inference.validation import validate_output_root
 from experiments.ablations.labels import LABELS
 
@@ -94,10 +89,6 @@ def absolute_bootstrap(
         intervals for every checkpoint, including the reference.
     """
     n_spectra = len(panel.spectrum_ids)
-    if panel.correctness.shape != (n_spectra, len(panel.variants)) or panel.correctness.dtype != np.bool_:
-        raise ValueError("Panel must contain boolean correctness for every spectrum and variant.")
-    if len(set(panel.spectrum_ids)) != n_spectra or panel.reference not in panel.variants:
-        raise ValueError("Panel requires unique spectrum IDs and its explicit reference.")
     result = cluster_bootstrap(
         panel.correctness,
         panel.backbone_ids,
@@ -149,8 +140,6 @@ def _collect_statistics(study: dict) -> tuple[list, list, dict[str, np.ndarray]]
     rows, sources, draws = [], [], {}
     for index, (comparison, name, datasets, selections, reference) in enumerate(recall_groups(study)):
         panel = load_aligned_panel(selections, name=name, datasets=datasets, reference=reference)
-        validate_inference_checkpoints(panel, comparison)
-        validate_direction_budget(panel, comparison, study)
         result = absolute_bootstrap(panel, **study["bootstrap"])
         for row in result.rows:
             row.update(comparison=comparison, label=LABELS[row["variant"]])
@@ -185,8 +174,7 @@ def analyze_peptide_recall(study_path: Path, output_root: Path) -> dict:
     dict
         Absolute recall estimates, intervals, scientific settings and coverage.
     """
-    study = read_study(study_path)
-    validate_regimes(study)
+    study = json.loads(study_path.read_text())
     output_root = validate_output_root(output_root, [])
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "recall.log")

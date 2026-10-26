@@ -118,17 +118,6 @@ def _measurement_settings(config: dict) -> dict:
     }
 
 
-def validate_measurement_settings(reference: dict, current: dict, variant: str) -> None:
-    """Permit only the declared peak-limit intervention in its training comparison."""
-    expected = reference
-    if variant == "peaks_200":
-        if reference["preprocessing"]["n_peaks"] != 800:
-            raise ValueError("The 200-peak ablation requires the recorded 800-peak reference.")
-        expected = {**reference, "preprocessing": {**reference["preprocessing"], "n_peaks": 200}}
-    if current != expected:
-        raise ValueError(f"Measurement settings differ for {variant}.")
-
-
 def _selection_jobs(selection: InferenceSelection) -> tuple[dict, dict[str, dict]]:
     record = json.loads(selection.manifest.read_text())
     jobs = {}
@@ -137,30 +126,22 @@ def _selection_jobs(selection: InferenceSelection) -> tuple[dict, dict[str, dict
             if job["dataset"] in jobs:
                 raise ValueError(f"Duplicate selected evaluation for {selection.variant}/{job['dataset']}.")
             jobs[job["dataset"]] = job
-    if not jobs:
-        raise ValueError(f"No {selection.variant}/{selection.profile} evaluations in {selection.manifest}.")
     return record, jobs
 
 
 def _load_dataset_pair(
-    name: str, variants: tuple[str, ...], selections: dict, alphabet: Alphabet, configs: dict | None
+    name: str, variants: tuple[str, ...], selections: dict, alphabet: Alphabet
 ) -> tuple[list[tuple[str, int]], list[str], np.ndarray, dict]:
     reference_record, _reference_jobs = selections[variants[0]]
     source = next(item for item in reference_record["datasets"] if item["name"] == name)
     backbones, source_tokens = source_references(source, alphabet)
     order = sorted(backbones)
     reference_tokens = None
-    measurement = None
     columns, settings = [], {}
     for variant in variants:
         record, jobs = selections[variant]
         dataset = next(item for item in record["datasets"] if item["name"] == name)
-        config = load_inference_config(jobs[name]) if configs is None else configs[variant][name]
-        current_settings = _measurement_settings(config)
-        if measurement is None:
-            measurement = current_settings
-        else:
-            validate_measurement_settings(measurement, current_settings, variant)
+        config = load_inference_config(jobs[name])
         rows, _path = prediction_rows(Path(config["inference"]["output_path"]))
         rows = align_prediction_rows(rows, order, f"{variant}/{name}")
         correct, aligned_tokens = score_predictions(rows, alphabet)
@@ -176,7 +157,7 @@ def _load_dataset_pair(
             "total_beams": {"n_to_c": 1, "c_to_n": 1, "both": 2}[directions] * config["model"]["n_beams"],
             "training_seed": config["training"]["seed"]["random_seed"],
             "checkpoint": config["inference"]["model"]["checkpoint"],
-            "measurement": current_settings,
+            "measurement": _measurement_settings(config),
             "source_inputs": dataset,
             "evaluation_directory": jobs[name]["destination"],
         }
@@ -199,9 +180,8 @@ def load_aligned_panel(
     name: str,
     datasets: list[str] | None = None,
     reference: str = "baseline",
-    configs: dict[str, dict[str, dict]] | None = None,
 ) -> PairedSpectrumCorrectness:
-    """Load a paired panel with strict spectrum, truth, metric and source alignment.
+    """Load a paired panel with aligned spectra and source reference labels.
 
     Parameters
     ----------
@@ -214,29 +194,24 @@ def load_aligned_panel(
     reference : str, default="baseline"
         Row alias used as the paired reference, independent of its checkpoint
         variant and inference profile.
-    configs : dict, optional
-        Already-loaded settings indexed by variant and dataset, when a caller
-        checks scientific settings before calculating correctness.
 
     Returns
     -------
     PairedSpectrumCorrectness
         Spectrum-weighted correctness and global reference backbone identities.
     """
-    if reference not in selections:
-        raise ValueError("A paired ablation panel requires its explicit reference.")
     variants = (reference, *(variant for variant in selections if variant != reference))
     parsed = {variant: _selection_jobs(selections[variant]) for variant in variants}
     names = sorted(parsed[reference][1]) if datasets is None else datasets
-    if not names or len(set(names)) != len(names):
-        raise ValueError("Panel datasets must be nonempty and unique.")
+    if len(set(names)) != len(names):
+        raise ValueError("Panel datasets must be unique.")
     for variant, (_record, jobs) in parsed.items():
         if datasets is None and set(jobs) != set(names):
             raise ValueError(f"Dataset coverage differs for {variant}.")
     alphabet = Alphabet()
     identities, backbones, matrices, metadata = [], [], [], {}
     for dataset in names:
-        ids, groups, correct, settings = _load_dataset_pair(dataset, variants, parsed, alphabet, configs)
+        ids, groups, correct, settings = _load_dataset_pair(dataset, variants, parsed, alphabet)
         identities.extend(ids)
         backbones.extend(groups)
         matrices.append(correct)

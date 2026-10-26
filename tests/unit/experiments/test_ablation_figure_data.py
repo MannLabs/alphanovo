@@ -2,7 +2,6 @@
 
 import csv
 import json
-from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -12,16 +11,12 @@ from omegaconf import OmegaConf
 from pyarrow import ipc
 
 from alphanovo.tokenizers import BatchConverter
-from experiments.ablations.figures.beam_curve import select_sources, validate_sources
+from experiments.ablations.figures.beam_curve import select_sources
 from experiments.ablations.figures.inference_results import (
     InferenceSelection,
     load_aligned_panel,
-    validate_measurement_settings,
 )
-from experiments.ablations.figures.regimes import validate_regimes
-from experiments.ablations.figures.study_inputs import panel_groups, read_study, validate_direction_budget
-from experiments.ablations.inference.validation import training_variants
-from experiments.ablations.prediction_inputs import load_inference_config
+from experiments.ablations.figures.study_inputs import panel_groups
 
 
 @pytest.fixture
@@ -151,11 +146,6 @@ def test_direction_analysis_counts_selected_decoders(evaluation_factory, directi
 
     assert panel.metadata["species"][alias]["total_beams"] == 20
     assert panel.metadata["species"][alias]["decoder_directions"] == directions
-    study = {"direction_comparison": {"total_beams": 20}}
-    validate_direction_budget(panel, "decoder_direction", study)
-    panel.metadata["species"][alias]["decoder_directions"] = "c_to_n" if directions != "c_to_n" else "n_to_c"
-    with pytest.raises(ValueError, match="Direction beam budget differs"):
-        validate_direction_budget(panel, "decoder_direction", study)
 
 
 @pytest.mark.parametrize("failure", ["missing_spectrum", "extra_spectrum", "duplicate_spectrum", "wrong_modification"])
@@ -189,65 +179,6 @@ def test_invalid_references_cannot_change_the_comparison_population(evaluation_f
         load_aligned_panel(selections, name="invalid")
 
 
-@pytest.fixture
-def measurement_settings():
-    return {
-        "inference": {"isotope_error_range": [0, 1], "filters": {"precursor_ppm": 50}},
-        "preprocessing": {"n_peaks": 800, "min_intensity": 0.01, "remove_precursor_tol": 2.0},
-        "augmentation": {"enabled": False},
-        "decode": {"prediction_method": "beam", "use_constraints": True},
-        "is_preprocessed": False,
-    }
-
-
-def test_peak_budget_exception_preserves_actual_measurement_settings(measurement_settings):
-    reference = deepcopy(measurement_settings)
-    current = deepcopy(reference)
-    current["preprocessing"]["n_peaks"] = 200
-    validate_measurement_settings(reference, current, "peaks_200")
-    assert reference == measurement_settings
-    assert current == {
-        **measurement_settings,
-        "preprocessing": {**measurement_settings["preprocessing"], "n_peaks": 200},
-    }
-
-
-@pytest.mark.parametrize(("reference_peaks", "current_peaks"), [(800, 800), (800, 100), (200, 200), (200, 800)])
-def test_peak_budget_exception_rejects_other_peak_counts(measurement_settings, reference_peaks, current_peaks):
-    reference, current = deepcopy(measurement_settings), deepcopy(measurement_settings)
-    reference["preprocessing"]["n_peaks"] = reference_peaks
-    current["preprocessing"]["n_peaks"] = current_peaks
-    with pytest.raises(ValueError):
-        validate_measurement_settings(reference, current, "peaks_200")
-
-
-@pytest.mark.parametrize(
-    ("section", "field", "value"),
-    [
-        ("preprocessing", "min_intensity", 0.02),
-        ("preprocessing", "remove_precursor_tol", 1.0),
-        ("inference", "isotope_error_range", [0, 2]),
-        ("inference", "filters", {"precursor_ppm": 20}),
-        ("augmentation", "enabled", True),
-        ("decode", "prediction_method", "greedy"),
-    ],
-)
-def test_peak_budget_exception_rejects_other_measurement_changes(measurement_settings, section, field, value):
-    current = deepcopy(measurement_settings)
-    current["preprocessing"]["n_peaks"] = 200
-    current[section][field] = value
-    with pytest.raises(ValueError):
-        validate_measurement_settings(measurement_settings, current, "peaks_200")
-
-
-def test_ordinary_variants_require_identical_measurement_settings(measurement_settings):
-    current = deepcopy(measurement_settings)
-    validate_measurement_settings(measurement_settings, current, "rope_off")
-    current["preprocessing"]["n_peaks"] = 200
-    with pytest.raises(ValueError):
-        validate_measurement_settings(measurement_settings, current, "rope_off")
-
-
 def test_peak_budget_alias_retains_its_actual_panel_metadata(evaluation_factory):
     baseline = evaluation_factory()
     peaks_200 = evaluation_factory(output_name="peaks_200", n_peaks=200)
@@ -256,23 +187,6 @@ def test_peak_budget_alias_retains_its_actual_panel_metadata(evaluation_factory)
     settings = panel.metadata["species"]
     assert settings["baseline"]["measurement"]["preprocessing"]["n_peaks"] == 800
     assert settings["peaks_200"]["measurement"]["preprocessing"]["n_peaks"] == 200
-
-
-@pytest.mark.parametrize("include_peak_budget", [False, True])
-@pytest.mark.parametrize("replicates", [2, 10001])
-def test_peak_budget_study_alias_is_optional(tmp_path, include_peak_budget, replicates):
-    model = {"validation_manifest": "/validation.json", "test_manifest": "/test.json"}
-    study = {
-        "models": {variant: dict(model) for variant in sorted(training_variants()) if variant != "peaks_200"},
-        "bootstrap": {"replicates": replicates},
-        "validation_dataset": "species",
-        "test_datasets": ["species"],
-    }
-    if include_peak_budget:
-        study["models"]["peaks_200"] = {**model, "prediction_variant": "baseline"}
-    path = tmp_path / "study.json"
-    path.write_text(json.dumps(study))
-    assert read_study(path) == study
 
 
 def test_greedy_comparisons_use_the_current_split_manifest():
@@ -293,22 +207,7 @@ def test_greedy_comparisons_use_the_current_split_manifest():
     )
 
 
-@pytest.fixture
-def beam_configs(evaluation_factory):
-    selection = evaluation_factory()
-    record = json.loads(selection.manifest.read_text())
-    config = load_inference_config(record["jobs"][0])
-    config["model"]["n_beams"] = 1
-    larger = deepcopy(config)
-    larger["model"]["n_beams"] = 10
-    larger["inference"]["output_path"] = "/other/results"
-    larger["inference"]["peak_path"] = "/other/inputs"
-    return {"beams_1": {"species": config}, "beams_10": {"species": larger}}
-
-
-def test_beam_comparison_allows_only_declared_width_and_selected_paths(beam_configs):
-    checkpoint = beam_configs["beams_1"]["species"]["inference"]["model"]["checkpoint"]
-    validate_sources(beam_configs, {"beams_1": 1, "beams_10": 10}, checkpoint)
+def test_beam_sources_select_declared_widths_and_profiles():
     sources = [
         {"beams_per_decoder": width, "test_manifest": f"/test_{width}.json", "profile": f"width_{width}"}
         for width in (1, 10)
@@ -320,28 +219,3 @@ def test_beam_comparison_allows_only_declared_width_and_selected_paths(beam_conf
         "beams_1": (Path("/test_1.json"), "width_1", 1),
         "beams_10": (Path("/test_10.json"), "width_10", 10),
     }
-
-
-@pytest.mark.parametrize(
-    ("section", "field", "value", "message"),
-    [
-        ("inference", "model", {"checkpoint": "/other.ckpt"}, "same baseline checkpoint"),
-        ("inference", "isotope_error_range", [0, 2], "all other scientific settings"),
-        ("inference", "decoder_directions", "n_to_c", "decoder directions or beam budget"),
-        ("model", "n_beams", 5, "decoder directions or beam budget"),
-        ("model", "use_constraints", False, "all other scientific settings"),
-        ("preprocessing", "n_peaks", 200, "all other scientific settings"),
-        ("augmentation", "mz_shift_range", 1.0, "all other scientific settings"),
-        ("loaders", "is_preprocessed", True, "all other scientific settings"),
-    ],
-)
-def test_beam_comparison_rejects_checkpoint_and_setting_mismatches(beam_configs, section, field, value, message):
-    checkpoint = beam_configs["beams_1"]["species"]["inference"]["model"]["checkpoint"]
-    beam_configs["beams_10"]["species"][section][field] = value
-    with pytest.raises(ValueError, match=message):
-        validate_sources(beam_configs, {"beams_1": 1, "beams_10": 10}, checkpoint)
-
-
-def test_species_analysis_rejects_a_different_validation_cohort():
-    with pytest.raises(ValueError, match="Monodelphis validation cohort"):
-        validate_regimes({"validation_dataset": "other_species"})

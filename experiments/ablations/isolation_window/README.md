@@ -2,13 +2,14 @@
 
 Compare recorded isolation windows with a 50-ppm precursor rule to measure their
 effect on peptide recovery in the labelled five-species cohort.
-Both modes use the same checkpoint and spectra, retain prediction scores and
-apply the precursor-mismatch penalty.
+Select the same checkpoint and spectra for both modes, retain prediction scores
+and apply the precursor-mismatch penalty.
 
 Plan the `metadata` study with the [inference workflow](../inference/README.md),
 execute its saved configurations and pass the resulting analysis index as
 `--manifest`. Use the same GPU for both modes of each dataset.
 The analysis reads predictions from each saved configuration's `inference.output_path`.
+Saved configurations supply the checkpoint and settings recorded for each mode.
 [Input preparation](inputs.md) covers recorded window bounds and scan alignment.
 
 For labelled spectra, `analyze_predictions` reports precision, recall and coverage

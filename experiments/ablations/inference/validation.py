@@ -8,18 +8,6 @@ from pyprojroot import find_root
 REPOSITORY = find_root("pyproject.toml", start=Path(__file__).resolve())
 
 
-def training_variants() -> set[str]:
-    """Return scientific checkpoint names from the training configurations.
-
-    Returns
-    -------
-    set of str
-        Training variant names, excluding the shared base configuration.
-    """
-    directory = REPOSITORY / "experiments" / "ablations" / "training"
-    return {path.stem for path in directory.glob("*.yaml") if path.stem != "base"}
-
-
 def validate_output_root(path: Path, datasets: list[dict]) -> Path:
     """Reject writes into shared or explicitly declared source data.
 

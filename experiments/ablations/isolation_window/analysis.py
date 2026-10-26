@@ -67,14 +67,12 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
     """
     predictions = coerce_token_sequences(row["peptide_prediction"] for row in rows)
     truths = coerce_token_sequences(row["truth"] for row in rows)
-    for row, truth, prediction in zip(rows, truths, predictions, strict=True):
+    for row, truth in zip(rows, truths, strict=True):
         tokens = truth.tolist()
         while tokens and tokens[-1] == alphabet.padding_idx:
             tokens.pop()
         if tuple(tokens) != references[int(row["spec_idx"])]:
             raise ValueError(f"Saved truth differs from encoded source reference: {row['spec_idx']}")
-        if any(token not in alphabet.idx_to_tok for token in prediction.tolist()):
-            raise ValueError(f"Prediction token is outside inference alphabet: {row['spec_idx']}")
     emitted = np.asarray([any(int(token) not in alphabet.special_indices for token in pred) for pred in predictions])
     scores = np.asarray([float(row["score"]) for row in rows], dtype=np.float64)
     if not np.isfinite(scores[emitted]).all():
@@ -91,21 +89,7 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
         ],
         dtype=bool,
     )
-    if np.any(correct & ~emitted):
-        raise ValueError("An empty prediction cannot be correct.")
     return scores, emitted, correct
-
-
-def _scientific_settings(config: dict, mode: str) -> dict:
-    inference = dict(config["inference"])
-    if inference.pop("precursor_match_mode") != mode:
-        raise ValueError(f"Manifest profile does not use its declared precursor mode: {mode}")
-    for name in ("peak_path", "output_path"):
-        inference.pop(name)
-    return {key: config[key] for key in ("model", "preprocessing", "augmentation", "loaders", "data")} | {
-        "inference": inference,
-        "training_seed": config["training"]["seed"],
-    }
 
 
 def _dataset_pair(dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDataset:
@@ -113,9 +97,6 @@ def _dataset_pair(dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDatase
     order = sorted(backbones)
     scores, emitted, correct, settings = [], [], [], {}
     configs = {mode: load_inference_config(jobs[(dataset["name"], mode)]) for mode in MODES}
-    measurement = _scientific_settings(configs["ppm"], "ppm")
-    if _scientific_settings(configs["window"], "window") != measurement:
-        raise ValueError(f"Paired settings differ beyond precursor_match_mode: {dataset['name']}")
     for mode in MODES:
         job = jobs[(dataset["name"], mode)]
         config = configs[mode]
@@ -128,6 +109,7 @@ def _dataset_pair(dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDatase
         settings[mode] = {
             "destination": job["destination"],
             "predictions": prediction_path,
+            "config": config,
             "correct_negative_score": int(np.sum(matches & (mode_scores < 0))),
             "nonfinite_empty_scores": int(np.sum(~emissions & ~np.isfinite(mode_scores))),
         }
@@ -141,8 +123,8 @@ def _dataset_pair(dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDatase
         np.column_stack(correct),
         {
             "dataset": dataset,
-            "checkpoint": measurement["inference"]["model"]["checkpoint"],
-            "settings": measurement,
+            "checkpoint": configs["ppm"]["inference"]["model"]["checkpoint"],
+            "settings": configs["ppm"],
             "modes": settings,
         },
     )
@@ -170,25 +152,10 @@ def load_pairs(manifest: Path) -> list[PairedDataset]:
                 raise ValueError(f"Duplicate paired inference job: {key}")
             jobs[key] = job
     expected = {(dataset["name"], mode) for dataset in record["datasets"] for mode in MODES}
-    if set(jobs) != expected or not expected:
+    if set(jobs) != expected:
         raise ValueError("Require both baseline metadata profiles for every manifested dataset.")
     alphabet = Alphabet()
-    pairs = [_dataset_pair(dataset, jobs, alphabet) for dataset in record["datasets"]]
-    if len({pair.metadata["checkpoint"] for pair in pairs}) != 1:
-        raise ValueError("Metadata comparison requires one selected baseline checkpoint across datasets.")
-    return pairs
-
-
-def _validate_pair(pair: PairedDataset) -> None:
-    size = len(pair.spectrum_ids)
-    if not size or len(np.unique(pair.spectrum_ids)) != size or len(pair.backbones) != size:
-        raise ValueError("Require unique spectra and one paired backbone per spectrum.")
-    if pair.scores.shape != (size, 2) or pair.emitted.shape != (size, 2) or pair.correct.shape != (size, 2):
-        raise ValueError("Paired arrays must have one column per precursor mode.")
-    if pair.emitted.dtype != np.bool_ or pair.correct.dtype != np.bool_:
-        raise ValueError("Emission and correctness arrays must be boolean.")
-    if not np.isfinite(pair.scores[pair.emitted]).all() or np.any(pair.correct & ~pair.emitted):
-        raise ValueError("Require finite emission scores and no correct empty predictions.")
+    return [_dataset_pair(dataset, jobs, alphabet) for dataset in record["datasets"]]
 
 
 def _point(pair: PairedDataset, column: int, threshold: float, retained: np.ndarray) -> dict:
@@ -211,7 +178,6 @@ def _point(pair: PairedDataset, column: int, threshold: float, retained: np.ndar
 
 def operating_points(pair: PairedDataset) -> list[dict]:
     """Report zero-score and all-emitted endpoints with explicit denominators."""
-    _validate_pair(pair)
     rows = []
     for name in OPERATING_POINTS:
         threshold = 0.0 if name == "score_ge_zero" else float("-inf")

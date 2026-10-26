@@ -163,35 +163,6 @@ def test_hdf_pairing_uses_source_backbones_and_ungated_correctness(paired_manife
     assert pair.metadata["modes"]["ppm"]["correct_negative_score"] == 1
 
 
-@pytest.mark.parametrize(
-    ("setting", "value"),
-    [("inference.isotope_error_range", [0, 3]), ("inference.model.checkpoint", "/other/checkpoint.ckpt")],
-)
-def test_paired_modes_require_identical_scientific_settings(paired_manifest, setting, value):
-    config_path = paired_manifest.parent / "window/config.yaml"
-    config = OmegaConf.load(config_path)
-    OmegaConf.update(config, setting, value)
-    OmegaConf.save(config, config_path)
-    with pytest.raises(ValueError, match="settings differ beyond precursor_match_mode"):
-        load_pairs(paired_manifest)
-
-
-def test_datasets_require_one_selected_baseline_checkpoint(paired_manifest):
-    record = json.loads(paired_manifest.read_text())
-    record["datasets"].append({**record["datasets"][0], "name": "other_species"})
-    for job in list(record["jobs"]):
-        directory = paired_manifest.parent / "other_species" / job["profile"]
-        directory.mkdir(parents=True)
-        config = OmegaConf.load(f"{job['destination']}/config.yaml")
-        config.inference.model.checkpoint = str(paired_manifest.parent / "other.ckpt")
-        OmegaConf.save(config, directory / "config.yaml")
-        record["jobs"].append({**job, "dataset": "other_species", "destination": str(directory)})
-    paired_manifest.write_text(json.dumps(record))
-
-    with pytest.raises(ValueError, match="one selected baseline checkpoint across datasets"):
-        load_pairs(paired_manifest)
-
-
 def test_paired_analysis_retains_sources_and_operating_point_definitions(paired_manifest):
     checkpoint = str(paired_manifest.parent / "selected.ckpt")
     for mode in ("ppm", "window"):

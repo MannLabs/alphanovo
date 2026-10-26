@@ -31,9 +31,11 @@ uv run --no-sync python -m experiments.ablations.figures.plot render \
 
 [peptide_recall.py](peptide_recall.py) computes paired 95% percentile confidence intervals by resampling the full observed number of unmodified, I/L-normalized peptide-backbone clusters with replacement. The calculation retains spectrum weighting; the spectrum count varies between draws. Bootstrap settings come from the study. Intervals describe evaluation-sample uncertainty conditional on fixed checkpoints, and do not estimate training-seed variability.
 
-[study_inputs.py](study_inputs.py) selects evaluations from the declared manifests. Shared input functions read each selected configuration and its configured prediction output. Comparisons retain exact spectrum coverage, modified reference alignment and matched inference settings. Training uses ten beams per available decoder; direction-comparison budgets appear in headings and metadata. No-beam inference uses constrained greedy decoding in both directions.
+[study_inputs.py](study_inputs.py) selects evaluations from the declared manifests. Saved configurations define checkpoints, beam budgets and inference settings. Analysis records these settings alongside aligned spectrum identities and modified reference peptides. Configure training comparisons with ten beams per available decoder; direction-comparison budgets appear in headings and metadata. No-beam inference uses constrained greedy decoding in both directions.
 
-A study may add a `peaks_200` model with `prediction_variant: baseline` and explicit validation and test manifests. This comparison requires the reference preprocessing to retain 800 peaks and the new model to retain 200; every other measurement setting, spectrum identity and reference peptide must agree.
+A study may add a `peaks_200` model with `prediction_variant: baseline` and explicit validation and test manifests. Configure the reference preprocessing to retain 800 peaks and the comparison to retain 200, keeping the other inference settings matched.
+
+Beam sources declare the displayed widths and selected inference profiles. Their study supplies the bootstrap settings.
 
 [forest.py](forest.py) owns measured recall layout and range validation.
 Figure creation, typography and export use the shared
