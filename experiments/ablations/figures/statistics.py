@@ -6,8 +6,6 @@ from pathlib import Path
 
 import numpy as np
 
-from experiments.ablations.inference.validation import validate_output_root
-
 
 def write_statistics(report: dict, draws: dict[str, np.ndarray], output_root: Path) -> None:
     """Save the analysis, ordered interval table and replicate arrays.
@@ -21,7 +19,7 @@ def write_statistics(report: dict, draws: dict[str, np.ndarray], output_root: Pa
     output_root : pathlib.Path
         Fresh directory for the three statistics files.
     """
-    output_root = validate_output_root(output_root, [])
+    output_root = output_root.expanduser().resolve()
     output_root.mkdir(parents=True, exist_ok=False)
     (output_root / "analysis.json").write_text(json.dumps(report, indent=2) + "\n")
     with (output_root / "intervals.csv").open("w", newline="") as handle:

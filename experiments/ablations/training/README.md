@@ -14,19 +14,7 @@ The C-to-N training variant selects `c_to_n`. The shared validation loss,
 it equals that decoder's loss.
 
 Run from the repository root. Preview a configuration by replacing `--multirun`
-with `--cfg job --resolve`. Submit a four-step, two-GPU check for the selected
-variant through Hydra/Submitit:
-
-```bash
-uv run --no-sync python -m scripts.train --multirun \
-  +ablations/training=rope_off +ablations/training/full=reference \
-  +debug@_global_=training hydra.launcher.partition=gpudev hydra.launcher.qos=null \
-  hydra.launcher.mem_gb=64 hydra.launcher.timeout_min=15 \
-  "hydra.sweep.dir=$PWD/logs/ablations/smoke" 'hydra.sweep.subdir=${ablation.name}'
-```
-
-Check the short run's training loss and decoded validation metrics in its CSV logs
-before submitting the full training run:
+with `--cfg job --resolve`. Submit the selected variant through Hydra/Submitit:
 
 ```bash
 uv run --no-sync python -m scripts.train --multirun \
@@ -42,11 +30,6 @@ uv run --no-sync python -m scripts.train --multirun \
   +ablations/training/full=reference \
   "hydra.sweep.dir=$PWD/logs/ablations/training" 'hydra.sweep.subdir=${ablation.name}'
 ```
-
-Check the same variants first by appending `+debug@_global_=training` after the
-experiment presets and adding the `gpudev`, QoS, 64 GB and 15-minute overrides
-shown above. Use a separate output directory for the short runs.
-Choose fresh output directories when repeating these commands.
 
 Hydra/Submitit saves resolved configurations, logs and checkpoints per run.
 The full training preset requests one uninterrupted 24-hour allocation per variant,
@@ -64,7 +47,3 @@ uv run --no-sync python -m scripts.train --multirun \
   +ablations/training=baseline +ablations/training/full=massive \
   "hydra.sweep.dir=$PWD/logs/ablations/massive-training" 'hydra.sweep.subdir=${ablation.name}'
 ```
-
-For a short MASSIVE check, append `+debug@_global_=training` after
-`+ablations/training/full=massive` and use the same launcher overrides shown above.
-Select a separate output directory; its variant subdirectory is `massive_baseline`.

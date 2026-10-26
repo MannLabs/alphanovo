@@ -47,10 +47,10 @@ uv run --no-sync python -m scripts.inference --cfg job --resolve \
 
 Repeat for the selected profiles, variants and datasets, keeping each evaluation
 in its own `<study>/<training variant>/<inference profile>/<dataset>/` directory.
-Relative checkpoint, input, log and output paths use the repository root. Keep
-outputs outside the source data. Execution rejects existing results and writes
-into source directories. The inference dataset loader requires recorded isolation
-windows for window scoring.
+Relative checkpoint, input, log and output paths use the repository root.
+Configure output paths and filesystem permissions before execution; file access
+errors propagate directly. The inference dataset loader requires recorded
+isolation windows for window scoring.
 
 The agent prepares `manifest.json` as a small analysis index. Dataset entries
 describe the source population and list its files; jobs identify the training
@@ -112,23 +112,5 @@ uv run --no-sync python -m experiments.ablations.inference.evaluate_checkpoints 
 Validation and saved-config execution live in [validation.py](validation.py)
 and [executors.py](executors.py).
 
-For a one-batch smoke before the full launch, use the same checkpoint, training
-variant, inference profile and dataset settings as the saved evaluation. This
-example matches `baseline`/`holdouts` on an unprocessed Arrow split:
-
-```bash
-smoke_root="$PWD/logs/ablations/inference/my-study-smoke"
-uv run --no-sync python -m scripts.inference --multirun \
-  +ablations/training=baseline +ablations/inference=holdouts \
-  hydra/launcher=slurm_dais_gpu1 \
-  inference.model.checkpoint=/absolute/baseline.ckpt \
-  inference.peak_path=/absolute/tryptic/arrow_split \
-  data.dataset_type=streaming loaders.is_preprocessed=false \
-  debug.enable=true debug.limit_predict_batches=1 loaders.val_batch_size=8 \
-  "inference.output_path=$smoke_root/results" "logs.path=$smoke_root" \
-  "hydra.sweep.dir=$smoke_root/launcher"
-```
-
-Use a fresh smoke directory and check for predictions and finite metrics.
 The submission commands use the single-GPU DAIS launcher. Select another existing
 `hydra/launcher` configuration when running on a different site.

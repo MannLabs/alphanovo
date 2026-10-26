@@ -205,28 +205,26 @@ def render_beam_curve(report: dict, output_root: Path) -> dict:
             subplots_kwargs={"sharey": "row", "sharex": "col", "constrained_layout": False},
         )
         axes = manager.axs
-        try:
-            for index, (ax, species) in enumerate(zip(axes[0], SPECIES, strict=True)):
-                panel = species.cohort
-                _draw_species(ax, panel, rows[panel])
-                ax.xaxis.set_major_formatter(ScalarFormatter())
-                ax.xaxis.set_minor_locator(NullLocator())
-                title = (
-                    f"{species.display_name}\n{species.split.title()} · {species.regime}"
-                    f"\nn = {rows[panel][0]['n_spectra']:,}"
-                )
-                ax.set_title(title, fontsize=plot_settings.axes["title_size"])
-                _break_axis(ax, axes[1, index], budgets)
-                ax.tick_params(labelsize=plot_settings.axes["tick_size"])
-            axes[0, 0].set_ylabel("Peptide recall (% of spectra)", fontsize=plot_settings.axes["label_size"])
-            fig.tight_layout(pad=plot_settings.linewidths["large"], w_pad=plot_settings.linewidths["large"])
-            fig.canvas.draw()
-            break_height = axes[0, 0].lines[-1].get_window_extent(fig.canvas.get_renderer()).height
-            mean_height = np.mean([ax.get_window_extent().height for ax in fig.axes])
-            fig.subplots_adjust(hspace=break_height / mean_height)
-            _compact_axes(fig)
-            artifacts = {"composite": save_tile(fig, output_root, "beam_curves")}
-        finally:
-            plt.close(fig)
+        for index, (ax, species) in enumerate(zip(axes[0], SPECIES, strict=True)):
+            panel = species.cohort
+            _draw_species(ax, panel, rows[panel])
+            ax.xaxis.set_major_formatter(ScalarFormatter())
+            ax.xaxis.set_minor_locator(NullLocator())
+            title = (
+                f"{species.display_name}\n{species.split.title()} · {species.regime}"
+                f"\nn = {rows[panel][0]['n_spectra']:,}"
+            )
+            ax.set_title(title, fontsize=plot_settings.axes["title_size"])
+            _break_axis(ax, axes[1, index], budgets)
+            ax.tick_params(labelsize=plot_settings.axes["tick_size"])
+        axes[0, 0].set_ylabel("Peptide recall (% of spectra)", fontsize=plot_settings.axes["label_size"])
+        fig.tight_layout(pad=plot_settings.linewidths["large"], w_pad=plot_settings.linewidths["large"])
+        fig.canvas.draw()
+        break_height = axes[0, 0].lines[-1].get_window_extent(fig.canvas.get_renderer()).height
+        mean_height = np.mean([ax.get_window_extent().height for ax in fig.axes])
+        fig.subplots_adjust(hspace=break_height / mean_height)
+        _compact_axes(fig)
+        artifacts = {"composite": save_tile(fig, output_root, "beam_curves")}
+        plt.close(fig)
     (output_root / "layout.json").write_text(json.dumps(artifacts, indent=2) + "\n")
     return artifacts

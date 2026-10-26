@@ -15,7 +15,6 @@ from loguru import logger
 from pyprojroot import find_root
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.inference.validation import validate_output_root
 from experiments.ablations.species import SPECIES
 
 app = typer.Typer(no_args_is_help=True)
@@ -124,8 +123,7 @@ def acquisition_tasks(frame: pd.DataFrame, copy_plan: dict, staged_root: Path) -
 def prepare(window_cell: Path, staged_root: Path, output: Path) -> None:
     """Prepare recorded acquisition scan extraction for the selected window HDFs."""
     window_cell, staged_root = (path.resolve() for path in (window_cell, staged_root))
-    datasets = [{"path": str(path)} for path in (window_cell, staged_root)]
-    output = validate_output_root(output, datasets)
+    output = output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "preparation.log")
     frames = []

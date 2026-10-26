@@ -54,22 +54,21 @@ def _fit_panel(fig: Figure, ax: Axes, labels: tuple[str, str]) -> None:
 
 def _render_legend(handles: list[Line2D | Patch], output: Path, name: str) -> dict:
     fig = plt.figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 1))
-    try:
-        legend = fig.legend(
-            handles=handles,
-            loc="upper left",
-            bbox_to_anchor=(0, 1),
-            borderaxespad=0,
-            borderpad=0,
-            fontsize=plot_settings.legend["font_size"],
-            handlelength=2,
-            handletextpad=0.5,
-        )
-        fig.canvas.draw()
-        bounds = legend.get_window_extent(fig.canvas.get_renderer())
-        pad_x, pad_y = plot_settings.linewidths["large"] / 72, plot_settings.linewidths["small"] / 72
-        fig.set_size_inches(bounds.width / fig.dpi + 2 * pad_x, bounds.height / fig.dpi + 2 * pad_y)
-        legend.set_bbox_to_anchor((pad_x / fig.get_figwidth(), 1 - pad_y / fig.get_figheight()))
-        return save_tile(fig, output, name)
-    finally:
-        plt.close(fig)
+    legend = fig.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(0, 1),
+        borderaxespad=0,
+        borderpad=0,
+        fontsize=plot_settings.legend["font_size"],
+        handlelength=2,
+        handletextpad=0.5,
+    )
+    fig.canvas.draw()
+    bounds = legend.get_window_extent(fig.canvas.get_renderer())
+    pad_x, pad_y = plot_settings.linewidths["large"] / 72, plot_settings.linewidths["small"] / 72
+    fig.set_size_inches(bounds.width / fig.dpi + 2 * pad_x, bounds.height / fig.dpi + 2 * pad_y)
+    legend.set_bbox_to_anchor((pad_x / fig.get_figwidth(), 1 - pad_y / fig.get_figheight()))
+    artifacts = save_tile(fig, output, name)
+    plt.close(fig)
+    return artifacts

@@ -214,47 +214,46 @@ def _panel(counts: pd.DataFrame, edges: np.ndarray, output_root: Path, *, settin
     unit_label = "Th" if settings["unit"] == HistogramUnit.th else "ppm of model-input m/z"
     fig = plt.figure(figsize=(plot_settings.preset_sizes["single"] / 25.4, 2))
     ax = fig.add_axes([0.2, 0.25, 0.7, 0.6])
-    try:
-        color = panel_style.model_color("alphanovo")
-        reference = counts.loc[counts["quantity"] == "reference_minus_input", "proportion"].to_numpy()
-        logarithmic = settings["y_scale"] == HistogramYScale.log
+    color = panel_style.model_color("alphanovo")
+    reference = counts.loc[counts["quantity"] == "reference_minus_input", "proportion"].to_numpy()
+    logarithmic = settings["y_scale"] == HistogramYScale.log
+    _histogram(
+        ax,
+        reference,
+        edges,
+        settings=settings,
+        style={"fill": True, "color": color, "alpha": 0.25, "linewidth": 0},
+    )
+    _histogram(
+        ax,
+        reference,
+        edges,
+        settings=settings,
+        style={"color": color, "linewidth": plot_settings.linewidths["large"]},
+    )
+    for quantity, style in _boundary_styles(settings["precursor_mass_tol"]).items():
+        heights = counts.loc[counts["quantity"] == quantity, "proportion"].to_numpy()
         _histogram(
             ax,
-            reference,
+            heights,
             edges,
             settings=settings,
-            style={"fill": True, "color": color, "alpha": 0.25, "linewidth": 0},
+            style={**style, "linewidth": plot_settings.linewidths["medium"]},
         )
-        _histogram(
-            ax,
-            reference,
-            edges,
-            settings=settings,
-            style={"color": color, "linewidth": plot_settings.linewidths["large"]},
-        )
-        for quantity, style in _boundary_styles(settings["precursor_mass_tol"]).items():
-            heights = counts.loc[counts["quantity"] == quantity, "proportion"].to_numpy()
-            _histogram(
-                ax,
-                heights,
-                edges,
-                settings=settings,
-                style={**style, "linewidth": plot_settings.linewidths["medium"]},
-            )
-        ax.set_xlabel(f"Signed offset from model input ({unit_label})", fontsize=plot_settings.axes["label_size"])
-        ylabel = "Fraction of source spectra per bin" + ("\n(log scale)" if logarithmic else "")
-        ax.set_ylabel(ylabel, fontsize=plot_settings.axes["label_size"])
-        _ticks(ax, edges, settings)
-        _fit_panel(fig, ax, (str(dataset).replace("_", " "), f"{workflow}\nn = {n_spectra:,} source spectra"))
-        stem = re.sub(r"[^a-z0-9]+", "_", str(dataset).lower()).strip("_")
-        return {
-            "dataset": dataset,
-            "search_workflow": workflow,
-            "n_spectra": n_spectra,
-            **save_tile(fig, output_root, f"{order:02d}_{stem}_reference_histogram"),
-        }
-    finally:
-        plt.close(fig)
+    ax.set_xlabel(f"Signed offset from model input ({unit_label})", fontsize=plot_settings.axes["label_size"])
+    ylabel = "Fraction of source spectra per bin" + ("\n(log scale)" if logarithmic else "")
+    ax.set_ylabel(ylabel, fontsize=plot_settings.axes["label_size"])
+    _ticks(ax, edges, settings)
+    _fit_panel(fig, ax, (str(dataset).replace("_", " "), f"{workflow}\nn = {n_spectra:,} source spectra"))
+    stem = re.sub(r"[^a-z0-9]+", "_", str(dataset).lower()).strip("_")
+    artifacts = save_tile(fig, output_root, f"{order:02d}_{stem}_reference_histogram")
+    plt.close(fig)
+    return {
+        "dataset": dataset,
+        "search_workflow": workflow,
+        "n_spectra": n_spectra,
+        **artifacts,
+    }
 
 
 def _legend_handles(precursor_mass_tol: float, y_scale: HistogramYScale) -> list[Line2D | Patch]:

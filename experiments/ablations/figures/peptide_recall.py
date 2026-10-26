@@ -21,7 +21,6 @@ from experiments.ablations.figures.regimes import (
 )
 from experiments.ablations.figures.statistics import write_statistics
 from experiments.ablations.figures.study_inputs import panel_groups
-from experiments.ablations.inference.validation import validate_output_root
 from experiments.ablations.labels import LABELS
 
 MEASURE = "spectrum_weighted_absolute_peptide_recall"
@@ -175,7 +174,7 @@ def analyze_peptide_recall(study_path: Path, output_root: Path) -> dict:
         Absolute recall estimates, intervals, scientific settings and coverage.
     """
     study = json.loads(study_path.read_text())
-    output_root = validate_output_root(output_root, [])
+    output_root = output_root.expanduser().resolve()
     output_root.mkdir(parents=True, exist_ok=False)
     configure_logging(output_root / "recall.log")
     rows, sources, draws = _collect_statistics(study)

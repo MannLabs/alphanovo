@@ -9,7 +9,6 @@ from omegaconf import OmegaConf
 from pyprojroot import find_root
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.inference.validation import validate_evaluation
 
 REPOSITORY = find_root("pyproject.toml", start=Path(__file__).resolve())
 
@@ -23,7 +22,8 @@ def execute_inference(config_path: Path) -> None:
         Resolved configuration saved from ``scripts.inference --cfg job --resolve``.
     """
     config_path = Path(config_path).resolve()
-    destination = validate_evaluation(OmegaConf.load(config_path))
+    config = OmegaConf.load(config_path)
+    destination = (REPOSITORY / Path(config.logs.path).expanduser()).resolve()
     configure_logging(destination / "runner.log")
     logger.info("Running inference configuration: {}", config_path)
     subprocess.run(  # noqa: S603

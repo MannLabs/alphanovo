@@ -287,7 +287,7 @@ def _baseline_configuration() -> DictConfig:
         )
 
 
-def _smoke_module(path: Path, config: DictConfig, batch_size: int, buffer_size: int) -> DeNovoDataModule:
+def _training_module(path: Path, config: DictConfig, batch_size: int, buffer_size: int) -> DeNovoDataModule:
     preprocessing = PreprocessingConfig(
         **{
             name: config.preprocessing[name]
@@ -318,25 +318,25 @@ def _smoke_module(path: Path, config: DictConfig, batch_size: int, buffer_size: 
     return module
 
 
-def _check_smoke_batch(batch: dict[str, torch.Tensor]) -> None:
+def _check_training_batch(batch: dict[str, torch.Tensor]) -> None:
     for name, values in batch.items():
         if not torch.isfinite(values).all():
-            raise ValueError(f"Non-finite smoke batch tensor: {name}")
+            raise ValueError(f"Non-finite training batch tensor: {name}")
     if any(batch[name].shape != batch["spectra"].shape[:2] for name in FRAGMENT_FIELD_COLUMNS):
-        raise ValueError("Misaligned fragment annotations in smoke batch")
+        raise ValueError("Misaligned fragment annotations in training batch")
 
 
-def _loader_smoke(
+def _verify_loader_restart(
     path: Path, config: DictConfig, max_batches: int, batch_size: int, buffer_size: int
 ) -> dict[str, Any]:
-    module = _smoke_module(path, config, batch_size, buffer_size)
+    module = _training_module(path, config, batch_size, buffer_size)
     loader = module.train_dataloader()
     iterator = iter(loader)
     labeled = 0
     try:
         for _ in range(max_batches):
             batch = next(iterator)
-            _check_smoke_batch(batch)
+            _check_training_batch(batch)
             labeled += int(((batch["fragment_types"] != UNANNOTATED_TYPE) & (batch["fragment_types"] >= 0)).sum())
         state = copy.deepcopy(loader.state_dict())
         expected = [next(iterator) for _ in range(2)]
@@ -345,14 +345,14 @@ def _loader_smoke(
     checkpoint = io.BytesIO()
     torch.save(state, checkpoint)
     checkpoint.seek(0)
-    resumed_module = _smoke_module(path, config, batch_size, buffer_size)
+    resumed_module = _training_module(path, config, batch_size, buffer_size)
     resumed_loader = resumed_module.train_dataloader()
     resumed_loader.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=False))
     resumed_iterator = iter(resumed_loader)
     try:
         for reference in expected:
             actual = next(resumed_iterator)
-            _check_smoke_batch(actual)
+            _check_training_batch(actual)
             for key in reference:
                 torch.testing.assert_close(actual[key], reference[key], rtol=0, atol=0)
     finally:
@@ -402,9 +402,9 @@ def main(  # noqa: PLR0913
     max_batches : int
         Bound on batches consumed before the exact loader restart check.
     batch_size : int
-        Smoke batch size, recorded separately from the baseline production setting.
+        Batch size for loader verification.
     shuffle_buffer_size : int
-        Smoke shuffle buffer size, recorded separately from the production setting.
+        Shuffle buffer size for loader verification.
     scratch_root : Path, optional
         Local scratch directory for private training-shard copies during the full audit.
     """
@@ -418,7 +418,9 @@ def main(  # noqa: PLR0913
     audit_result = _audit_shards(paths, exclusions, config, workers, scratch_root) if audit else None
     if audit_result is not None and audit_result["rows"] != expected_rows:
         raise ValueError(f"Training metadata count {expected_rows} differs from audited {audit_result['rows']}")
-    smoke = _loader_smoke(dataset_root / "train", config, max_batches, batch_size, shuffle_buffer_size)
+    loader_restart = _verify_loader_restart(
+        dataset_root / "train", config, max_batches, batch_size, shuffle_buffer_size
+    )
     report = {
         "created_at": datetime.now(UTC).isoformat(),
         "dataset_root": str(dataset_root.resolve()),
@@ -427,7 +429,7 @@ def main(  # noqa: PLR0913
         "audit_scratch_root": str(scratch_root.resolve()) if scratch_root is not None else None,
         "evaluation": evaluation,
         "zero_leakage_verified": bool(audit and exclusions),
-        "loader_smoke": smoke,
+        "loader_restart": loader_restart,
         "baseline_configuration": OmegaConf.to_container(config, resolve=True),
     }
     with report_path.open("x") as handle:

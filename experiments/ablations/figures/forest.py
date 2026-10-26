@@ -629,12 +629,10 @@ def render_forest(
     with mpl.rc_context():
         apply_panel_style()
         fig = plt.figure()
-        try:
-            layout = _layout(fig, rows, axes, spec=spec, blocks=blocks)
-            _draw(fig, rows, axes, layout)
-            artifacts = save_tile(fig, output_root, "all_ablations")
-        finally:
-            plt.close(fig)
+        layout = _layout(fig, rows, axes, spec=spec, blocks=blocks)
+        _draw(fig, rows, axes, layout)
+        artifacts = save_tile(fig, output_root, "all_ablations")
+        plt.close(fig)
     metadata = {
         "measure": "spectrum_weighted_absolute_peptide_recall",
         "bootstrap": report["bootstrap"],

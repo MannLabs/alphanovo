@@ -11,7 +11,6 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
-from experiments.ablations.inference.validation import validate_output_root
 from experiments.ablations.isolation_window.analysis import (
     METRICS,
     MODES,
@@ -73,15 +72,14 @@ def analyze(manifest: Path, output: Path) -> Path:
     manifest : pathlib.Path
         Analysis index locating paired metadata inference configurations.
     output : pathlib.Path
-        Fresh destination outside input source directories.
+        Fresh destination for analysis artifacts.
 
     Returns
     -------
     pathlib.Path
         Analysis report containing the paired settings and measurement definitions.
     """
-    record = json.loads(manifest.read_text())
-    output = validate_output_root(output, record["datasets"])
+    output = output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "analysis.log")
     logger.info("Analyzing paired inference outputs: {}", manifest)

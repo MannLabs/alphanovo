@@ -12,7 +12,6 @@ from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures import beam_curve, peptide_recall
 from experiments.ablations.figures.forest import render_forest, species_groups
 from experiments.ablations.figures.regimes import SPECIES_COHORTS
-from experiments.ablations.inference.validation import validate_output_root
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -35,7 +34,7 @@ def render_analysis(path: Path, output_root: Path, plot_config: Path | None = No
         Artifact paths and measured layout information.
     """
     report = json.loads(path.read_text())
-    output_root = validate_output_root(output_root, [])
+    output_root = output_root.expanduser().resolve()
     configure_logging(output_root.parent / f"{output_root.name}-render.log")
     if "spec" in report:
         return beam_curve.render_beam_curve(report, output_root)
