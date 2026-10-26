@@ -63,8 +63,8 @@ def _cohort_recall(sources: list[dict], species: Species, bootstrap: dict) -> Bo
     return result
 
 
-def analyze(spec_path: Path, output_root: Path) -> dict:
-    """Compute each species' recall across the selected beam budgets.
+def compute_peptide_recall_by_beam_width(spec_path: Path, output_root: Path) -> dict:
+    """Compute and save per-species peptide recall and bootstrap intervals by beam width.
 
     Parameters
     ----------

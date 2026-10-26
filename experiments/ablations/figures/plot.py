@@ -121,7 +121,7 @@ def refresh_beam(
         Fresh root for statistics and the figure.
     """
     output_root = output_root.expanduser().resolve()
-    beam_curve.analyze(spec, output_root)
+    beam_curve.compute_peptide_recall_by_beam_width(spec, output_root)
     render_analysis(output_root / "analysis.json", output_root / "figures")
     logger.info("Rendered beam curves to {}", output_root)
 
