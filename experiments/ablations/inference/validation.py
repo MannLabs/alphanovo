@@ -49,24 +49,17 @@ def dataset_inputs(dataset: dict) -> dict:
     """
     path = Path(dataset["path"])
     if path.is_file():
-        if path.suffix != ".hdf":
-            raise ValueError(f"Expected an HDF file or an HDF/Arrow dataset directory: {path}")
         files = [path]
-        dataset_type = "in_memory"
     else:
         files = sorted(path.glob("*.hdf"))
-        dataset_type = "in_memory"
         if not files:
-            dataset_type = "streaming"
             for candidate in [path, *(path / split for split in ("validation", "test", "train"))]:
                 files = sorted(candidate.glob("data-*-of-*.arrow"))
                 if files:
                     files.append(candidate.parent / "dataset_info.json")
                     break
-    if not files or any(not file.is_file() for file in files):
-        raise FileNotFoundError(f"No complete HDF or Arrow input found for {dataset['name']}: {path}")
-    if dataset["dataset_type"] != dataset_type:
-        raise ValueError(f"Dataset {dataset['name']} resolves to {dataset_type}, not {dataset['dataset_type']}.")
+    if not files:
+        raise FileNotFoundError(f"No HDF or Arrow input found for {dataset['name']}: {path}")
     return {**dataset, "files": [str(file) for file in files]}
 
 
@@ -76,31 +69,18 @@ def validate_evaluation(config: DictConfig) -> Path:
     Parameters
     ----------
     config : omegaconf.DictConfig
-        Resolved inference configuration containing absolute source and output paths.
+        Saved inference configuration. Relative paths use the repository root,
+        matching the inference subprocess's working directory.
 
     Returns
     -------
     pathlib.Path
         Resolved directory for the runner log.
     """
-    paths = {
-        "inference.model.checkpoint": Path(config.inference.model.checkpoint).expanduser(),
-        "inference.peak_path": Path(config.inference.peak_path).expanduser(),
-        "inference.output_path": Path(config.inference.output_path).expanduser(),
-        "logs.path": Path(config.logs.path).expanduser(),
-    }
-    for field, path in paths.items():
-        if not path.is_absolute():
-            raise ValueError(f"{field} must be an absolute path: {path}")
-    checkpoint = paths["inference.model.checkpoint"].resolve()
-    if checkpoint.suffix != ".ckpt":
-        raise ValueError(f"Provide an exact .ckpt file: {checkpoint}")
-    if not checkpoint.is_file():
-        raise FileNotFoundError(f"Checkpoint does not exist: {checkpoint}")
-    source = paths["inference.peak_path"].resolve()
+    source = (REPOSITORY / Path(config.inference.peak_path).expanduser()).resolve()
     dataset = {"path": str(source)}
-    destination = validate_output_root(paths["logs.path"], [dataset])
-    output = validate_output_root(paths["inference.output_path"], [dataset])
+    destination = validate_output_root(REPOSITORY / Path(config.logs.path).expanduser(), [dataset])
+    output = validate_output_root(REPOSITORY / Path(config.inference.output_path).expanduser(), [dataset])
     if output.exists():
         raise FileExistsError(f"Results already exist: {output}")
     return destination

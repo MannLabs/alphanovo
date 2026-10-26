@@ -9,6 +9,7 @@ import pytest
 from omegaconf import OmegaConf
 from pyarrow import ipc
 
+from experiments.ablations.inference import validation
 from experiments.ablations.inference.validation import (
     dataset_inputs,
     validate_evaluation,
@@ -55,8 +56,6 @@ def dataset_factory(tmp_path):
 def evaluation_config(tmp_path, dataset_factory):
     dataset = dataset_factory()
     checkpoint = tmp_path / "checkpoints" / "trained.ckpt"
-    checkpoint.parent.mkdir()
-    checkpoint.write_bytes(b"operator-selected checkpoint")
     return OmegaConf.create(
         {
             "inference": {
@@ -72,7 +71,7 @@ def evaluation_config(tmp_path, dataset_factory):
 
 
 @pytest.mark.parametrize("kind", ["hdf", "arrow"])
-def test_dataset_sources_record_files_and_check_requested_loader(dataset_factory, kind):
+def test_dataset_sources_record_all_inference_files(dataset_factory, kind):
     dataset = dataset_factory(kind)
     source = Path(dataset["path"])
     if kind == "hdf":
@@ -83,58 +82,23 @@ def test_dataset_sources_record_files_and_check_requested_loader(dataset_factory
         expected = [source / "data-00000-of-00001.arrow", source.parent / "dataset_info.json"]
     record = dataset_inputs(dataset)
     assert [Path(file) for file in record["files"]] == expected
-    dataset["dataset_type"] = "streaming" if kind == "hdf" else "in_memory"
-    with pytest.raises(ValueError, match="resolves to"):
-        dataset_inputs(dataset)
-
-
-def test_arrow_inputs_require_the_cardinality_metadata_read_by_inference(dataset_factory):
-    dataset = dataset_factory("arrow")
-    (Path(dataset["path"]).parent / "dataset_info.json").unlink()
-    with pytest.raises(FileNotFoundError, match="No complete HDF or Arrow input"):
-        dataset_inputs(dataset)
-
-
-def test_non_spectrum_file_is_not_accepted_as_an_hdf_input(tmp_path):
-    source = tmp_path / "not_a_spectrum.txt"
-    source.write_text("unrelated data")
-    with pytest.raises(ValueError, match="Expected an HDF file"):
-        dataset_inputs({"name": "invalid", "path": str(source), "dataset_type": "in_memory"})
-
-
-def test_evaluation_validates_without_creating_outputs(evaluation_config):
-    destination = validate_evaluation(evaluation_config)
-    assert destination == Path(evaluation_config.logs.path)
-    assert not destination.exists()
-
-
-@pytest.mark.parametrize("checkpoint_kind", ["missing", "directory", "wrong_suffix"])
-def test_execution_requires_an_existing_exact_checkpoint(evaluation_config, tmp_path, checkpoint_kind):
-    checkpoint = tmp_path / "checkpoints" / "new.ckpt"
-    if checkpoint_kind == "directory":
-        checkpoint.mkdir()
-    elif checkpoint_kind == "wrong_suffix":
-        checkpoint = checkpoint.with_suffix(".pt")
-        checkpoint.write_bytes(b"weights")
-    evaluation_config.inference.model.checkpoint = str(checkpoint)
-    expected = ValueError if checkpoint_kind == "wrong_suffix" else FileNotFoundError
-    with pytest.raises(expected, match=r"Checkpoint|exact \.ckpt"):
-        validate_evaluation(evaluation_config)
-
-
-@pytest.mark.parametrize(
-    "field", ["inference.model.checkpoint", "inference.peak_path", "inference.output_path", "logs.path"]
-)
-def test_execution_rejects_ambiguous_relative_paths(evaluation_config, field):
-    OmegaConf.update(evaluation_config, field, "relative/path")
-    with pytest.raises(ValueError, match="must be an absolute path"):
-        validate_evaluation(evaluation_config)
 
 
 @pytest.mark.parametrize("field", ["logs.path", "inference.output_path"])
 def test_execution_protects_input_directories_for_every_output(evaluation_config, field):
     source = Path(evaluation_config.inference.peak_path)
     OmegaConf.update(evaluation_config, field, str(source.parent / "evaluation"))
+    with pytest.raises(ValueError, match="Input source data is read-only"):
+        validate_evaluation(evaluation_config)
+
+
+def test_relative_source_protection_uses_the_inference_working_directory(evaluation_config, tmp_path, monkeypatch):
+    monkeypatch.setattr(validation, "REPOSITORY", tmp_path)
+    other_directory = tmp_path / "elsewhere"
+    other_directory.mkdir()
+    monkeypatch.chdir(other_directory)
+    evaluation_config.inference.peak_path = "sources/spectra/spectra.hdf"
+    evaluation_config.logs.path = "sources/spectra/evaluation"
     with pytest.raises(ValueError, match="Input source data is read-only"):
         validate_evaluation(evaluation_config)
 

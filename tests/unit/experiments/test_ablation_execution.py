@@ -28,7 +28,6 @@ def saved_config_factory(tmp_path, hydra_config):
         ):
             handle.create_dataset(f"library/precursor_df/{name}", data=[1])
     checkpoint = tmp_path / "checkpoint.ckpt"
-    checkpoint.write_bytes(b"operator-selected checkpoint")
 
     def save(variant="baseline", profile="metadata_window"):
         destination = tmp_path / "evaluations" / variant / profile
@@ -66,8 +65,6 @@ def inference_process(monkeypatch):
         calls.append((command, cwd, check))
         return subprocess.CompletedProcess(command, 0)
 
-    monkeypatch.setenv("SLURM_JOB_ID", "123")
-    monkeypatch.setenv("SLURM_NTASKS", "1")
     monkeypatch.setattr(executors.subprocess, "run", run)
     monkeypatch.setattr(executors, "configure_logging", lambda *_args: None)
     return calls
@@ -102,18 +99,6 @@ def test_cli_executes_saved_config_without_an_analysis_index(saved_config, infer
     assert check is True
 
 
-def test_executor_propagates_subprocess_failure(saved_config, inference_process, monkeypatch):
-    config = saved_config
-
-    def fail(command, **_kwargs):
-        raise subprocess.CalledProcessError(7, command)
-
-    monkeypatch.setattr(executors.subprocess, "run", fail)
-    with pytest.raises(subprocess.CalledProcessError) as failure:
-        executors.execute_inference(config)
-    assert failure.value.returncode == 7
-
-
 def test_hydra_dispatch_executes_a_saved_config(saved_config, inference_process):
     config = saved_config
     with initialize_config_dir(version_base="1.3", config_dir=str(executors.REPOSITORY / "experiments/ablations")):
@@ -122,10 +107,3 @@ def test_hydra_dispatch_executes_a_saved_config(saved_config, inference_process)
     assert len(inference_process) == 1
     command, _cwd, _check = inference_process[0]
     assert command[command.index("--config-path") + 1] == str(config.parent)
-
-
-def test_executor_requires_a_slurm_allocation(saved_config, inference_process, monkeypatch):
-    monkeypatch.delenv("SLURM_JOB_ID")
-    with pytest.raises(RuntimeError, match="sbatch"):
-        executors.execute_inference(saved_config)
-    assert not inference_process

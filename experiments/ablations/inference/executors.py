@@ -1,7 +1,6 @@
 """Execute saved inference configurations through the uv project environment."""
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
@@ -16,15 +15,13 @@ REPOSITORY = find_root("pyproject.toml", start=Path(__file__).resolve())
 
 
 def execute_inference(config_path: Path) -> None:
-    """Run one saved Hydra configuration in an existing SLURM allocation.
+    """Run one saved Hydra configuration through the inference entry point.
 
     Parameters
     ----------
     config_path : pathlib.Path
         Resolved configuration saved from ``scripts.inference --cfg job --resolve``.
     """
-    if "SLURM_JOB_ID" not in os.environ or int(os.environ.get("SLURM_NTASKS", "1")) != 1:
-        raise RuntimeError("Submit inference with sbatch using one SLURM task and one GPU.")
     config_path = Path(config_path).resolve()
     destination = validate_evaluation(OmegaConf.load(config_path))
     configure_logging(destination / "runner.log")

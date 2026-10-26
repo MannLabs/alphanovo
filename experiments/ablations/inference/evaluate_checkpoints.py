@@ -16,8 +16,8 @@ def main() -> None:
 
 
 @app.command()
-def run(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Execute a saved config with uv inside a SLURM allocation."""
+def run(config: Annotated[Path, typer.Option()]) -> None:
+    """Execute a saved config with uv."""
     execute_inference(config)
 
 

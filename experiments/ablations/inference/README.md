@@ -47,9 +47,10 @@ uv run --no-sync python -m scripts.inference --cfg job --resolve \
 
 Repeat for the selected profiles, variants and datasets, keeping each evaluation
 in its own `<study>/<training variant>/<inference profile>/<dataset>/` directory.
-Use absolute checkpoint, input, log and output paths outside the source data.
-Execution rejects existing results and writes into source directories. The
-inference dataset loader requires recorded isolation windows for window scoring.
+Relative checkpoint, input, log and output paths use the repository root. Keep
+outputs outside the source data. Execution rejects existing results and writes
+into source directories. The inference dataset loader requires recorded isolation
+windows for window scoring.
 
 The agent prepares `manifest.json` as a small analysis index. Dataset entries
 describe the source population and list its files; jobs identify the training
@@ -82,7 +83,7 @@ variant, inference profile, dataset and directory containing `config.yaml`:
 ```
 
 Include every source shard (or HDF file); `dataset_inputs` in
-[validation.py](validation.py) resolves these files and checks the loader.
+[validation.py](validation.py) resolves these files.
 `regime` identifies the cohort: `tryptic`, `nontryptic`, `phospho`, `hla` or `ptm`.
 The index locates configs and source datasets. Each saved config remains
 authoritative for its checkpoint, inference input and prediction output paths.
