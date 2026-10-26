@@ -38,7 +38,6 @@ SOURCE_COLUMNS = (
     "isolation_window_lower_offset",
     "isolation_window_upper_offset",
 )
-MAX_BINS = 1_000_000
 
 
 class HistogramUnit(StrEnum):
@@ -102,20 +101,11 @@ def _shared_edges(values: pd.DataFrame, bin_width: float) -> np.ndarray:
     measurements = values.loc[:, list(QUANTITIES)].to_numpy(dtype=float)
     lower, upper = float(measurements.min()), float(measurements.max())
     limits = np.asarray([lower, upper]) / bin_width
-    if not np.isfinite(limits).all():
-        raise ValueError("The bin width is too small for the complete observed range.")
     first, last = int(np.floor(limits[0])), int(np.ceil(limits[1]))
     first -= first * bin_width > lower
     last += last * bin_width < upper
     last = max(first + 1, last)
-    if last - first > MAX_BINS:
-        raise ValueError(f"The complete range needs more than {MAX_BINS} bins; choose a larger bin width.")
-    edges = np.arange(first, last + 1, dtype=float) * bin_width
-    if not np.isfinite(edges).all() or not (np.diff(edges) > 0).all():
-        raise ValueError("The bin width cannot resolve distinct finite bin edges across the complete range.")
-    assert edges[0] <= lower
-    assert edges[-1] >= upper
-    return edges
+    return np.arange(first, last + 1, dtype=float) * bin_width
 
 
 def histogram_counts(
@@ -158,7 +148,6 @@ def histogram_counts(
         rows = values.loc[values["dataset"] == dataset]
         for quantity in QUANTITIES:
             counts, _ = np.histogram(rows[quantity].to_numpy(), bins=edges)
-            assert counts.sum() == len(rows)
             frames.append(
                 pd.DataFrame(
                     {

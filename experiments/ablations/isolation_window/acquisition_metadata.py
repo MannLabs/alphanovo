@@ -107,8 +107,6 @@ def acquisition_tasks(frame: pd.DataFrame, copy_plan: dict, staged_root: Path) -
             raw_root = Path(*source.parts[: source.parts.index("raw_data") + 1])
             relative = source.relative_to(raw_root)
             staged = staged_root / project / relative
-            if not staged.is_file():
-                raise FileNotFoundError(staged)
             tasks.append(
                 {
                     "task": len(tasks),
@@ -168,8 +166,6 @@ def _run_raw_task(raw_python: Path, output: Path, task: int) -> None:
 @app.command()
 def acquisitions(output: Path, raw_python: Path, workers: int = 8) -> None:
     """Extract the recorded precursor, window and retention time for each scan."""
-    if not 1 <= workers <= 32:
-        raise ValueError("Workers must be between 1 and 32")
     output = output.resolve()
     tasks = json.loads((output / "acquisition_tasks.json").read_text())
     (output / "raw").mkdir(exist_ok=False)
@@ -193,8 +189,6 @@ def finalize(output: Path) -> None:
     joined = spectra.merge(raw, on=keys, how="left", validate="many_to_one", sort=False, indicator=True)
     if not joined.pop("_merge").eq("both").all():
         raise ValueError("Every spectrum-label entry requires recorded acquisition metadata.")
-    if not joined[["dataset", "spec_idx"]].equals(spectra[["dataset", "spec_idx"]]):
-        raise ValueError("Spectrum-label order changed while joining scan metadata.")
     for column, raw_column in [(name, f"raw_{name}") for name in WINDOW_COLUMNS] + [("rt", "raw_rt")]:
         if not np.array_equal(joined[column], joined[raw_column]):
             raise ValueError(f"Recorded acquisition differs from HDF: {column}")

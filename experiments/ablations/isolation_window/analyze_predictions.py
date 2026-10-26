@@ -26,8 +26,6 @@ app = typer.Typer(no_args_is_help=True)
 
 
 def _write_csv(path: Path, rows: list[dict]) -> None:
-    if not rows:
-        raise ValueError(f"Refusing to write an empty analysis table: {path}")
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()

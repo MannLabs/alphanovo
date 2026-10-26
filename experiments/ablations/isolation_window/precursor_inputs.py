@@ -57,8 +57,7 @@ def export_inputs(manifest: Path, output: Path) -> int:
     manifest : pathlib.Path
         Analysis index listing source files, which are opened read-only.
     output : pathlib.Path
-        Explicit CSV destination. Existing files are never overwritten, and a
-        partially written CSV is removed if metadata extraction fails.
+        Explicit CSV destination. Existing files are never overwritten.
 
     Returns
     -------
@@ -68,21 +67,17 @@ def export_inputs(manifest: Path, output: Path) -> int:
     readers = {".arrow": _arrow_rows, ".hdf": _hdf_rows}
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("x", newline="", encoding="utf-8") as handle:
-        try:
-            writer = csv.DictWriter(handle, fieldnames=OUTPUT_FIELDS)
-            writer.writeheader()
-            count = 0
-            for dataset in json.loads(manifest.read_text())["datasets"]:
-                for source in dataset["files"]:
-                    path = Path(source)
-                    if path.suffix == ".json":
-                        continue
-                    for row in readers[path.suffix](path):
-                        writer.writerow({"dataset": dataset["name"], "regime": dataset["regime"], **row})
-                        count += 1
-        except Exception:
-            output.unlink()
-            raise
+        writer = csv.DictWriter(handle, fieldnames=OUTPUT_FIELDS)
+        writer.writeheader()
+        count = 0
+        for dataset in json.loads(manifest.read_text())["datasets"]:
+            for source in dataset["files"]:
+                path = Path(source)
+                if path.suffix == ".json":
+                    continue
+                for row in readers[path.suffix](path):
+                    writer.writerow({"dataset": dataset["name"], "regime": dataset["regime"], **row})
+                    count += 1
     return count
 
 
