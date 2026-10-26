@@ -23,7 +23,6 @@ from alphanovo.tokenizers import (
     DecodeDirection,
     aligned_values_to_canonical_order,
     to_canonical_token_order,
-    validate_decode_direction,
 )
 from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
@@ -132,7 +131,6 @@ class InferenceHelpersMixin:
         InferenceOutput
             Output container with logits, predictions, confidences, and metadata.
         """
-        decode_direction = validate_decode_direction(decode_direction)
         decoder = self.decoders[decode_direction]
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
@@ -490,7 +488,6 @@ class InferenceHelpersMixin:
         stopping_criteria : StoppingCriteriaList
             Empty list since constraints are enforced via LogitsProcessors.
         """
-        decode_direction = validate_decode_direction(decode_direction)
         processors = [
             # Prevent generation of the padding token which leads to empty sequences in greedy decoding.
             PadTokenLogitsProcessor(pad_token_id=self.alphabet.padding_idx, eos_token_id=self.alphabet.eos_idx),
@@ -560,7 +557,6 @@ class InferenceHelpersMixin:
         InferenceOutput
             Output container with generated sequences, confidence scores, and config.
         """
-        decode_direction = validate_decode_direction(decode_direction)
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]

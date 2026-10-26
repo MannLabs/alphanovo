@@ -8,6 +8,10 @@ contains the study overrides; variant YAMLs specify the interventions.
 Batch sizes use the shared B200 loader preset.
 `max_steps` sets that budget; `max_epochs: -1` disables the epoch cap.
 
+`model.decoder_directions` accepts `n_to_c`, `c_to_n`, or `both` (the default).
+The C-to-N training variant selects `c_to_n` and uses that decoder's validation
+loss through `model.default_decoder_direction=c_to_n`.
+
 Run from the repository root. Preview a configuration by replacing `--multirun`
 with `--cfg job --resolve`. Submit a smoke for the selected variant through
 Hydra/Submitit:

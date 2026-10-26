@@ -71,8 +71,8 @@ def validate_direction_budget(panel: PairedSpectrumCorrectness, family: str, stu
         return
     for dataset, settings in panel.metadata.items():
         for alias, values in settings.items():
-            directions = ["n_to_c", "c_to_n"] if alias == "pooled" else [alias.removeprefix("direction_")]
-            if values["total_beams"] != 20 or set(values["decoder_directions"]) != set(directions):
+            directions = "both" if alias == "pooled" else alias.removeprefix("direction_")
+            if values["total_beams"] != 20 or values["decoder_directions"] != directions:
                 raise ValueError(f"Direction beam budget differs from the common baseline: {dataset}/{alias}.")
 
 

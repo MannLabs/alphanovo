@@ -5,7 +5,6 @@ from alphanovo.tokenizers.direction import (
     aligned_values_to_canonical_order,
     reverse_peptide_token_tensors,
     to_canonical_token_order,
-    validate_decode_direction,
 )
 from alphanovo.tokenizers.tokenizers import Alphabet
 
@@ -17,5 +16,4 @@ __all__ = [
     "aligned_values_to_canonical_order",
     "reverse_peptide_token_tensors",
     "to_canonical_token_order",
-    "validate_decode_direction",
 ]

@@ -249,8 +249,8 @@ class TrainingMixin:
 
         model_params = {
             "dim_model": self.config.model.dim_model,
-            "decode_direction": self.config.model.decode_direction,
-            "decoder_directions": tuple(self.config.model.decoder_directions),
+            "default_decoder_direction": self.config.model.default_decoder_direction,
+            "decoder_directions": self.config.model.decoder_directions,
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,

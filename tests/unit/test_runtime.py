@@ -61,7 +61,7 @@ class TestInferenceConfig:
             cfg = compose(config_name="inference")
 
         assert cfg.model.n_beams == 5
-        assert cfg.inference.decoder_directions == ["n_to_c", "c_to_n"]
+        assert cfg.inference.decoder_directions == "both"
         assert cfg.model.prediction_method == "constrained"
         assert cfg.preprocessing.min_intensity == 0.0
         assert cfg.training.multi_objective.enabled is False
@@ -83,16 +83,17 @@ class TestInferenceConfig:
         assert cfg.inference.save_speclib is False
         assert "context_path" not in cfg.inference
 
-    def test_inference_overrides_yield_to_cli(self):
+    @pytest.mark.parametrize("directions", ["n_to_c", "c_to_n", "both"])
+    def test_inference_overrides_yield_to_cli(self, directions):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
             cfg = compose(
                 config_name="inference",
-                overrides=["model.n_beams=10", "inference.decoder_directions=[n_to_c]"],
+                overrides=["model.n_beams=10", f"inference.decoder_directions={directions}"],
             )
 
         assert cfg.model.n_beams == 10
-        assert cfg.inference.decoder_directions == ["n_to_c"]
+        assert cfg.inference.decoder_directions == directions
 
     def test_training_root_is_unaffected(self):
         config_dir = str(here() / "config")
@@ -237,11 +238,42 @@ class TestTrainerInitialization:
 class TestModelInitialization:
     """Test model initialization."""
 
-    def test_initialize_alphanovo_model(self, controller):
-        """Test AlphaNovo model initialization."""
-        controller.config.model.name = "alphanovo"
-        controller.initialize_trainer()
+    @pytest.mark.parametrize(
+        ("selection", "expected"),
+        [("both", ("n_to_c", "c_to_n")), ("n_to_c", ("n_to_c",)), ("c_to_n", ("c_to_n",))],
+    )
+    def test_initialize_alphanovo_model(self, controller, selection, expected):
+        with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
+            cfg = compose(
+                config_name="test",
+                overrides=[
+                    f"model.decoder_directions={selection}",
+                    f"model.default_decoder_direction={expected[0]}",
+                    f"inference.decoder_directions={selection}",
+                ],
+            )
+        controller.config.model = cfg.model
         controller.initialize_model(load_weights=False)
+        controller.model.set_inference_decoder_directions(cfg.inference.decoder_directions)
+
+        assert controller.model.decoder_directions == controller.model.inference_decoder_directions == expected
+        assert tuple(controller.model.decoders) == expected
+        assert controller.model.hparams.decoder_directions == selection
+
+    @pytest.mark.parametrize("section", ["model", "inference"])
+    @pytest.mark.parametrize("selection", ["invalid", "null", "[n_to_c,c_to_n]"])
+    def test_hydra_decoder_selection_rejects_invalid_values(self, controller, section, selection):
+        with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
+            cfg = compose(config_name="test", overrides=[f"{section}.decoder_directions={selection}"])
+        controller.config.model = cfg.model
+
+        if section == "model":
+            with pytest.raises(ValueError, match="decoder_directions must be"):
+                controller.initialize_model(load_weights=False)
+        else:
+            controller.initialize_model(load_weights=False)
+            with pytest.raises(ValueError, match="unavailable in checkpoint"):
+                controller.model.set_inference_decoder_directions(cfg.inference.decoder_directions)
 
     def test_load_model_uses_cpu_map_location(self, controller):
         """Test checkpoint loading deserializes tensors onto CPU first."""
@@ -296,13 +328,13 @@ class TestModelInitialization:
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
         assert call_kwargs["gradient_cosine_interval"] == controller.config.training.gradient_cosine_interval
 
-    def test_non_default_decode_direction_selects_inference_decoder_only(self, controller):
-        controller.config.model.decode_direction = "c_to_n"
+    def test_default_decoder_direction_selects_default_decoder(self, controller):
+        controller.config.model.default_decoder_direction = "c_to_n"
 
         controller.initialize_model(load_weights=False)
         controller.initialize_data_module()
 
-        assert controller.model.decode_direction == "c_to_n"
+        assert controller.model.default_decoder_direction == "c_to_n"
         assert controller.model.decoder is controller.model.decoders["c_to_n"]
 
 
@@ -683,7 +715,7 @@ class TestLoadModel:
                 for parameter in decoder.parameters():
                     parameter.zero_()
         controller.config.inference.model.checkpoint = str(checkpoint_path)
-        controller.config.inference.decoder_directions = [direction]
+        controller.config.inference.decoder_directions = direction
 
         controller._load_model()
 

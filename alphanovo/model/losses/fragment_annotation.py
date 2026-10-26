@@ -31,7 +31,7 @@ from alphanovo.model.rope import (
     apply_rope_split,
     negate_rope,
 )
-from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
+from alphanovo.tokenizers import DecodeDirection
 
 ION_FAMILIES = tuple(SERIES_MAPPING.keys())
 IGNORE_INDEX = -100
@@ -643,7 +643,6 @@ class FragmentAnnotationHead(nn.Module):
         decode_direction: DecodeDirection = "n_to_c",
     ) -> tuple[Tensor, Tensor]:
         """Build per-query positive candidate masks for each retrieval group."""
-        decode_direction = validate_decode_direction(decode_direction)
         cleavage_steps = torch.arange(
             1,
             max_cleavage_steps + 1,

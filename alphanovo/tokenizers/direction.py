@@ -1,4 +1,4 @@
-from typing import Literal, cast, get_args
+from typing import Literal, get_args
 
 import torch
 
@@ -7,30 +7,6 @@ from alphanovo.tokenizers.tokenizers import Alphabet
 DecodeDirection = Literal["n_to_c", "c_to_n"]
 
 DECODER_DIRECTIONS: tuple[DecodeDirection, DecodeDirection] = get_args(DecodeDirection)
-
-
-def validate_decode_direction(direction: str) -> DecodeDirection:
-    """Validate and normalize a peptide decoding direction.
-
-    Parameters
-    ----------
-    direction : str
-        Direction to validate.
-
-    Returns
-    -------
-    DecodeDirection
-        The validated direction.
-
-    Raises
-    ------
-    ValueError
-        If ``direction`` is not ``"n_to_c"`` or ``"c_to_n"``.
-    """
-    valid_directions = get_args(DecodeDirection)
-    if direction not in valid_directions:
-        raise ValueError(f"decode_direction must be one of {valid_directions}, got {direction!r}")
-    return cast("DecodeDirection", direction)
 
 
 def reverse_peptide_token_tensors(tokens: torch.Tensor, alphabet: Alphabet) -> torch.Tensor:
@@ -111,7 +87,8 @@ def aligned_values_to_canonical_order(
     torch.Tensor
         ``values`` in canonical N-to-C alignment.
     """
-    validate_decode_direction(direction)
+    if direction not in DECODER_DIRECTIONS:
+        raise ValueError(f"decode_direction must be one of {DECODER_DIRECTIONS}, got {direction!r}")
     if values.shape != tokens.shape:
         raise ValueError(f"values shape {tuple(values.shape)} must match tokens shape {tuple(tokens.shape)}")
     sequence_length = tokens.shape[-1]
@@ -143,7 +120,8 @@ def to_canonical_token_order(
     torch.Tensor | None
         Canonical N-to-C tokens, or ``None`` when ``tokens`` is ``None``.
     """
-    validate_decode_direction(direction)
+    if direction not in DECODER_DIRECTIONS:
+        raise ValueError(f"decode_direction must be one of {DECODER_DIRECTIONS}, got {direction!r}")
     if tokens is None or direction == "n_to_c":
         return tokens
     return reverse_peptide_token_tensors(tokens, alphabet)

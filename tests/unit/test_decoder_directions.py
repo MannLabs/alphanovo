@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from lightning import __version__ as lightning_version
 from omegaconf import OmegaConf
 from torch.nn import functional
 
@@ -11,55 +12,61 @@ from alphanovo.model.alphanovo import AlphaNovo
 @pytest.mark.parametrize(
     ("directions", "expected"),
     [
-        (("n_to_c", "c_to_n"), ("n_to_c", "c_to_n")),
-        (("n_to_c",), ("n_to_c",)),
-        (["c_to_n"], ("c_to_n",)),
-        (["c_to_n", "n_to_c"], ("n_to_c", "c_to_n")),
-        (OmegaConf.create(["c_to_n", "n_to_c"]), ("n_to_c", "c_to_n")),
+        ("both", ("n_to_c", "c_to_n")),
+        ("n_to_c", ("n_to_c",)),
+        ("c_to_n", ("c_to_n",)),
     ],
 )
-def test_inference_decoder_selection_keeps_canonical_order(alphanovo_model, directions, expected):
+@pytest.mark.parametrize("selection", ["construction", "inference"])
+def test_decoder_selection_resolves_strings(tiny_model_kwargs, directions, expected, selection):
+    alphanovo_model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "decoder_directions": directions if selection == "construction" else "both",
+            "default_decoder_direction": expected[0],
+        }
+    )
     alphanovo_model.set_inference_decoder_directions(directions)
 
     assert alphanovo_model.inference_decoder_directions == expected
-    assert alphanovo_model.decoder_directions == ("n_to_c", "c_to_n")
-    alphanovo_model.set_inference_decoder_directions(("n_to_c", "c_to_n"))
+    assert tuple(alphanovo_model.decoders) == (expected if selection == "construction" else ("n_to_c", "c_to_n"))
+    assert alphanovo_model.decoder is alphanovo_model.decoders[expected[0]]
+    assert alphanovo_model.hparams.decoder_directions == (directions if selection == "construction" else "both")
+
+
+@pytest.mark.parametrize(
+    "directions",
+    [None, {"n_to_c"}, [], ["n_to_c"], ("n_to_c", "c_to_n"), OmegaConf.create(["n_to_c", "c_to_n"]), "invalid", ""],
+)
+@pytest.mark.parametrize("selection", ["construction", "inference"])
+def test_decoder_selection_rejects_invalid_directions(alphanovo_model, tiny_model_kwargs, directions, selection):
+    if selection == "construction":
+        with pytest.raises(ValueError, match="decoder_directions must be"):
+            AlphaNovo(**{**tiny_model_kwargs, "decoder_directions": directions})
+    else:
+        with pytest.raises(ValueError, match="unavailable in checkpoint"):
+            alphanovo_model.set_inference_decoder_directions(directions)
+
     assert alphanovo_model.inference_decoder_directions == ("n_to_c", "c_to_n")
 
 
 @pytest.mark.parametrize(
-    ("directions", "exception_type", "message"),
-    [
-        (None, TypeError, "sequence"),
-        ("n_to_c", TypeError, "sequence"),
-        ({"n_to_c"}, TypeError, "sequence"),
-        ([], ValueError, "nonempty"),
-        (("n_to_c", "n_to_c"), ValueError, "unique"),
-        (("invalid",), ValueError, "subset"),
-        (("n_to_c", "invalid"), ValueError, "subset"),
-    ],
+    ("trained_direction", "unavailable_direction"),
+    [("n_to_c", "c_to_n"), ("c_to_n", "n_to_c"), ("n_to_c", "both"), ("c_to_n", "both")],
 )
-def test_inference_decoder_selection_rejects_invalid_directions(alphanovo_model, directions, exception_type, message):
-    with pytest.raises(exception_type, match=message):
-        alphanovo_model.set_inference_decoder_directions(directions)
-
-    assert alphanovo_model.inference_decoder_directions == ("n_to_c", "c_to_n")
-
-
-@pytest.mark.parametrize(("trained_direction", "unavailable_direction"), [("n_to_c", "c_to_n"), ("c_to_n", "n_to_c")])
 def test_inference_decoder_selection_rejects_unavailable_direction(
     tiny_model_kwargs, trained_direction, unavailable_direction
 ):
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
-            "decoder_directions": (trained_direction,),
-            "decode_direction": trained_direction,
+            "decoder_directions": trained_direction,
+            "default_decoder_direction": trained_direction,
         }
     )
 
     with pytest.raises(ValueError, match="unavailable in checkpoint"):
-        model.set_inference_decoder_directions((unavailable_direction,))
+        model.set_inference_decoder_directions(unavailable_direction)
 
     assert model.inference_decoder_directions == (trained_direction,)
 
@@ -69,9 +76,53 @@ def test_inference_decoder_selection_rejects_insufficient_candidates(tiny_model_
     model = AlphaNovo(**{**tiny_model_kwargs, "n_beams": 2, "num_return_sequences": 3})
 
     with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
-        model.set_inference_decoder_directions((direction,))
+        model.set_inference_decoder_directions(direction)
 
     assert model.inference_decoder_directions == ("n_to_c", "c_to_n")
+
+
+@pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
+def test_single_decoder_construction_rejects_insufficient_candidates(tiny_model_kwargs, direction):
+    with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
+        AlphaNovo(
+            **{
+                **tiny_model_kwargs,
+                "decoder_directions": direction,
+                "default_decoder_direction": direction,
+                "n_beams": 2,
+                "num_return_sequences": 3,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [("both", ("n_to_c", "c_to_n")), ("n_to_c", ("n_to_c",)), ("c_to_n", ("c_to_n",))],
+)
+def test_checkpoint_round_trip_preserves_selection_string_and_decoder_weights(
+    tiny_model_kwargs, tmp_path, selection, expected
+):
+    model = AlphaNovo(
+        **{**tiny_model_kwargs, "decoder_directions": selection, "default_decoder_direction": expected[0]}
+    )
+    model.set_inference_decoder_directions(expected[0])
+    checkpoint = {
+        "state_dict": model.state_dict(),
+        "hyper_parameters": dict(model.hparams),
+        "pytorch-lightning_version": lightning_version,
+    }
+    model.on_save_checkpoint(checkpoint)
+    path = tmp_path / "model.ckpt"
+    torch.save(checkpoint, path)
+
+    loaded = AlphaNovo.load_from_checkpoint(path, alphabet=model.alphabet, weights_only=False)
+
+    assert checkpoint["hyper_parameters"]["decoder_directions"] == selection
+    assert checkpoint["alphanovo_decoder_directions"] == expected
+    assert loaded.hparams.decoder_directions == selection
+    assert loaded.inference_decoder_directions == loaded.decoder_directions == tuple(loaded.decoders) == expected
+    for key, value in model.state_dict().items():
+        torch.testing.assert_close(loaded.state_dict()[key], value)
 
 
 @pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
@@ -81,8 +132,8 @@ def test_single_direction_training_uses_full_ce_and_backpropagates(
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
-            "decoder_directions": (direction,),
-            "decode_direction": direction,
+            "decoder_directions": direction,
+            "default_decoder_direction": direction,
         }
     )
     model._trainer = mock_trainer
@@ -109,4 +160,29 @@ def test_single_direction_training_uses_full_ce_and_backpropagates(
     for component in (model.encoder, model.decoder):
         assert any(
             parameter.grad is not None and parameter.grad.abs().sum() > 0 for parameter in component.parameters()
+        )
+
+
+@pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
+def test_gradient_diagnostic_requires_both_decoders(tiny_model_kwargs, direction):
+    with pytest.raises(ValueError, match="requires both decoder directions"):
+        AlphaNovo(
+            **{
+                **tiny_model_kwargs,
+                "decoder_directions": direction,
+                "default_decoder_direction": direction,
+                "gradient_cosine_interval": 1,
+            }
+        )
+
+
+@pytest.mark.parametrize("direction", [None, "invalid", "c_to_n"])
+def test_default_decoder_must_be_available(tiny_model_kwargs, direction):
+    with pytest.raises(ValueError):
+        AlphaNovo(
+            **{
+                **tiny_model_kwargs,
+                "decoder_directions": "n_to_c",
+                "default_decoder_direction": direction,
+            }
         )

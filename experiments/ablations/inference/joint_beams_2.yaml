@@ -8,7 +8,7 @@ inference_ablation:
   study: beam_count
 
 inference:
-  decoder_directions: [n_to_c, c_to_n]
+  decoder_directions: both
 
 model:
   n_beams: 2

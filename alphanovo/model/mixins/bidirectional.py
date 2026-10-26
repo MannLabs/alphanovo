@@ -12,7 +12,6 @@ from alphanovo.tokenizers import (
     DECODER_DIRECTIONS,
     DecodeDirection,
     reverse_peptide_token_tensors,
-    validate_decode_direction,
 )
 
 _CHECKPOINT_DECODER_DIRECTIONS_KEY = "alphanovo_decoder_directions"
@@ -57,49 +56,27 @@ class BidirectionalDecodingMixin:
             return canonical_tokens
         return reverse_peptide_token_tensors(canonical_tokens, self.alphabet)
 
-    def _resolve_decoder_directions(self, directions: Sequence[DecodeDirection]) -> tuple[DecodeDirection, ...]:
-        """Validate directions and order N-to-C before C-to-N for fusion.
+    def set_inference_decoder_directions(self, directions: str) -> None:
+        """Select checkpoint decoders for inference without changing its architecture.
 
-        This fixed order makes tied confidence scores favor N-to-C regardless
-        of the order in which directions were requested.
+        Parameters
+        ----------
+        directions : {"n_to_c", "c_to_n", "both"}
+            Selection of trained decoders.
+
+        Raises
+        ------
+        ValueError
+            If directions are invalid, absent from the checkpoint, or cannot
+            provide the requested number of returned beam candidates.
         """
-        invalid_type = isinstance(directions, str) or not isinstance(directions, Sequence)
-        if invalid_type:
-            raise TypeError("Inference decoder directions must be a sequence.")
-        invalid_selection = (
-            not directions
-            or any(direction not in DECODER_DIRECTIONS for direction in directions)
-            or len(set(directions)) != len(directions)
-        )
-        if invalid_selection:
-            raise ValueError(
-                f"Inference decoder directions must be a nonempty, unique subset of {DECODER_DIRECTIONS!r}."
-            )
-        unavailable = tuple(direction for direction in directions if direction not in self.decoder_directions)
+        resolved = DECODER_DIRECTIONS if directions == "both" else (directions,)
+        unavailable = tuple(direction for direction in resolved if direction not in self.decoder_directions)
         if unavailable:
             raise ValueError(
                 f"Inference decoder directions {unavailable!r} are unavailable in checkpoint "
                 f"decoder_directions={self.decoder_directions!r}."
             )
-        return tuple(direction for direction in DECODER_DIRECTIONS if direction in directions)
-
-    def set_inference_decoder_directions(self, directions: Sequence[DecodeDirection]) -> None:
-        """Select checkpoint decoders for inference without changing its architecture.
-
-        Parameters
-        ----------
-        directions : sequence of {"n_to_c", "c_to_n"}
-            Explicit, unique, nonempty selection of trained decoders.
-
-        Raises
-        ------
-        TypeError
-            If directions are not a non-string sequence, including None.
-        ValueError
-            If directions are invalid, absent from the checkpoint, or cannot
-            provide the requested number of returned beam candidates.
-        """
-        resolved = self._resolve_decoder_directions(directions)
         candidate_count = len(resolved) * self.generation_config.num_beams
         if self.num_return_sequences > candidate_count:
             raise ValueError(
@@ -116,7 +93,6 @@ class BidirectionalDecodingMixin:
         decoder_directions: Sequence[DecodeDirection],
     ) -> dict[DecodeDirection, InferenceOutput]:
         """Encode spectra once and run the explicitly selected decoders."""
-        directions = self._resolve_decoder_directions(decoder_directions)
         context = self._get_context(batch)
         encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
             batch["spectra"],
@@ -126,7 +102,7 @@ class BidirectionalDecodingMixin:
         )
 
         outputs: dict[DecodeDirection, InferenceOutput] = {}
-        for direction in directions:
+        for direction in decoder_directions:
             decode_kwargs = {
                 "encoder_outputs": encoder_outputs,
                 "encoder_attention_mask": encoder_attention_mask,
@@ -171,10 +147,7 @@ class BidirectionalDecodingMixin:
         prediction; beam (3-D) inputs yield the ``num_return_sequences``
         best candidates across configured directions, sorted by descending score.
         """
-        directions = self._resolve_decoder_directions(decoder_directions)
-        if set(outputs) != set(directions):
-            raise ValueError(f"Output decoder directions {tuple(outputs)!r} must match {directions!r}.")
-        ordered_outputs = [outputs[direction] for direction in directions]
+        ordered_outputs = [outputs[direction] for direction in decoder_directions]
         beams = [self._beams_and_scores(output) for output in ordered_outputs]
         max_length = max(prediction.size(-1) for prediction, _, _ in beams)
         pool_prediction = torch.cat(
@@ -184,7 +157,7 @@ class BidirectionalDecodingMixin:
         pool_direction = torch.cat(
             [
                 torch.full_like(confidence, DECODER_DIRECTIONS.index(direction), dtype=torch.long)
-                for direction, (_, confidence, _) in zip(directions, beams, strict=True)
+                for direction, (_, confidence, _) in zip(decoder_directions, beams, strict=True)
             ],
             dim=1,
         )
@@ -199,11 +172,6 @@ class BidirectionalDecodingMixin:
 
         greedy_inputs = all(output.prediction.dim() == 2 for output in ordered_outputs)
         num_fused = 1 if greedy_inputs else self.num_return_sequences
-        if num_fused > pool_confidence.size(1):
-            raise ValueError(
-                f"num_return_sequences={num_fused} exceeds the fused candidate pool of "
-                f"{pool_confidence.size(1)} sequences from selected decode directions."
-            )
         # Canonical pool order preserves N-to-C tie breaking when both decoders exist.
         order = pool_confidence.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
         conf = pool_confidence.gather(1, order)
@@ -332,7 +300,7 @@ class BidirectionalDecodingMixin:
                 f"Checkpoint{checkpoint_source} has no {_CHECKPOINT_DECODER_DIRECTIONS_KEY!r} metadata and is not "
                 "a checkpoint with an explicit decoder architecture. Train a new checkpoint."
             )
-        checkpoint_directions = tuple(validate_decode_direction(direction) for direction in checkpoint_directions)
+        checkpoint_directions = tuple(checkpoint_directions)
         if checkpoint_directions != self.decoder_directions:
             raise ValueError(
                 f"Checkpoint{checkpoint_source} decoder architecture mismatch: "

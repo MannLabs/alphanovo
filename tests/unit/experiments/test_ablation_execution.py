@@ -93,8 +93,8 @@ def test_saved_holdout_config_selects_trained_decoders(
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
-            "decoder_directions": tuple(config.model.decoder_directions),
-            "decode_direction": config.model.decode_direction,
+            "decoder_directions": config.model.decoder_directions,
+            "default_decoder_direction": config.model.default_decoder_direction,
         }
     )
 

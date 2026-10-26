@@ -12,7 +12,7 @@ data:
   context_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/tto/context.json
 
 model:
-  decode_direction: c_to_n
+  default_decoder_direction: c_to_n
 
 training:
   max_steps: 58144  # Derived from 10 epochs on MetaPTCM.

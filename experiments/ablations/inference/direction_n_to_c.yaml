@@ -8,4 +8,4 @@ inference_ablation:
   study: directions
 
 inference:
-  decoder_directions: [n_to_c]
+  decoder_directions: n_to_c

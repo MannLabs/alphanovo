@@ -17,7 +17,7 @@ from experiments.ablations.figures.inference_results import (
     load_aligned_panel,
     validate_measurement_settings,
 )
-from experiments.ablations.figures.study_inputs import read_study
+from experiments.ablations.figures.study_inputs import read_study, validate_direction_budget
 from experiments.ablations.inference.planning import compose_job
 from experiments.ablations.inference.validation import training_variants
 
@@ -120,6 +120,30 @@ def test_panel_reads_the_configured_outputs_and_checkpoint(evaluation_factory):
     panel = load_aligned_panel({"baseline": selection}, name="selected")
     assert panel.correctness.all()
     assert panel.metadata["species"]["baseline"]["checkpoint"] == config.inference.model.checkpoint
+
+
+@pytest.mark.parametrize(
+    ("directions", "alias", "beams"),
+    [("both", "pooled", 10), ("n_to_c", "direction_n_to_c", 20), ("c_to_n", "direction_c_to_n", 20)],
+)
+def test_direction_analysis_counts_selected_decoders(evaluation_factory, directions, alias, beams):
+    selection = evaluation_factory()
+    record = json.loads(selection.manifest.read_text())
+    path = Path(record["jobs"][0]["destination"]) / "config.yaml"
+    config = OmegaConf.load(path)
+    config.inference.decoder_directions = directions
+    config.model.n_beams = beams
+    OmegaConf.save(config, path)
+
+    panel = load_aligned_panel({alias: selection}, name="directions", reference=alias)
+
+    assert panel.metadata["species"][alias]["total_beams"] == 20
+    assert panel.metadata["species"][alias]["decoder_directions"] == directions
+    study = {"direction_comparison": {"total_beams": 20}}
+    validate_direction_budget(panel, "inference/directions", study)
+    panel.metadata["species"][alias]["decoder_directions"] = "c_to_n" if directions != "c_to_n" else "n_to_c"
+    with pytest.raises(ValueError, match="Direction beam budget differs"):
+        validate_direction_budget(panel, "inference/directions", study)
 
 
 @pytest.mark.parametrize("failure", ["missing_spectrum", "wrong_modification"])

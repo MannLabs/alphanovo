@@ -23,7 +23,7 @@ from alphanovo.model.rope import (
     compute_cumulative_mass,
     negate_rope,
 )
-from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
+from alphanovo.tokenizers import DecodeDirection
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
@@ -157,7 +157,7 @@ class PeptideDecoder(nn.Module):
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
         self.cross_attn_geometry_mode = cross_attn_geometry_mode
-        self.decode_direction = validate_decode_direction(decode_direction)
+        self.decode_direction = decode_direction
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
         self.batch_converter = BatchConverter(self.alphabet)
 

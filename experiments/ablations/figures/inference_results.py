@@ -227,7 +227,7 @@ def _load_dataset_pair(
             "profile": jobs[name]["profile"],
             "beams_per_decoder": config["model"]["n_beams"],
             "decoder_directions": directions,
-            "total_beams": len(directions) * config["model"]["n_beams"],
+            "total_beams": {"n_to_c": 1, "c_to_n": 1, "both": 2}[directions] * config["model"]["n_beams"],
             "training_seed": config["training"]["seed"]["random_seed"],
             "checkpoint": config["inference"]["model"]["checkpoint"],
             "measurement": current_settings,

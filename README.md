@@ -65,21 +65,22 @@ Autoregressive inference uses the decoder KV cache by default. Set
 `model.use_kv_cache=false` to use full-prefix recomputation, for example when
 comparing numerical behavior or performance.
 
-AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific
-peptide decoders. Training evaluates the encoder once per batch and optimizes the
-mean of the N-to-C and C-to-N decoder losses. Validation and testing decode
-both directions and report N-to-C, C-to-N, and fused metrics. Inference decodes
-both directions and merges their candidate pools: beam decoding returns the
-`num_return_sequences` highest-scoring candidates across both directions
-(`num_return_sequences` may be at most `2 * n_beams`), and greedy decoding
-returns the single higher-scoring direction's prediction. Ties
-select N-to-C. `model.decode_direction` selects which directional validation loss
-is also published under the existing `val/valid_greedy_loss` name; outputs and
-ground truth are always returned in canonical N-to-C order. Set
-`training.gradient_cosine_interval` to a positive step interval
-to log the exact cosine similarity between the two decoder losses' shared-encoder
-parameter gradients, or `null` to disable this diagnostic. Legacy single-decoder
-checkpoints are not compatible with the joint architecture.
+AlphaNovo checkpoints contain one shared spectrum encoder and the peptide decoders
+selected by `model.decoder_directions`: `n_to_c`, `c_to_n`, or `both` (the default).
+Training evaluates the encoder once per batch and optimizes the mean loss across
+the configured decoders. Validation and testing report their directional and fused
+metrics. `inference.decoder_directions` uses the same three strings and defaults
+to `both`; each selected decoder must exist in the checkpoint. Other values,
+including `null` and lists, are invalid.
+
+Inference merges the selected decoders' candidate pools. Beam decoding returns the
+`num_return_sequences` highest-scoring candidates, capped at the selected decoder
+count times `n_beams`. Greedy decoding returns one prediction. Ties select N-to-C.
+`model.default_decoder_direction` selects which available decoder's validation loss
+is published as `val/valid_greedy_loss`; outputs and ground truth are always returned
+in canonical N-to-C order. With both decoders, set `training.gradient_cosine_interval`
+to a positive step interval to log the cosine similarity between their shared-encoder
+parameter gradients, or `null` to disable this diagnostic.
 
 The standard training entry point trains the joint model. A saved joint checkpoint
 loads directly through the regular inference entry point; training-only auxiliary

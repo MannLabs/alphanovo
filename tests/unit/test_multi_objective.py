@@ -119,8 +119,8 @@ def test_c_to_n_only_contrastive_uses_canonical_peptides(tiny_model_kwargs, mock
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
-            "decoder_directions": ("c_to_n",),
-            "decode_direction": "c_to_n",
+            "decoder_directions": "c_to_n",
+            "default_decoder_direction": "c_to_n",
             "multi_objective_config": config,
         }
     )

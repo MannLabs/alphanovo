@@ -319,7 +319,7 @@ class TestSingleGPUCPUFallback:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         model = create_tiny_model(
-            {**tiny_alphanovo_config, "decode_direction": "c_to_n", "use_kv_cache": False},
+            {**tiny_alphanovo_config, "default_decoder_direction": "c_to_n", "use_kv_cache": False},
             integration_alphabet,
         )
         datamodule = create_datamodule(
@@ -384,7 +384,7 @@ class TestSingleGPUCPUFallback:
             [token_a, token_e, token_p, integration_alphabet.eos_idx],
             dtype=expected_prediction.dtype,
         )
-        assert loaded.decode_direction == "c_to_n"
+        assert loaded.default_decoder_direction == "c_to_n"
         assert torch.equal(output.prediction, expected_prediction)
         assert torch.equal(output.gt_tokens, expected_truth)
 

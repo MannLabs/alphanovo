@@ -36,7 +36,7 @@ import torch.nn.functional as F  # noqa: N812
 from torch import Tensor, nn
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 
-from alphanovo.tokenizers.direction import DecodeDirection, validate_decode_direction
+from alphanovo.tokenizers.direction import DECODER_DIRECTIONS, DecodeDirection
 
 try:
     from flash_attn import flash_attn_varlen_func
@@ -320,7 +320,8 @@ def build_retrieval_group_head_mask(
         Boolean mask of shape ``(4, n_head)``. Row order is
         ``[N1, N2, C1, C2]``.
     """
-    decode_direction = validate_decode_direction(decode_direction)
+    if decode_direction not in DECODER_DIRECTIONS:
+        raise ValueError(f"decode_direction must be one of {DECODER_DIRECTIONS}, got {decode_direction!r}")
     head_idx = torch.arange(n_head, dtype=torch.long)
     if geometry_mode == "parity":
         direct = (head_idx % 2) == 0
@@ -820,7 +821,7 @@ class RoPEDecoderLayer(nn.Module):
         self.n_head = n_head
         self.head_dim = dim_model // n_head
         self.cross_attn_geometry_mode = cross_attn_geometry_mode
-        self.decode_direction = validate_decode_direction(decode_direction)
+        self.decode_direction = decode_direction
 
         self.self_q = nn.Linear(dim_model, dim_model)
         self.self_k = nn.Linear(dim_model, dim_model)

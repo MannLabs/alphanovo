@@ -92,7 +92,7 @@ def validate_sources(
             if config["inference"]["model"]["checkpoint"] != checkpoint:
                 raise ValueError("Beam comparisons must select the same baseline checkpoint path.")
             directions = config["inference"]["decoder_directions"]
-            if sorted(directions) != ["c_to_n", "n_to_c"] or config["model"]["n_beams"] != beams[alias]:
+            if directions != "both" or config["model"]["n_beams"] != beams[alias]:
                 raise ValueError("Actual decoder directions or beam budget differ from the declared curve.")
             current = _scientific_settings(config)
             if dataset in settings and current != settings[dataset]:

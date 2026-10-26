@@ -15,7 +15,7 @@ more efficient as it prevents invalid sequences from being explored in the first
 import torch
 from transformers import LogitsProcessor
 
-from alphanovo.tokenizers import Alphabet, DecodeDirection, validate_decode_direction
+from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, DecodeDirection
 from alphanovo.utils.window_scoring import compute_isotope_adjusted_precursor_bounds
 
 
@@ -169,7 +169,8 @@ class TerminalModificationLogitsProcessor(LogitsProcessor):
         min_length: int,
         decode_direction: DecodeDirection,
     ) -> None:
-        decode_direction = validate_decode_direction(decode_direction)
+        if decode_direction not in DECODER_DIRECTIONS:
+            raise ValueError(f"decode_direction must be one of {DECODER_DIRECTIONS}, got {decode_direction!r}")
         self.start_terminal_indices = n_term_indices if decode_direction == "n_to_c" else c_term_indices
         self.end_terminal_indices = c_term_indices if decode_direction == "n_to_c" else n_term_indices
         self.eos_token_id = eos_token_id

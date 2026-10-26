@@ -2,8 +2,10 @@
 
 Each study pairs explicitly selected checkpoints and datasets. Architecture comes
 from the training variant; inference profiles select the comparison settings.
-Decoder directions default explicitly to `[n_to_c, c_to_n]`; profiles can select
-a subset. A `null` decoder selection is invalid.
+`inference.decoder_directions` accepts `n_to_c`, `c_to_n`, or `both` (the default).
+The selected decoders must exist in the checkpoint. The number of returned
+sequences cannot exceed the selected decoder count times the beams per decoder.
+Other values, including `null` and lists, are invalid.
 
 | Study | Comparison |
 | --- | --- |

@@ -12,7 +12,7 @@ compute:
 model:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt
 
-decoder_directions: [n_to_c, c_to_n]
+decoder_directions: both
 
 # Ppm tolerance for ppm-mode precursor matching.
 precursor_mass_tol: 50  # ppm

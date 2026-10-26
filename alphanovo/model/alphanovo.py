@@ -33,7 +33,6 @@ from alphanovo.tokenizers import (
     DECODER_DIRECTIONS,
     Alphabet,
     DecodeDirection,
-    validate_decode_direction,
 )
 from alphanovo.utils.window_metadata import PrecursorMatchMode, validate_precursor_match_mode
 
@@ -97,7 +96,7 @@ class AlphaNovo(
     num_return_sequences : int
         Number of fused sequences to return for each spectrum, selected across
         the configured decoders' beam candidates. Must be at most
-        ``len(decoder_directions) * n_beams``.
+        the number of selected decoders times ``n_beams``.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
     optimizer_config : OptimizerConfig
@@ -109,12 +108,12 @@ class AlphaNovo(
         If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
-    decode_direction : DecodeDirection, optional
+    default_decoder_direction : DecodeDirection, optional
         Directional loss published under the existing validation-loss name.
-        Must be one of ``decoder_directions``.
-    decoder_directions : tuple[DecodeDirection, ...], optional
-        Nonempty, unique subset of ``("n_to_c", "c_to_n")`` to build, train,
-        evaluate, and store in checkpoints. Defaults to both directions.
+        Must be one of the selected decoders.
+    decoder_directions : {"n_to_c", "c_to_n", "both"}, optional
+        Decoders to build, train, evaluate, and store in checkpoints.
+        Defaults to ``"both"``.
     gradient_cosine_interval : int or None, optional
         Log the cosine similarity between N-to-C and C-to-N encoder parameter
         gradients every this many optimizer steps. ``None`` disables the diagnostic.
@@ -160,8 +159,8 @@ class AlphaNovo(
         partial_rotary_factor: float = 1.0,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
-        decode_direction: DecodeDirection = "n_to_c",
-        decoder_directions: tuple[DecodeDirection, ...] = DECODER_DIRECTIONS,
+        default_decoder_direction: DecodeDirection = "n_to_c",
+        decoder_directions: str = "both",
         alphabet: Alphabet | None = None,
         do_sample: bool = False,
         varlen: bool = False,
@@ -188,26 +187,20 @@ class AlphaNovo(
         **kwargs: Any,
     ) -> None:
         super().__init__()
-        if isinstance(decoder_directions, str) or not decoder_directions:
-            raise ValueError("decoder_directions must be a nonempty sequence of decoder directions.")
-        if len(set(decoder_directions)) != len(decoder_directions) or any(
-            direction not in DECODER_DIRECTIONS for direction in decoder_directions
-        ):
-            raise ValueError(f"decoder_directions must be a unique subset of {DECODER_DIRECTIONS!r}.")
-        decoder_directions = tuple(direction for direction in DECODER_DIRECTIONS if direction in decoder_directions)
-        self.decoder_directions = decoder_directions
-        self.inference_decoder_directions = decoder_directions
-        decode_direction = validate_decode_direction(decode_direction)
-        if decode_direction not in decoder_directions:
+        if decoder_directions not in (*DECODER_DIRECTIONS, "both"):
+            raise ValueError(f"decoder_directions must be 'n_to_c', 'c_to_n', or 'both', got {decoder_directions!r}.")
+        self.decoder_directions = DECODER_DIRECTIONS if decoder_directions == "both" else (decoder_directions,)
+        if default_decoder_direction not in self.decoder_directions:
             raise ValueError(
-                f"decode_direction={decode_direction!r} must belong to decoder_directions={decoder_directions!r}."
+                f"default_decoder_direction={default_decoder_direction!r} must belong to "
+                f"decoder_directions={decoder_directions!r}."
             )
-        self.decode_direction = decode_direction
-        self._val_direction_outputs = {direction: [] for direction in decoder_directions}
-        self._test_direction_outputs = {direction: [] for direction in decoder_directions}
+        self.default_decoder_direction = default_decoder_direction
+        self._val_direction_outputs = {direction: [] for direction in self.decoder_directions}
+        self._test_direction_outputs = {direction: [] for direction in self.decoder_directions}
         if gradient_cosine_interval is not None and gradient_cosine_interval <= 0:
             raise ValueError("gradient_cosine_interval must be positive or None.")
-        if gradient_cosine_interval is not None and len(decoder_directions) != 2:
+        if gradient_cosine_interval is not None and len(self.decoder_directions) != 2:
             raise ValueError("gradient_cosine_interval requires both decoder directions.")
         self.gradient_cosine_interval = gradient_cosine_interval
         self._last_gradient_cosine_step: int | None = None
@@ -249,12 +242,6 @@ class AlphaNovo(
         self.top_p = top_p
         self.top_k = top_k
         self.temperature = temperature
-        candidate_count = len(self.decoder_directions) * n_beams
-        if num_return_sequences > candidate_count:
-            raise ValueError(
-                f"num_return_sequences={num_return_sequences} exceeds the fused candidate pool: "
-                f"configured decoder directions produce at most {candidate_count} candidates."
-            )
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
         self.train_label_smoothing = train_label_smoothing
@@ -389,14 +376,13 @@ class AlphaNovo(
             top_p=top_p,
             top_k=top_k,
             temperature=temperature,
-            # Each direction can return at most n_beams candidates; the fused
-            # top-num_return_sequences are selected across the active decoders' pools.
             num_return_sequences=min(num_return_sequences, n_beams),
             eos_token_id=self.alphabet.eos_idx,
             pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
         )
         self.generation_config.length_penalty = 1.0
+        self.set_inference_decoder_directions(decoder_directions)
 
         # Apply custom weight initialization if specified (BART-style: N(0, init_std))
         self.init_std = init_std
@@ -417,17 +403,14 @@ class AlphaNovo(
         Parameters
         ----------
         direction : DecodeDirection or None, optional
-            Decoder direction. ``None`` selects ``self.decode_direction``.
+            Decoder direction. ``None`` selects ``self.default_decoder_direction``.
 
         Returns
         -------
         PeptideDecoder
             The requested decoder module.
         """
-        direction = validate_decode_direction(self.decode_direction if direction is None else direction)
-        if direction not in self.decoder_directions:
-            raise ValueError(f"Decoder {direction!r} is absent from decoder_directions={self.decoder_directions!r}.")
-        return self.decoders[direction]
+        return self.decoders[self.default_decoder_direction if direction is None else direction]
 
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
@@ -701,7 +684,7 @@ class AlphaNovo(
             )
             self._store_eval_outputs(self._val_direction_outputs[direction], direction_output, eval_metadata)
 
-        valid_loss = direction_losses[self.decode_direction]
+        valid_loss = direction_losses[self.default_decoder_direction]
         self.log(
             "val/valid_greedy_loss",
             valid_loss.detach(),
