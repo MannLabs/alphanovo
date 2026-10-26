@@ -103,7 +103,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Use `pyprojroot` for repository discovery instead of fixed parent counts. Anchor discovery to the source file when it must work outside the repository's working directory.
 - Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
 - Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
-- Avoid overly defensive code, address real corner cases encoutered on real data instead of hypothetical ones. Validate once in a funciton at the outset, and trust that throughout the rest of the code, don't do secondary checks.
+- Perform basic validation once at the input boundary, then trust inputs and intermediate results throughout the workflow. Avoid repeated checks and checks for invariants already guaranteed by earlier operations.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers. Do not document migration or reuse of old local experiment artifacts unless explicitly requested.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly. Specify inference decoder directions explicitly and reject `null` rather than inferring them from the model.
