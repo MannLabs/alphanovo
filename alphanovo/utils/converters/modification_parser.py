@@ -284,9 +284,11 @@ class ModificationParser:
             match = RESIDUE_MASS_PATTERN.match(sequence, idx)
             if not match:
                 raise ValueError(f"Invalid sequence format at position {position}: {sequence[idx:]}")
+
             residue = match.group("residue")
             mod_mass_str = match.group("delta")
             aa_sequence += residue
+
             if mod_mass_str:
                 mass_shift = float(mod_mass_str)
                 mod_name = ModificationParser.get_modification_name(
@@ -296,6 +298,7 @@ class ModificationParser:
                     raise ValueError(f"Unknown modification at position {position} with mass shift {mass_shift}")
                 mods.append(mod_name)
                 mod_sites.append(position)
+
             position += 1
             idx = match.end()
 
@@ -336,7 +339,9 @@ class ModificationParser:
         return min(matches, key=lambda mod: (abs(mass_shift - mod.mass_shift), mod.position is None)).name
 
     @staticmethod
-    def parse_modifications(sequence: str) -> tuple[str, list[str], list[int], int]:
+    def parse_modifications(
+        sequence: str,
+    ) -> tuple[str, list[str], list[int], int]:
         """Extract the unmodified sequence and modification annotations.
 
         Parameters
@@ -362,4 +367,5 @@ class ModificationParser:
             if proforma_result:
                 aa_sequence, mods, mod_sites = proforma_result
                 return aa_sequence, mods, mod_sites, len(aa_sequence)
+
         return ModificationParser._parse_numeric(sequence)

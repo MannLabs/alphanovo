@@ -22,6 +22,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, cast
 
+import submitit
 import typer
 from loguru import logger
 from omegaconf import DictConfig, ListConfig, OmegaConf
@@ -32,7 +33,6 @@ from alphanovo.cli.extend_fasta import resolve_prediction_paths
 from alphanovo.cli.search import inference_inputs, run_extend_fasta_job, run_inference_job
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.submitit import submitit_executor
 from scripts.dda_search.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
@@ -70,22 +70,24 @@ def _workflow_fields(path: Path) -> tuple[str, dict[str, str]]:
     return contents, fields
 
 
-def _launcher_resources(launcher: DictConfig, ram_gb: int) -> tuple[int, int]:
-    cpus = launcher.cpus_per_task
-    memory = launcher.mem_gb
+def _search_resources(config: DictConfig) -> tuple[int, int]:
+    parameters = config.workflow.stages.search
+    cpus = parameters.cpus_per_task
+    memory = parameters.mem_gb
+    ram_gb = config.msfragger.ram_gb
     if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
-        raise ValueError("workflow.stages.search.launcher.cpus_per_task must be a positive integer")
+        raise ValueError("workflow.stages.search.cpus_per_task must be a positive integer")
     if isinstance(memory, bool) or not isinstance(memory, (float, int)) or not math.isfinite(memory) or memory < 1:
-        raise ValueError("workflow.stages.search.launcher.mem_gb must provide at least one GB")
+        raise ValueError("workflow.stages.search.mem_gb must provide at least one GB")
     if isinstance(ram_gb, bool) or not isinstance(ram_gb, int) or ram_gb < 1 or ram_gb >= memory:
-        raise ValueError("msfragger.ram_gb must be a positive integer below workflow.stages.search.launcher.mem_gb")
-    if launcher.nodes != 1 or launcher.tasks_per_node != 1:
+        raise ValueError("msfragger.ram_gb must be a positive integer below workflow.stages.search.mem_gb")
+    if parameters.nodes != 1 or parameters.tasks_per_node != 1:
         raise ValueError("DDA search runs as one CPU task on one node")
-    for key, value in launcher.items():
-        if key in {"gpus_per_node", "gpus_per_task", "gres"} and value not in {None, 0, ""}:
-            raise ValueError("DDA search requires a CPU launcher")
-    if launcher.timeout_min <= 0 or launcher.max_num_timeout < 0:
-        raise ValueError("DDA launcher time limits are invalid")
+    for key, value in parameters.items():
+        if key in {"gpus_per_node", "slurm_gpus_per_task", "slurm_gres"} and value not in {None, 0, ""}:
+            raise ValueError("DDA search requires CPU resources")
+    if parameters.timeout_min <= 0 or config.workflow.executor.slurm_max_num_timeout < 0:
+        raise ValueError("DDA search time limits are invalid")
     return ram_gb, cpus
 
 
@@ -95,7 +97,7 @@ def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
     Parameters
     ----------
     config : DictConfig
-        Prepared FASTA, FragPipe workflow, acquisition manifest and search launcher.
+        Prepared FASTA, FragPipe workflow, acquisition manifest and search resources.
 
     Returns
     -------
@@ -117,7 +119,7 @@ def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
             raise FileNotFoundError(f"Required DDA search file is missing: {path}")
     if Path(resolved.paths.output_dir).exists():
         raise FileExistsError(f"Search output directory already exists: {resolved.paths.output_dir}")
-    _launcher_resources(resolved.workflow.stages.search.launcher, resolved.msfragger.ram_gb)
+    _search_resources(resolved)
     _workflow_fields(Path(resolved.paths.fragpipe_workflow))
     read_fragpipe_manifest(Path(resolved.paths.fragpipe_manifest))
     return resolved
@@ -183,9 +185,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
         manifest, execution_inputs = prepare_acquisitions(
             Path(config.paths.fragpipe_manifest), stage, acquisition_dir=execution_root / "inputs"
         )
-        ram_gb, threads_configured = _launcher_resources(
-            config.workflow.stages.search.launcher, config.msfragger.ram_gb
-        )
+        ram_gb, threads_configured = _search_resources(config)
         threads = min(
             len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
             PERCOLATOR_MAX_THREADS,
@@ -313,7 +313,7 @@ def _search_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -
     acquisitions = read_dda_files(config)
     required = [*acquisitions, Path(config.tools.fragpipe)]
     required.append(Path(config.msfragger.workflow_template))
-    _launcher_resources(config.workflow.stages.search.launcher, config.msfragger.ram_gb)
+    _search_resources(config)
     if DDASearchStep.EXTEND_FASTA not in steps:
         required.append(Path(config.paths.output_dir) / "extended.fasta")
     return required, acquisitions
@@ -325,7 +325,7 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DDASearchStep, ...]
     Parameters
     ----------
     config : DictConfig
-        Paths, tools, filtering settings and per-stage launchers.
+        Paths, tools, filtering settings, executor and per-stage SLURM parameters.
     steps : tuple of DDASearchStep
         Stages selected for submission.
 
@@ -543,7 +543,7 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     Parameters
     ----------
     config : DictConfig
-        Dataset paths, filtering settings, MSFragger setup and stage launchers.
+        Dataset paths, filtering settings, MSFragger setup and stage resources.
     repository_root : Path
         Working directory for inference and shared FASTA preparation.
 
@@ -562,8 +562,10 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     _write_submission(resolved, steps, job_ids, "submitting")
     try:
         for step in steps:
-            dependencies = () if previous_job_id is None else (previous_job_id,)
-            executor = submitit_executor(resolved.workflow.stages[step.value].launcher, dependencies)
+            executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
+            executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
+            if previous_job_id is not None:
+                executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
             if step == DDASearchStep.INFERENCE:
                 jobs = executor.map_array(
                     run_inference_job, [resolved] * len(hdf_files), [repository_root] * len(hdf_files), hdf_files

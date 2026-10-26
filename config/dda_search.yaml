@@ -1,8 +1,4 @@
 defaults:
-  - /hydra/launcher@workflow.stages.inference.launcher: submitit_slurm
-  - /hydra/launcher@workflow.stages.extend_fasta.launcher: submitit_slurm
-  - /hydra/launcher@workflow.stages.search.launcher: submitit_slurm
-  - /hydra/launcher@workflow.stages.analysis.launcher: submitit_slurm
   - _self_
   - dda_search/dataset: null
 
@@ -62,52 +58,55 @@ workflow:
   hardware:
     gpu_partition: p.hpcl91
     cpu_partition: p.hpcl94c
+  executor:
+    cluster: slurm
+    folder: ${paths.output_dir}/logs/submitit/%j
+    slurm_max_num_timeout: 0
   stages:
     inference:
-      launcher:
-        partition: ${workflow.hardware.gpu_partition}
-        timeout_min: 300
-        cpus_per_task: 10
-        gpus_per_node: 1
-        gpus_per_task: 1
-        mem_gb: 120
-        name: alphanovo-inference
-        submitit_folder: ${paths.output_dir}/logs/submitit/%j
-        array_parallelism: 4
+      slurm_partition: ${workflow.hardware.gpu_partition}
+      timeout_min: 300
+      cpus_per_task: 10
+      gpus_per_node: 1
+      slurm_gpus_per_task: 1
+      tasks_per_node: 1
+      mem_gb: 120
+      name: alphanovo-inference
+      slurm_signal_delay_s: 120
+      slurm_array_parallelism: 4
     extend_fasta:
-      launcher:
-        partition: ${workflow.hardware.cpu_partition}
-        timeout_min: 60
-        cpus_per_task: 1
-        gpus_per_node: 0
-        gpus_per_task: 0
-        mem_gb: 16
-        name: extend-fasta
-        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      timeout_min: 60
+      cpus_per_task: 1
+      gpus_per_node: 0
+      slurm_gpus_per_task: 0
+      tasks_per_node: 1
+      mem_gb: 16
+      name: extend-fasta
+      slurm_signal_delay_s: 120
     search:
-      launcher:
-        partition: ${workflow.hardware.cpu_partition}
-        nodes: 1
-        tasks_per_node: 1
-        cpus_per_task: 32
-        mem_gb: 64
-        timeout_min: 240
-        gpus_per_node: 0
-        gpus_per_task: 0
-        name: msfragger-search
-        submitit_folder: ${paths.output_dir}/logs/submitit/%j
-        setup:
-          - export SLURM_CPU_BIND=none
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      nodes: 1
+      tasks_per_node: 1
+      cpus_per_task: 32
+      mem_gb: 64
+      timeout_min: 240
+      gpus_per_node: 0
+      slurm_gpus_per_task: 0
+      name: msfragger-search
+      slurm_signal_delay_s: 120
+      slurm_setup:
+        - export SLURM_CPU_BIND=none
     analysis:
-      launcher:
-        partition: ${workflow.hardware.cpu_partition}
-        timeout_min: 30
-        cpus_per_task: 1
-        gpus_per_node: 0
-        gpus_per_task: 0
-        mem_gb: 16
-        name: dda-analysis
-        submitit_folder: ${paths.output_dir}/logs/submitit/%j
+      slurm_partition: ${workflow.hardware.cpu_partition}
+      timeout_min: 30
+      cpus_per_task: 1
+      gpus_per_node: 0
+      slurm_gpus_per_task: 0
+      tasks_per_node: 1
+      mem_gb: 16
+      name: dda-analysis
+      slurm_signal_delay_s: 120
 
 hydra:
   run:

@@ -124,9 +124,9 @@ def test_reusable_dda_entry_point_digests_appended_entries_through_actual_fragpi
             f"paths.output_dir={stage}",
             *(f"tools.{name}={fragpipe_runtime[name]}" for name in dda_search.TOOL_PATHS),
             "msfragger.ram_gb=4",
-            "workflow.stages.search.launcher.cpus_per_task=2",
-            "workflow.stages.search.launcher.mem_gb=8",
-            "workflow.stages.search.launcher.timeout_min=5",
+            "workflow.stages.search.cpus_per_task=2",
+            "workflow.stages.search.mem_gb=8",
+            "workflow.stages.search.timeout_min=5",
         ],
     )
     try:
