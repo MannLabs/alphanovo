@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from typing import cast
 
 import h5py
 from omegaconf import DictConfig, OmegaConf
@@ -52,25 +53,6 @@ def validate_output_root(path: Path, datasets: list[dict]) -> Path:
     return resolved
 
 
-def resolve_path(value: str, relative_to: Path) -> str:
-    """Resolve an explicit input path relative to its input YAML.
-
-    Parameters
-    ----------
-    value : str
-        Absolute or relative input path.
-    relative_to : pathlib.Path
-        Directory containing the input YAML.
-
-    Returns
-    -------
-    str
-        Absolute input path with user expansion applied.
-    """
-    path = Path(value).expanduser()
-    return str((relative_to / path).resolve())
-
-
 def load_inputs(path: Path, studies: list[str]) -> dict:
     """Load explicit checkpoint paths and annotated holdout inputs.
 
@@ -87,7 +69,9 @@ def load_inputs(path: Path, studies: list[str]) -> dict:
         Validated inputs with absolute source paths. Checkpoints may be absent
         while planning, but each path must identify an exact checkpoint file.
     """
-    inputs = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
+    path = path.expanduser().resolve()
+    directory = path.parent
+    inputs = cast("dict", OmegaConf.to_container(OmegaConf.load(path), resolve=True))
     checkpoints, datasets = inputs["checkpoints"], inputs["datasets"]
     names = training_variants()
     if not checkpoints or set(checkpoints) - names:
@@ -97,7 +81,7 @@ def load_inputs(path: Path, studies: list[str]) -> dict:
     ) and "baseline" not in checkpoints:
         raise ValueError("Paired metadata, direction, and beam-search studies require the baseline checkpoint.")
     for name, checkpoint in checkpoints.items():
-        checkpoints[name] = resolve_path(checkpoint, path.resolve().parent)
+        checkpoints[name] = str((directory / Path(checkpoint).expanduser()).resolve())
         if Path(checkpoints[name]).suffix != ".ckpt":
             raise ValueError(f"Provide an exact .ckpt file for {name}.")
     if not datasets or len({dataset["name"] for dataset in datasets}) != len(datasets):
@@ -109,7 +93,7 @@ def load_inputs(path: Path, studies: list[str]) -> dict:
             raise ValueError(f"Invalid dataset regime or dataset_type: {dataset['name']}")
         if type(dataset["is_preprocessed"]) is not bool:
             raise TypeError("Dataset is_preprocessed must be explicitly true or false.")
-        dataset["path"] = resolve_path(dataset["path"], path.resolve().parent)
+        dataset["path"] = str((directory / Path(dataset["path"]).expanduser()).resolve())
     return {"checkpoints": checkpoints, "datasets": datasets}
 
 

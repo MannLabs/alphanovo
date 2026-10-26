@@ -1,9 +1,6 @@
 """Prepare Hydra configurations and an index for paired inference analyses."""
 
-import csv
 import json
-import math
-import re
 from pathlib import Path
 
 from hydra import compose, initialize_config_dir
@@ -132,68 +129,3 @@ def write_plan(record: dict) -> Path:
         + "\n"
     )
     return path
-
-
-def smoke_plan(inputs: dict, output_root: Path, studies: list[str]) -> dict:
-    """Limit each profile to one small batch of the first dataset.
-
-    Parameters
-    ----------
-    inputs : dict
-        Validated checkpoint mapping and ordered datasets.
-    output_root : pathlib.Path
-        Fresh directory for smoke outputs.
-    studies : list of str
-        Comparison names to smoke.
-
-    Returns
-    -------
-    dict
-        Prepared evaluations with debug batch limits.
-    """
-    record = build_plan(
-        {"checkpoints": inputs["checkpoints"], "datasets": inputs["datasets"][:1]}, output_root, studies
-    )
-    for job in record["jobs"]:
-        config = OmegaConf.create(job["config_yaml"])
-        config.loaders.val_batch_size = 8
-        config.debug.enable = True
-        config.debug.limit_predict_batches = 1
-        job["config_yaml"] = OmegaConf.to_yaml(config, resolve=True)
-    return record
-
-
-def validate_smoke_results(job: dict) -> dict:
-    """Require predictions and finite metrics from a completed smoke.
-
-    Parameters
-    ----------
-    job : dict
-        Prepared evaluation whose inference command completed.
-
-    Returns
-    -------
-    dict
-        Profile, spectrum count and decoded metrics.
-    """
-    root = Path(job["destination"]) / "results"
-    predictions = list(root.glob("*_predictions.csv"))
-    metrics = list(root.glob("*_metrics.csv"))
-    if len(predictions) != 1 or len(metrics) != 1:
-        raise RuntimeError(f"Expected one predictions and metrics file: {root}")
-    with predictions[0].open(newline="") as handle:
-        spectra = list(csv.DictReader(handle))
-    if not spectra:
-        raise RuntimeError(f"Smoke produced no predictions: {predictions[0]}")
-    values = {}
-    with metrics[0].open(newline="") as handle:
-        for row in csv.DictReader(handle):
-            representation = row["value"]
-            wrapped = re.fullmatch(r"(?:tensor|np\.float\d+)\(([^,)]+)(?:,.*)?\)", representation)
-            value = float(wrapped.group(1) if wrapped else representation)
-            if not math.isfinite(value):
-                raise RuntimeError(f"Nonfinite smoke metric {row['']}: {representation}")
-            values[row[""]] = value
-    if not values:
-        raise RuntimeError(f"Smoke produced no metrics: {metrics[0]}")
-    return {"profile": job["profile"], "n_spectra": len({row["spec_idx"] for row in spectra}), "metrics": values}

@@ -146,7 +146,7 @@ def test_direction_analysis_counts_selected_decoders(evaluation_factory, directi
         validate_direction_budget(panel, "inference/directions", study)
 
 
-@pytest.mark.parametrize("failure", ["missing_spectrum", "wrong_modification"])
+@pytest.mark.parametrize("failure", ["missing_spectrum", "extra_spectrum", "duplicate_spectrum", "wrong_modification"])
 def test_invalid_references_cannot_change_the_comparison_population(evaluation_factory, alphabet, failure):
     baseline = evaluation_factory()
     removed = evaluation_factory("rope_off")
@@ -158,6 +158,12 @@ def test_invalid_references_cannot_change_the_comparison_population(evaluation_f
     if failure == "missing_spectrum":
         rows.pop()
         expected = "spectrum coverage differs"
+    elif failure == "extra_spectrum":
+        rows.append({**rows[0], "spec_idx": 99})
+        expected = "spectrum coverage differs"
+    elif failure == "duplicate_spectrum":
+        rows.append(rows[0])
+        expected = "spectrum IDs must be unique"
     else:
         wrong = [alphabet.cls_idx, *alphabet.encode("RNKELNNGRL", "", ""), alphabet.eos_idx]
         rows[0]["truth"] = rows[0]["peptide_prediction"] = str(wrong)

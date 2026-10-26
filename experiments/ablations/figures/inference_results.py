@@ -1,20 +1,20 @@
 """Load and align completed inference outputs for ablation analysis."""
 
-import csv
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import pyarrow as pa
-from omegaconf import OmegaConf
-from pyarrow import ipc
 
-from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
+from experiments.ablations.prediction_inputs import (
+    align_prediction_rows,
+    load_inference_config,
+    prediction_rows,
+    source_references,
+)
 
 
 @dataclass(frozen=True)
@@ -96,34 +96,6 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
     return matches, references
 
 
-def _source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict[int, str], dict[int, tuple[int, ...]]]:
-    backbones, references = {}, {}
-    for filename in dataset["files"]:
-        path = Path(filename)
-        if path.suffix != ".arrow":
-            continue
-        with pa.memory_map(str(path), "r") as handle:
-            for batch in ipc.open_stream(handle):
-                for row in batch.select(["spec_idx", "sequence", "mods", "mod_sites"]).to_pylist():
-                    identifier = int(row["spec_idx"])
-                    sequence, mods, sites = (
-                        BaseSpectraDataset._normalize_value(row[field]) for field in ("sequence", "mods", "mod_sites")
-                    )
-                    if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
-                        raise ValueError(f"Invalid or duplicate source reference identity: {identifier}")
-                    backbones[identifier] = sequence.replace("I", "L")
-                    # Encoding retains chemical token aliases; decoding cannot recover
-                    # original N/Q backbones after deamidation maps their tokens to D/E.
-                    references[identifier] = (
-                        alphabet.cls_idx,
-                        *alphabet.encode(sequence, mods, sites),
-                        alphabet.eos_idx,
-                    )
-    if not backbones:
-        raise ValueError("Backbone comparisons require explicit manifested Arrow references.")
-    return backbones, references
-
-
 def _measurement_settings(config: dict) -> dict:
     inference = dict(config["inference"])
     for name in ("model", "peak_path", "output_path", "decoder_directions"):
@@ -149,38 +121,6 @@ def validate_measurement_settings(reference: dict, current: dict, variant: str) 
         raise ValueError(f"Measurement settings differ for {variant}.")
 
 
-def load_inference_config(job: dict) -> dict:
-    """Load the selected evaluation's resolved inference settings.
-
-    Parameters
-    ----------
-    job : dict
-        Analysis index entry containing the evaluation's ``destination``.
-
-    Returns
-    -------
-    dict
-        Settings from the evaluation directory's ``config.yaml``.
-    """
-    return OmegaConf.to_container(OmegaConf.load(Path(job["destination"]) / "config.yaml"), resolve=True)
-
-
-def _load_predictions(config: dict, alphabet: Alphabet) -> tuple[list[int], np.ndarray, tuple]:
-    directory = Path(config["inference"]["output_path"])
-    predictions = list(directory.glob("*_predictions.csv"))
-    if len(predictions) != 1:
-        raise ValueError(f"Expected one predictions file: {directory}")
-    with predictions[0].open(newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    if not rows or any(int(row["beam_rank"]) != 0 for row in rows):
-        raise ValueError("Comparison requires nonempty best-beam predictions.")
-    identifiers = [int(row["spec_idx"]) for row in rows]
-    if len(set(identifiers)) != len(identifiers):
-        raise ValueError("Prediction spectrum IDs must be unique.")
-    matches, references = score_predictions(rows, alphabet)
-    return identifiers, matches, references
-
-
 def _selection_jobs(selection: InferenceSelection) -> tuple[dict, dict[str, dict]]:
     record = json.loads(selection.manifest.read_text())
     jobs = {}
@@ -195,11 +135,11 @@ def _selection_jobs(selection: InferenceSelection) -> tuple[dict, dict[str, dict
 
 
 def _load_dataset_pair(
-    name: str, variants: tuple[str, ...], selections: dict, alphabet: Alphabet
+    name: str, variants: tuple[str, ...], selections: dict, alphabet: Alphabet, configs: dict | None
 ) -> tuple[list[tuple[str, int]], list[str], np.ndarray, dict]:
     reference_record, _reference_jobs = selections[variants[0]]
     source = next(item for item in reference_record["datasets"] if item["name"] == name)
-    backbones, source_tokens = _source_references(source, alphabet)
+    backbones, source_tokens = source_references(source, alphabet)
     order = sorted(backbones)
     reference_tokens = None
     measurement = None
@@ -207,21 +147,19 @@ def _load_dataset_pair(
     for variant in variants:
         record, jobs = selections[variant]
         dataset = next(item for item in record["datasets"] if item["name"] == name)
-        config = load_inference_config(jobs[name])
+        config = load_inference_config(jobs[name]) if configs is None else configs[variant][name]
         current_settings = _measurement_settings(config)
         if measurement is None:
             measurement = current_settings
         else:
             validate_measurement_settings(measurement, current_settings, variant)
-        identifiers, correct, tokens = _load_predictions(config, alphabet)
-        positions = {identifier: index for index, identifier in enumerate(identifiers)}
-        if set(positions) != set(backbones):
-            raise ValueError(f"Prediction/reference spectrum coverage differs for {variant}/{name}.")
-        aligned_tokens = tuple(tokens[positions[identifier]] for identifier in order)
+        rows, _path = prediction_rows(Path(config["inference"]["output_path"]))
+        rows = align_prediction_rows(rows, order, f"{variant}/{name}")
+        correct, aligned_tokens = score_predictions(rows, alphabet)
         if reference_tokens is not None and aligned_tokens != reference_tokens:
             raise ValueError(f"Reference truths differ for {variant}/{name}.")
         reference_tokens = aligned_tokens
-        columns.append(correct[[positions[identifier] for identifier in order]])
+        columns.append(correct)
         directions = config["inference"]["decoder_directions"]
         settings[variant] = {
             "profile": jobs[name]["profile"],
@@ -253,6 +191,7 @@ def load_aligned_panel(
     name: str,
     datasets: list[str] | None = None,
     reference: str = "baseline",
+    configs: dict[str, dict[str, dict]] | None = None,
 ) -> PairedSpectrumCorrectness:
     """Load a paired panel with strict spectrum, truth, metric and source alignment.
 
@@ -267,6 +206,9 @@ def load_aligned_panel(
     reference : str, default="baseline"
         Row alias used as the paired reference, independent of its checkpoint
         variant and inference profile.
+    configs : dict, optional
+        Already-loaded settings indexed by variant and dataset, when a caller
+        checks scientific settings before calculating correctness.
 
     Returns
     -------
@@ -286,7 +228,7 @@ def load_aligned_panel(
     alphabet = Alphabet()
     identities, backbones, matrices, metadata = [], [], [], {}
     for dataset in names:
-        ids, groups, correct, settings = _load_dataset_pair(dataset, variants, parsed, alphabet)
+        ids, groups, correct, settings = _load_dataset_pair(dataset, variants, parsed, alphabet, configs)
         identities.extend(ids)
         backbones.extend(groups)
         matrices.append(correct)

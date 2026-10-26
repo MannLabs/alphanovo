@@ -1,27 +1,25 @@
 """Paired inference analysis with source references."""
 
-import csv
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
-import h5py
 import numpy as np
-import pyarrow as pa
-from pyarrow import ipc
 
-from alphanovo.dataset.dataset import BaseSpectraDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.bootstrap import percentile_interval
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
-from experiments.ablations.figures.inference_results import load_inference_config
+from experiments.ablations.prediction_inputs import (
+    align_prediction_rows,
+    load_inference_config,
+    prediction_rows,
+    source_references,
+)
 
 MODES = ("ppm", "window")
 OPERATING_POINTS = ("score_ge_zero", "all_emitted")
 METRICS = ("precision", "recall", "coverage")
-REFERENCE_FIELDS = ("spec_idx", "sequence", "mods", "mod_sites")
 
 
 @dataclass(frozen=True)
@@ -48,51 +46,6 @@ class PairedDataset:
     emitted: np.ndarray
     correct: np.ndarray
     metadata: dict
-
-
-def _reference_rows(path: Path) -> list[dict]:
-    if path.suffix == ".hdf":
-        with h5py.File(path, "r") as handle:
-            columns = {name: handle[f"library/precursor_df/{name}"][:] for name in REFERENCE_FIELDS}
-        return [dict(zip(columns, values, strict=True)) for values in zip(*columns.values(), strict=True)]
-    if path.suffix == ".arrow":
-        with pa.memory_map(str(path), "r") as handle:
-            return [row for batch in ipc.open_stream(handle) for row in batch.select(REFERENCE_FIELDS).to_pylist()]
-    return []
-
-
-def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
-    """Encode source labels while retaining their unmodified backbone.
-
-    Parameters
-    ----------
-    dataset : dict
-        Manifested HDF/Arrow dataset with its source file paths.
-    alphabet : Alphabet
-        Alphabet instantiated by this checkout's inference controller.
-
-    Returns
-    -------
-    tuple of dict
-        Spectrum IDs mapped to backbones and full CLS/sequence/EOS tokens.
-    """
-    backbones, references = {}, {}
-    for path in dataset["files"]:
-        for row in _reference_rows(Path(path)):
-            identifier = int(row["spec_idx"])
-            sequence, mods, sites = (BaseSpectraDataset._normalize_value(row[key]) for key in REFERENCE_FIELDS[1:])
-            if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
-                raise ValueError(f"Invalid or duplicate source reference: {dataset['name']}/{identifier}")
-            if len(mods.split(";")) != len(sites.split(";")):
-                raise ValueError(f"Unpaired source modifications: {dataset['name']}/{identifier}")
-            tokens = alphabet.encode(sequence, mods, sites)
-            if alphabet.unk_idx in tokens:
-                raise ValueError(f"Source label is outside inference alphabet: {dataset['name']}/{identifier}")
-            backbones[identifier] = sequence.replace("I", "L")
-            references[identifier] = (alphabet.cls_idx, *tokens, alphabet.eos_idx)
-    if not backbones:
-        raise ValueError(f"No source references: {dataset['name']}")
-    return backbones, references
 
 
 def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -147,37 +100,20 @@ def _scientific_settings(config: dict, mode: str) -> dict:
     }
 
 
-def _prediction_rows(output: Path) -> tuple[list[dict], str]:
-    files = list(output.glob("*_predictions.csv"))
-    if len(files) != 1:
-        raise ValueError(f"Expected one prediction file: {output}")
-    with files[0].open(newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    if not rows or any(int(row["beam_rank"]) != 0 for row in rows):
-        raise ValueError("Require nonempty best-beam prediction rows.")
-    identifiers = [int(row["spec_idx"]) for row in rows]
-    if len(set(identifiers)) != len(identifiers):
-        raise ValueError("Prediction spectrum IDs must be unique.")
-    return rows, str(files[0])
-
-
 def _dataset_pair(dataset: dict, jobs: dict, alphabet: Alphabet) -> PairedDataset:
     backbones, references = source_references(dataset, alphabet)
     order = sorted(backbones)
     scores, emitted, correct, settings = [], [], [], {}
-    measurement = None
+    configs = {mode: load_inference_config(jobs[(dataset["name"], mode)]) for mode in MODES}
+    measurement = _scientific_settings(configs["ppm"], "ppm")
+    if _scientific_settings(configs["window"], "window") != measurement:
+        raise ValueError(f"Paired settings differ beyond precursor_match_mode: {dataset['name']}")
     for mode in MODES:
         job = jobs[(dataset["name"], mode)]
-        config = load_inference_config(job)
-        current = _scientific_settings(config, mode)
-        if measurement is not None and current != measurement:
-            raise ValueError(f"Paired settings differ beyond precursor_match_mode: {dataset['name']}")
-        measurement = current
-        rows, prediction_path = _prediction_rows(Path(config["inference"]["output_path"]))
-        positions = {int(row["spec_idx"]): row for row in rows}
-        if set(positions) != set(order):
-            raise ValueError(f"Exact prediction/source spectrum coverage differs: {dataset['name']}/{mode}")
-        mode_scores, emissions, matches = score_rows([positions[index] for index in order], alphabet, references)
+        config = configs[mode]
+        rows, prediction_path = prediction_rows(Path(config["inference"]["output_path"]))
+        rows = align_prediction_rows(rows, order, f"{dataset['name']}/{mode}")
+        mode_scores, emissions, matches = score_rows(rows, alphabet, references)
         scores.append(mode_scores)
         emitted.append(emissions)
         correct.append(matches)
