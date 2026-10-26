@@ -20,7 +20,7 @@ For recall, `--plot-config` accepts a YAML file whose only setting is `x_ranges`
 - `Test: Oryzias latipes`
 - `Test: N crassa`
 
-Supply every displayed cohort. Each value contains one continuous range, `[[minimum, maximum]]`, or two separated ranges, `[[minimum, break_start], [break_end, maximum]]`, in percent. Studies containing MASSIVE require two explicit ranges for each cohort. Choose these limits from the completed results; the renderer does not infer them. Each estimate and its available interval must fit wholly within one range. The segment widths are proportional to their numerical spans, endpoint labels retain the configured limits, and `layout.json` records the ranges and ticks. Without MASSIVE or a plot configuration, recall uses its continuous automatic scale.
+Supply every displayed cohort. Each value contains one continuous range, `[[minimum, maximum]]`, or two separated ranges, `[[minimum, break_start], [break_end, maximum]]`, in percent. Choose these limits from the completed results. Each estimate and its available interval must fit wholly within one range. The segment widths are proportional to their numerical spans, endpoint labels retain the configured limits, and `layout.json` records the ranges and ticks. Without a plot configuration, recall uses its continuous automatic scale.
 
 ```bash
 uv run --no-sync python -m experiments.ablations.figures.plot render \

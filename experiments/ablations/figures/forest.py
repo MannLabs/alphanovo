@@ -224,10 +224,7 @@ def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
 
 
 def _axis_segments(rows: list[DisplayRow], cohorts: tuple, x_ranges: dict | None) -> tuple:
-    massive = any(row.variant == "massive_deleaked" for row in rows)
     if x_ranges is None:
-        if massive:
-            raise ValueError("MASSIVE comparisons require two explicit x_ranges for every displayed cohort.")
         ticks, labels = _ticks([interval for row in rows for interval in row.intervals])
         segment = AxisSegment((float(ticks[0]), float(ticks[-1])), tuple(ticks), labels)
         return tuple((segment,) for _ in cohorts)
@@ -236,8 +233,8 @@ def _axis_segments(rows: list[DisplayRow], cohorts: tuple, x_ranges: dict | None
     columns = []
     for index, (panel, _) in enumerate(cohorts):
         ranges = np.asarray(x_ranges[panel], dtype=float)
-        if ranges.shape not in ((1, 2), (2, 2)) or (massive and ranges.shape != (2, 2)):
-            raise ValueError(f"Declare {'two' if massive else 'one or two'} x ranges for {panel}.")
+        if ranges.shape not in ((1, 2), (2, 2)):
+            raise ValueError(f"Declare one or two x ranges for {panel}.")
         if not np.isfinite(ranges).all() or not (ranges >= 0).all() or not (ranges <= 100).all():
             raise ValueError(f"Recall ranges must be finite percentages in {panel}.")
         if not (np.diff(ranges.ravel()) > 0).all():
@@ -669,7 +666,7 @@ def render_forest(
     column_groups : tuple of ColumnGroup
         Headings spanning adjacent cohort columns.
     x_ranges : dict, optional
-        Visible recall ranges keyed by cohort. MASSIVE requires two ranges per cohort.
+        Visible recall ranges keyed by cohort, or an automatic continuous scale.
 
     Returns
     -------
