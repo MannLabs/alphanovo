@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from experiments.ablations.figures.inference_results import PairedSpectrumCorrectness
-from experiments.ablations.figures.statistics import absolute_bootstrap
+from experiments.ablations.figures.peptide_recall import absolute_bootstrap
 
 
 @pytest.fixture

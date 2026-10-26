@@ -9,8 +9,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.ablations.figures.intervals import _text_size
-from experiments.ablations.figures.shared import panel_style
+from alphanovo.utils.figures.panels import save_tile, text_size
 
 
 def _fit_panel(fig: Figure, ax: Axes, labels: tuple[str, str]) -> None:
@@ -27,8 +26,8 @@ def _fit_panel(fig: Figure, ax: Axes, labels: tuple[str, str]) -> None:
     top = max(0, bounds.y1 - axes_bounds.y1) * factor
     xlabel_width = ax.xaxis.label.get_window_extent(renderer).width * factor
     tick_width = sum(tick.get_window_extent(renderer).width * factor + gap for tick in ax.get_xticklabels())
-    title_size = _text_size(fig, labels[0], plot_settings.axes["title_size"])
-    subtitle_size = _text_size(fig, labels[1], plot_settings.font_sizes["small"])
+    title_size = text_size(fig, labels[0], plot_settings.axes["title_size"])
+    subtitle_size = text_size(fig, labels[1], plot_settings.font_sizes["small"])
     required_width = max(
         left + right + max(xlabel_width, tick_width), title_size[0] + 2 * pad, subtitle_size[0] + 2 * pad
     )
@@ -71,6 +70,6 @@ def _render_legend(handles: list[Line2D | Patch], output: Path, name: str) -> di
         pad_x, pad_y = plot_settings.linewidths["large"] / 72, plot_settings.linewidths["small"] / 72
         fig.set_size_inches(bounds.width / fig.dpi + 2 * pad_x, bounds.height / fig.dpi + 2 * pad_y)
         legend.set_bbox_to_anchor((pad_x / fig.get_figwidth(), 1 - pad_y / fig.get_figheight()))
-        return panel_style.save_tile(fig, output, name)
+        return save_tile(fig, output, name)
     finally:
         plt.close(fig)

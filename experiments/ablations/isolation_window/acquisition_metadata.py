@@ -16,17 +16,9 @@ from pyprojroot import find_root
 
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.inference.validation import validate_output_root
+from experiments.ablations.species import SPECIES
 
 app = typer.Typer(no_args_is_help=True)
-
-
-SPECIES = {
-    "Monodelphis_domestica": "nontryptic",
-    "Chromera_Velia": "nontryptic",
-    "Oryzias_latipes": "nontryptic",
-    "Phaeodactylum_tricornutum": "tryptic",
-    "N_crassa": "phospho",
-}
 
 
 WINDOW_COLUMNS = (
@@ -66,7 +58,7 @@ def load_precursors(path: Path, dataset: str) -> pd.DataFrame:
     for column in frame.select_dtypes(include="object"):
         frame[column] = frame[column].map(lambda value: value.decode() if isinstance(value, bytes) else value)
     frame.insert(0, "dataset", dataset)
-    frame.insert(1, "regime", SPECIES[dataset])
+    frame.insert(1, "regime", next(species.regime for species in SPECIES if species.name == dataset))
     frame.insert(2, "row_index", np.arange(len(frame)))
     frame["normalized_raw_name"] = frame.raw_name.map(normalized_raw_name)
     return frame
@@ -139,7 +131,8 @@ def prepare(window_cell: Path, staged_root: Path, output: Path) -> None:
     output.mkdir(parents=True, exist_ok=False)
     configure_logging(output / "preparation.log")
     frames = []
-    for dataset in SPECIES:
+    for species in SPECIES:
+        dataset = species.name
         frame = load_precursors(window_cell / "hdf" / f"{dataset}.hdf", dataset)
         validate_precursors(frame)
         theoretical_mass_check(frame)

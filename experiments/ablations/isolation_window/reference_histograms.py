@@ -18,6 +18,7 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.panels import apply_panel_style, save_tile
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.isolation_window.plot import _fit_panel, _render_legend
@@ -260,7 +261,7 @@ def _panel(counts: pd.DataFrame, edges: np.ndarray, output_root: Path, *, settin
             "dataset": dataset,
             "search_workflow": workflow,
             "n_spectra": n_spectra,
-            **panel_style.save_tile(fig, output_root, f"{order:02d}_{stem}_reference_histogram"),
+            **save_tile(fig, output_root, f"{order:02d}_{stem}_reference_histogram"),
         }
     finally:
         plt.close(fig)
@@ -326,7 +327,7 @@ def run(  # noqa: PLR0913
         "panels": [],
     }
     with mpl.rc_context():
-        panel_style.apply_panel_style()
+        apply_panel_style()
         rendering["maximum"] = float(counts.proportion.max())
         rendering["minimum_positive"] = float(counts.loc[counts.proportion > 0, "proportion"].min())
         report["display_minimum_positive_bin"] = rendering["minimum_positive"]

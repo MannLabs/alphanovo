@@ -14,17 +14,20 @@ from matplotlib.path import Path as MarkerPath
 from matplotlib.ticker import MaxNLocator, NullLocator, ScalarFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.panels import apply_panel_style, save_tile
 from experiments.ablations.figures.inference_results import (
     InferenceSelection,
     _selection_jobs,
     load_aligned_panel,
-    load_inference_config,
 )
+from experiments.ablations.figures.intervals import _rows
+from experiments.ablations.figures.peptide_recall import absolute_bootstrap
 from experiments.ablations.figures.regimes import SPECIES_COHORTS, TEST_REGIMES, validate_regimes
 from experiments.ablations.figures.shared import panel_style
-from experiments.ablations.figures.statistics import absolute_bootstrap
 from experiments.ablations.figures.study_inputs import read_study
 from experiments.ablations.inference.validation import validate_output_root
+from experiments.ablations.prediction_inputs import load_inference_config
+from experiments.ablations.species import SPECIES
 
 
 def read_spec(path: Path) -> dict:
@@ -33,7 +36,7 @@ def read_spec(path: Path) -> dict:
     Parameters
     ----------
     path : pathlib.Path
-        JSON with an absolute study path, bootstrap settings, and sources.
+        JSON with an absolute study path and beam-budget sources.
 
     Returns
     -------
@@ -68,27 +71,45 @@ def _scientific_settings(config: dict) -> dict:
     return result
 
 
-def validate_sources(
-    selections: dict[str, InferenceSelection], datasets: list[str], beams: dict[str, int], checkpoint: str
-) -> None:
-    """Require the same checkpoint and scientific settings across both directions.
+def select_sources(sources: list[dict], split: str) -> tuple[dict[str, InferenceSelection], dict[str, int]]:
+    """Construct each beam selection alongside its declared budget.
 
     Parameters
     ----------
-    selections : dict
-        Beam aliases mapped to explicitly selected completed evaluations.
-    datasets : list of str
-        Exact cohort dataset names.
+    sources : list of dict
+        Declared beam widths, profiles and split manifests.
+    split : str
+        Validation or test split.
+
+    Returns
+    -------
+    tuple of dict
+        Selections and beam widths indexed by the same budget aliases.
+    """
+    selections, beams = {}, {}
+    for source in sources:
+        width = source["beams_per_decoder"]
+        alias = f"beams_{width}"
+        selections[alias] = InferenceSelection(Path(source[f"{split}_manifest"]), "baseline", source["profile"])
+        beams[alias] = width
+    return selections, beams
+
+
+def validate_sources(configs: dict[str, dict[str, dict]], beams: dict[str, int], checkpoint: str) -> None:
+    """Require matched checkpoint and settings except the declared beam width.
+
+    Parameters
+    ----------
+    configs : dict
+        Loaded configurations indexed by beam alias and dataset.
     beams : dict
         Declared beam width for each alias.
     checkpoint : str
         Selected baseline checkpoint path shared across the beam budgets.
     """
     settings = {}
-    for alias, selection in selections.items():
-        _record, jobs = _selection_jobs(selection)
-        for dataset in datasets:
-            config = load_inference_config(jobs[dataset])
+    for alias, datasets in configs.items():
+        for dataset, config in datasets.items():
             if config["inference"]["model"]["checkpoint"] != checkpoint:
                 raise ValueError("Beam comparisons must select the same baseline checkpoint path.")
             directions = config["inference"]["decoder_directions"]
@@ -119,8 +140,6 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
     study_path = Path(spec["study"])
     study = read_study(study_path)
     validate_regimes(study)
-    if spec["bootstrap"] != study["bootstrap"]:
-        raise ValueError("Retain the original study's bootstrap settings.")
     checkpoints = set()
     for split, datasets in (("validation", [study["validation_dataset"]]), ("test", list(TEST_REGIMES))):
         selection = InferenceSelection(Path(study["models"]["baseline"][f"{split}_manifest"]), "baseline")
@@ -132,19 +151,18 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
         raise ValueError("The selected study must use one baseline checkpoint path across cohorts.")
     checkpoint = next(iter(checkpoints))
     rows, metadata, draws = [], [], {}
-    cohorts = ([study["validation_dataset"]], *([dataset] for dataset in TEST_REGIMES))
-    for index, ((name, _), datasets) in enumerate(zip(SPECIES_COHORTS, cohorts, strict=True)):
-        split = "validation" if index == 0 else "test"
-        selections = {
-            f"beams_{source['beams_per_decoder']}": InferenceSelection(
-                Path(source[f"{split}_manifest"]), "baseline", source["profile"]
-            )
-            for source in spec["sources"]
-        }
-        beams = {alias: source["beams_per_decoder"] for alias, source in zip(selections, spec["sources"], strict=True)}
-        validate_sources(selections, datasets, beams, checkpoint)
-        panel = load_aligned_panel(selections, name=name, datasets=datasets, reference=next(iter(selections)))
-        result = absolute_bootstrap(panel, **spec["bootstrap"])
+    for index, species in enumerate(SPECIES):
+        name, datasets = species.cohort, [species.name]
+        selections, beams = select_sources(spec["sources"], species.split)
+        configs = {}
+        for alias, selection in selections.items():
+            _record, jobs = _selection_jobs(selection)
+            configs[alias] = {dataset: load_inference_config(jobs[dataset]) for dataset in datasets}
+        validate_sources(configs, beams, checkpoint)
+        panel = load_aligned_panel(
+            selections, name=name, datasets=datasets, reference=next(iter(selections)), configs=configs
+        )
+        result = absolute_bootstrap(panel, **study["bootstrap"])
         for row in result.rows:
             row.update(beams_per_decoder=beams[row["variant"]], total_beams=2 * beams[row["variant"]])
         rows.extend(result.rows)
@@ -152,7 +170,7 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
         draws[f"panel_{index}"] = result.replicates
     report = {
         "spec": spec,
-        "bootstrap": spec["bootstrap"],
+        "bootstrap": study["bootstrap"],
         "rows": rows,
         "sources": metadata,
         "training_seed_uncertainty": "not_estimated_one_checkpoint",
@@ -198,8 +216,9 @@ def _species_rows(report: dict) -> dict[str, list[dict]]:
     for panel, values in rows.items():
         if [row["beams_per_decoder"] for row in values] != budgets:
             raise ValueError(f"Each species needs every declared beam budget: {panel}")
-        if len({row["n_spectra"] for row in values}) != 1:
-            raise ValueError(f"Each species needs the same spectrum population across widths: {panel}")
+        parsed = _rows([{**row, "label": f"{row['beams_per_decoder']} beams per decoder"} for row in values])
+        if len({(row.n_spectra, row.n_groups) for row in parsed}) != 1:
+            raise ValueError(f"Each species needs the same spectrum and backbone population across widths: {panel}")
     return rows
 
 
@@ -276,7 +295,7 @@ def render_beam_curve(report: dict, output_root: Path) -> dict:
     budgets = [source["beams_per_decoder"] for source in report["spec"]["sources"]]
     artifacts = {}
     with plt.rc_context():
-        panel_style.apply_panel_style()
+        apply_panel_style()
         width = plot_settings.preset_sizes["double"] / 25.4
         fig, axes = plt.subplots(
             2,
@@ -287,13 +306,15 @@ def render_beam_curve(report: dict, output_root: Path) -> dict:
             gridspec_kw={"height_ratios": [1, 0.06]},
         )
         try:
-            regimes = ["nontryptic", *TEST_REGIMES.values()]
-            for index, (ax, (panel, species), regime) in enumerate(zip(axes[0], SPECIES_COHORTS, regimes, strict=True)):
+            for index, (ax, species) in enumerate(zip(axes[0], SPECIES, strict=True)):
+                panel = species.cohort
                 _draw_species(ax, panel, rows[panel])
                 ax.xaxis.set_major_formatter(ScalarFormatter())
                 ax.xaxis.set_minor_locator(NullLocator())
-                split = "Validation" if index == 0 else "Test"
-                title = f"{species}\n{split} · {regime}\nn = {rows[panel][0]['n_spectra']:,}"
+                title = (
+                    f"{species.display_name}\n{species.split.title()} · {species.regime}"
+                    f"\nn = {rows[panel][0]['n_spectra']:,}"
+                )
                 ax.set_title(title, fontsize=plot_settings.axes["title_size"])
                 _break_axis(ax, axes[1, index], budgets)
                 ax.tick_params(labelsize=plot_settings.axes["tick_size"])
@@ -304,7 +325,7 @@ def render_beam_curve(report: dict, output_root: Path) -> dict:
             mean_height = np.mean([ax.get_window_extent().height for ax in fig.axes])
             fig.subplots_adjust(hspace=break_height / mean_height)
             _compact_axes(fig)
-            artifacts["composite"] = panel_style.save_tile(fig, output_root, "beam_curves")
+            artifacts["composite"] = save_tile(fig, output_root, "beam_curves")
         finally:
             plt.close(fig)
     (output_root / "layout.json").write_text(json.dumps(artifacts, indent=2) + "\n")

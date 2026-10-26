@@ -6,22 +6,6 @@ from pathlib import Path
 from experiments.ablations.figures.inference_results import InferenceSelection, PairedSpectrumCorrectness
 from experiments.ablations.inference.validation import training_variants
 
-LABELS = {
-    "baseline": "Baseline",
-    "rope_off": "No RoPE",
-    "pseudo_none": "No precursor pseudo peaks",
-    "rope_off_pseudo_none": "No RoPE or precursor pseudo peaks",
-    "loss_ce_only": "No auxiliary losses",
-    "direction_c_to_n_train": "C-to-N training only (10 beams)",
-    "bootstrap_none": "No training-data expansion",
-    "peaks_200": "200 peaks per spectrum",
-    "massive_deleaked": "MassiveKB",
-    "direction_n_to_c": "N-to-C only (10 beams)",
-    "direction_c_to_n": "C-to-N only (10 beams)",
-    "pooled": "Pooled baseline (5 + 5 beams)",
-    "no_beam_search": "No beam search (constrained greedy)",
-}
-
 
 def read_study(path: Path) -> dict:
     """Read explicit evaluation sources and bootstrap settings without selecting replacements."""
@@ -30,8 +14,6 @@ def read_study(path: Path) -> dict:
     supplied = set(study["models"])
     if not required <= supplied or supplied - required - {"massive_deleaked", "peaks_200"}:
         raise ValueError("The study must declare every training variant and only supported additional comparisons.")
-    if not 1000 <= study["bootstrap"]["replicates"] <= 10000:
-        raise ValueError("Choose between 1,000 and 10,000 bootstrap replicates.")
     if len(set(study["test_datasets"])) != len(study["test_datasets"]) or not study["test_datasets"]:
         raise ValueError("Declare a nonempty, unique test dataset cohort.")
     for model in study["models"].values():
@@ -53,21 +35,9 @@ def _validate_direction_comparison(comparison: dict) -> None:
             raise ValueError("Direction evaluation manifests must have absolute paths.")
 
 
-def study_labels(study: dict) -> dict[str, str]:
-    """Label the declared direction comparison with its actual beam budget."""
-    labels = dict(LABELS)
-    if "direction_comparison" in study:
-        labels.update(
-            pooled="Pooled baseline (10 + 10 beams)",
-            direction_n_to_c="N-to-C only (20 beams)",
-            direction_c_to_n="C-to-N only (20 beams)",
-        )
-    return labels
-
-
-def validate_direction_budget(panel: PairedSpectrumCorrectness, family: str, study: dict) -> None:
+def validate_direction_budget(panel: PairedSpectrumCorrectness, comparison: str, study: dict) -> None:
     """Require the declared decoder directions and common beam budget."""
-    if family != "inference/directions" or "direction_comparison" not in study:
+    if comparison != "decoder_direction" or "direction_comparison" not in study:
         return
     for dataset, settings in panel.metadata.items():
         for alias, values in settings.items():
@@ -76,9 +46,9 @@ def validate_direction_budget(panel: PairedSpectrumCorrectness, family: str, stu
                 raise ValueError(f"Direction beam budget differs from the common baseline: {dataset}/{alias}.")
 
 
-def validate_inference_checkpoints(panel: PairedSpectrumCorrectness, family: str) -> None:
+def validate_inference_checkpoints(panel: PairedSpectrumCorrectness, comparison: str) -> None:
     """Require inference comparisons to select the same checkpoint path."""
-    if not family.startswith("inference/"):
+    if comparison not in {"decoder_direction", "beam_search"}:
         return
     for dataset, settings in panel.metadata.items():
         checkpoint = settings[panel.reference]["checkpoint"]
@@ -125,14 +95,14 @@ def panel_groups(study: dict) -> list[tuple[str, str, list[str], dict, str]]:
                     for alias in ("direction_n_to_c", "direction_c_to_n")
                 },
             }
-        groups.append(("inference/directions", name, datasets, directions, "pooled"))
+        groups.append(("decoder_direction", name, datasets, directions, "pooled"))
         search = {
             "baseline": InferenceSelection(baseline, variant="baseline", profile="holdouts"),
             "no_beam_search": InferenceSelection(
-                Path(study["models"]["baseline"]["validation_manifest"]),
+                baseline,
                 variant="baseline",
                 profile="no_beam_search",
             ),
         }
-        groups.append(("inference/beam_search", name, datasets, search, "baseline"))
+        groups.append(("beam_search", name, datasets, search, "baseline"))
     return groups

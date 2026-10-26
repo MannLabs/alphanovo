@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass
-from itertools import pairwise
+from itertools import groupby, pairwise
 from pathlib import Path
 
 import matplotlib as mpl
@@ -11,12 +11,18 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.path import Path as MarkerPath
 from matplotlib.text import Text
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.ablations.figures.intervals import IntervalRow, _rows, _text_size, _ticks, _wrap
+from alphanovo.utils.figures.panels import apply_panel_style, save_tile, text_size, wrap_text
+from experiments.ablations.figures.intervals import IntervalRow, _rows, _ticks
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.inference.validation import validate_output_root
+from experiments.ablations.labels import LABELS
+from experiments.ablations.species import SPECIES
+
+BREAK_MARKER = MarkerPath([(-1, -0.5), (1, 0.5)])
 
 BLOCKS = (
     (
@@ -34,40 +40,25 @@ BLOCKS = (
         ),
     ),
     (
-        "inference/directions",
+        "decoder_direction",
         "Inference",
         "10 beams total",
         ("pooled", "direction_n_to_c", "direction_c_to_n"),
     ),
     (
-        "inference/beam_search",
+        "beam_search",
         "",
         "Baseline: 20 beams",
         ("no_beam_search",),
     ),
 )
-COMPACT_LABELS = {
-    "baseline": "Baseline",
-    "rope_off": "No RoPE",
-    "pseudo_none": "No pseudopeaks",
-    "rope_off_pseudo_none": "No RoPE or pseudopeaks",
-    "loss_ce_only": "CE only",
-    "direction_c_to_n_train": "C→N only",
-    "bootstrap_none": "No data expansion",
-    "peaks_200": "200 peaks",
-    "massive_deleaked": "MassiveKB",
-    "direction_n_to_c": "N→C only",
-    "direction_c_to_n": "C→N only",
-    "pooled": "Pooled",
-    "no_beam_search": "No beam search",
-}
 
 
 @dataclass(frozen=True)
 class DisplayRow:
     """An aligned component row with its original cohort-specific estimates."""
 
-    family: str
+    comparison: str
     variant: str
     label: str
     intervals: tuple[IntervalRow, ...]
@@ -80,6 +71,26 @@ class ColumnGroup:
     label: str
     start: int
     stop: int
+
+
+def species_groups() -> tuple[ColumnGroup, ...]:
+    """Build adjacent species headings from the recorded split and regime."""
+    groups = []
+    start = 0
+    for (split, regime), species in groupby(SPECIES, key=lambda item: (item.split, item.regime)):
+        stop = start + len(tuple(species))
+        groups.append(ColumnGroup(f"{split.title()} ({regime})", start, stop))
+        start = stop
+    return tuple(groups)
+
+
+@dataclass(frozen=True)
+class AxisSegment:
+    """An explicitly visible recall range and its unchanged tick positions."""
+
+    limits: tuple[float, float]
+    ticks: tuple[float, ...]
+    labels: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -103,6 +114,7 @@ class ForestLayout:
     left: float
     column_width: float
     column_gap: float
+    break_gap: float
     bottom: float
     plot_height: float
     row_y: tuple[float, ...]
@@ -114,28 +126,28 @@ class ForestLayout:
     group_height: float
 
 
-def _validate_family(parsed: dict, family: str, variants: tuple[str, ...], cohorts: tuple) -> None:
-    reference_variant = "pooled" if family == "inference/directions" else "baseline"
+def _validate_comparison(parsed: dict, comparison: str, variants: tuple[str, ...], cohorts: tuple) -> None:
+    reference_variant = "pooled" if comparison == "decoder_direction" else "baseline"
     expected = set(variants) | {reference_variant}
     for panel, _ in cohorts:
-        supplied = {key[2] for key in parsed if key[:2] == (family, panel)}
+        supplied = {key[2] for key in parsed if key[:2] == (comparison, panel)}
         if supplied != expected:
-            raise ValueError(f"Unexpected or undeclared ablations for {family}, {panel}: {supplied ^ expected}.")
-        if not parsed[(family, panel, reference_variant)].is_reference:
-            raise ValueError("Each comparison family requires its declared reference.")
+            raise ValueError(f"Unexpected or undeclared ablations for {comparison}, {panel}: {supplied ^ expected}.")
+        if not parsed[(comparison, panel, reference_variant)].is_reference:
+            raise ValueError("Each comparison requires its declared reference.")
         if any(
             row.is_reference and variant != reference_variant
-            for (row_family, row_panel, variant), row in parsed.items()
-            if (row_family, row_panel) == (family, panel)
+            for (row_comparison, row_panel, variant), row in parsed.items()
+            if (row_comparison, row_panel) == (comparison, panel)
         ):
-            raise ValueError("A comparison family must identify only its declared reference.")
+            raise ValueError("A comparison must identify only its declared reference.")
 
 
 def _display_label(intervals: tuple, variant: str) -> str:
     labels = {row.label for row in intervals}
     if len(labels) > 1:
         raise ValueError("A component must have the same label in every cohort.")
-    return COMPACT_LABELS[variant]
+    return LABELS[variant]
 
 
 def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...]) -> list[DisplayRow]:
@@ -153,28 +165,30 @@ def select_rows(report: dict, *, cohorts: tuple[tuple[str, str], ...]) -> list[D
     list of DisplayRow
         All declared ablations in their canonical display order.
     """
-    if not 2 <= len(cohorts) <= 5 or len({panel for panel, _ in cohorts}) != len(cohorts):
-        raise ValueError("Declare between two and five unique cohort columns.")
+    if not cohorts or len({panel for panel, _ in cohorts}) != len(cohorts):
+        raise ValueError("Declare unique, nonempty cohort columns.")
     parsed = {}
     blocks = BLOCKS
-    declared_training = {row["variant"] for row in report["rows"] if row["family"] == "training"}
+    if {row["comparison"] for row in report["rows"]} != {block[0] for block in blocks}:
+        raise ValueError("Supply the declared training, decoder-direction and beam-search comparisons.")
+    declared_training = {row["variant"] for row in report["rows"] if row["comparison"] == "training"}
     additions = tuple(variant for variant in ("peaks_200", "massive_deleaked") if variant in declared_training)
-    family, heading, reference, variants = blocks[0]
-    blocks = ((family, heading, reference, (*variants, *additions)), *blocks[1:])
-    for family, _, _, _ in blocks:
-        records = [row for row in report["rows"] if row["family"] == family]
-        parsed.update({(family, row.panel, row.variant): row for row in _rows(records)})
+    comparison, heading, reference, variants = blocks[0]
+    blocks = ((comparison, heading, reference, (*variants, *additions)), *blocks[1:])
+    for comparison, _, _, _ in blocks:
+        records = [row for row in report["rows"] if row["comparison"] == comparison]
+        parsed.update({(comparison, row.panel, row.variant): row for row in _rows(records)})
     selected = []
-    for family, _, _, variants in blocks:
-        _validate_family(parsed, family, variants, cohorts)
+    for comparison, _, _, variants in blocks:
+        _validate_comparison(parsed, comparison, variants, cohorts)
         for variant in variants:
-            intervals = tuple(parsed[(family, panel, variant)] for panel, _ in cohorts)
+            intervals = tuple(parsed[(comparison, panel, variant)] for panel, _ in cohorts)
             label = _display_label(intervals, variant)
-            if variant == "pooled" and report.get("direction_total_beams", 10) == 20:
+            if variant == "pooled" and report["direction_total_beams"] == 20:
                 label = "Baseline"
-            selected.append(DisplayRow(family, variant, label, intervals))
-    for index, (panel, _) in enumerate(cohorts):
-        counts = {(row.intervals[index].n_spectra, row.intervals[index].n_groups) for row in selected}
+            selected.append(DisplayRow(comparison, variant, label, intervals))
+    for panel, _ in cohorts:
+        counts = {(row.n_spectra, row.n_groups) for (_, row_panel, _), row in parsed.items() if row_panel == panel}
         if len(counts) != 1:
             raise ValueError(f"All comparisons in {panel} must use the same spectrum and backbone population.")
     return selected
@@ -185,37 +199,37 @@ def _figure_spec(report: dict, cohorts: tuple, groups: tuple) -> FigureSpec:
     if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates < 2:
         raise ValueError("Supply the actual positive bootstrap replicate count.")
     sizes, baselines = [], {}
-    families = {family for family, _, _, _ in BLOCKS}
+    comparisons = {comparison for comparison, _, _, _ in BLOCKS}
     for panel, _ in cohorts:
         sources = [source for source in report["sources"] if source["panel"] == panel]
-        if len(sources) != len(families) or {source["family"] for source in sources} != families:
-            raise ValueError(f"Every comparison family needs bootstrap metadata in {panel}.")
+        if len(sources) != len(comparisons) or {source["comparison"] for source in sources} != comparisons:
+            raise ValueError(f"Every comparison needs bootstrap metadata in {panel}.")
         draw_sizes = {source["draw_size"] for source in sources}
         if len(draw_sizes) != 1 or any(source["num_replicates"] != replicates for source in sources):
-            raise ValueError(f"Bootstrap sizes and replicate counts must agree across families in {panel}.")
+            raise ValueError(f"Bootstrap sizes and replicate counts must agree across comparisons in {panel}.")
         size = next(iter(draw_sizes))
         counts = {row["n_groups"] for row in report["rows"] if row["panel"] == panel}
         if counts != {size}:
             raise ValueError(f"Bootstrap draws must retain the full observed backbone count in {panel}.")
         sizes.append(size)
-    for family in families:
-        reference = "pooled" if family == "inference/directions" else "baseline"
-        baselines[family] = tuple(
+    for comparison in comparisons:
+        reference = "pooled" if comparison == "decoder_direction" else "baseline"
+        baselines[comparison] = tuple(
             float(
                 next(
                     row["recall_percent"]
                     for row in report["rows"]
-                    if (row["family"], row["panel"], row["variant"]) == (family, panel, reference)
+                    if (row["comparison"], row["panel"], row["variant"]) == (comparison, panel, reference)
                 )
             )
             for panel, _ in cohorts
         )
-    if baselines["training"] != baselines["inference/beam_search"]:
+    if baselines["training"] != baselines["beam_search"]:
         raise ValueError("Training and beam-search rows require the same joint baseline for a shared guide.")
-    direction_beams = report.get("direction_total_beams", 10)
+    direction_beams = report["direction_total_beams"]
     if direction_beams not in (10, 20):
         raise ValueError("Declare the measured direction beam budget.")
-    if direction_beams == 20 and baselines["training"] != baselines["inference/directions"]:
+    if direction_beams == 20 and baselines["training"] != baselines["decoder_direction"]:
         raise ValueError("Common-baseline direction rows require the same joint reference.")
     return FigureSpec(cohorts, groups, replicates, tuple(sizes), baselines, direction_beams)
 
@@ -228,42 +242,116 @@ def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
     return tuple(headings)
 
 
+def _axis_segments(rows: list[DisplayRow], cohorts: tuple, x_ranges: dict | None) -> tuple:
+    massive = any(row.variant == "massive_deleaked" for row in rows)
+    if x_ranges is None:
+        if massive:
+            raise ValueError("MASSIVE comparisons require two explicit x_ranges for every displayed cohort.")
+        ticks, labels = _ticks([interval for row in rows for interval in row.intervals])
+        segment = AxisSegment((float(ticks[0]), float(ticks[-1])), tuple(ticks), labels)
+        return tuple((segment,) for _ in cohorts)
+    if set(x_ranges) != {panel for panel, _ in cohorts}:
+        raise ValueError("x_ranges must identify exactly the displayed cohorts.")
+    columns = []
+    for index, (panel, _) in enumerate(cohorts):
+        ranges = np.asarray(x_ranges[panel], dtype=float)
+        if ranges.shape not in ((1, 2), (2, 2)) or (massive and ranges.shape != (2, 2)):
+            raise ValueError(f"Declare {'two' if massive else 'one or two'} x ranges for {panel}.")
+        if not np.isfinite(ranges).all() or not (ranges >= 0).all() or not (ranges <= 100).all():
+            raise ValueError(f"Recall ranges must be finite percentages in {panel}.")
+        if not (np.diff(ranges.ravel()) > 0).all():
+            raise ValueError(f"Recall ranges must be increasing and separated in {panel}.")
+        _validate_visible_intervals(rows, index, panel, ranges)
+        columns.append(
+            tuple(
+                AxisSegment(
+                    tuple(limits), tuple(limits), tuple(np.format_float_positional(value, trim="-") for value in limits)
+                )
+                for limits in ranges
+            )
+        )
+    return tuple(columns)
+
+
+def _validate_visible_intervals(rows: list[DisplayRow], index: int, panel: str, ranges: np.ndarray) -> None:
+    for row in rows:
+        interval = row.intervals[index]
+        values = [interval.estimate]
+        if interval.ci_available:
+            values.extend((interval.lower, interval.upper))
+        if not any(lower <= min(values) <= max(values) <= upper for lower, upper in ranges):
+            raise ValueError(f"x_ranges hide an estimate or confidence interval: {panel}/{row.variant}.")
+
+
+def _break_extent(fig: Figure) -> tuple[float, float]:
+    marker = Line2D(
+        [0],
+        [0],
+        linestyle="none",
+        marker=BREAK_MARKER,
+        markersize=np.sqrt(plot_settings.marker_sizes["large"]),
+        markeredgewidth=plot_settings.linewidths["medium"],
+    )
+    fig.add_artist(marker)
+    fig.canvas.draw()
+    bounds = marker.get_window_extent(fig.canvas.get_renderer())
+    marker.remove()
+    return bounds.width * 72 / fig.dpi, bounds.height * 72 / fig.dpi
+
+
+def _column_minimum(
+    fig: Figure, segments: tuple[AxisSegment, ...], break_gap: float, intervals: list[IntervalRow]
+) -> float:
+    gap = plot_settings.font_sizes["small"] / 2
+    total_span = sum(segment.limits[1] - segment.limits[0] for segment in segments)
+    minimum = 0.0
+    for segment in segments:
+        widths = [text_size(fig, label, plot_settings.axes["tick_size"])[0] for label in segment.labels]
+        required = sum((left + right) / 2 + gap for left, right in pairwise(widths))
+        required += (widths[0] + widths[-1]) / 2
+        if any(not row.ci_available and segment.limits[0] <= row.estimate <= segment.limits[1] for row in intervals):
+            required = max(required, text_size(fig, "CI unavailable", plot_settings.font_sizes["small"])[0])
+        fraction = (segment.limits[1] - segment.limits[0]) / total_span
+        minimum = max(minimum, required / fraction)
+    return minimum + (len(segments) - 1) * break_gap
+
+
 def _bands(
     fig: Figure, rows: list[DisplayRow], blocks_spec: tuple, baselines: dict
 ) -> tuple[float, tuple[float, ...], tuple[dict, ...]]:
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     gap = small / 2
     cursor, offsets, blocks = 0.0, [], []
-    for family, heading, reference, _ in blocks_spec:
+    for comparison, heading, reference, _ in blocks_spec:
         if blocks:
             cursor += gap * 2
         heading_y = None
         if heading:
-            height = _text_size(fig, heading, plot_settings.axes["title_size"])[1]
+            height = text_size(fig, heading, plot_settings.axes["title_size"])[1]
             heading_y = cursor + height / 2
             cursor += height + gap
         reference_y = None
         if reference:
-            reference_height = _text_size(fig, reference, small)[1]
+            reference_height = text_size(fig, reference, small)[1]
             reference_y = cursor + reference_height / 2
             cursor += reference_height + gap
         start = cursor
-        for row in (row for row in rows if row.family == family):
-            row_height = max(_text_size(fig, row.label, medium)[1], np.sqrt(plot_settings.marker_sizes["small"])) + gap
+        for row in (row for row in rows if row.comparison == comparison):
+            row_height = max(text_size(fig, row.label, medium)[1], np.sqrt(plot_settings.marker_sizes["small"])) + gap
             if any(not interval.ci_available for interval in row.intervals):
-                row_height += _text_size(fig, "CI unavailable", small)[1] + gap
+                row_height += text_size(fig, "CI unavailable", small)[1] + gap
             offsets.append(cursor + row_height / 2)
             cursor += row_height
         blocks.append(
             {
-                "family": family,
+                "comparison": comparison,
                 "heading": heading,
                 "heading_y": heading_y,
                 "reference": reference,
                 "reference_y": reference_y,
                 "start": start,
                 "end": cursor,
-                "baseline_estimates": baselines[family],
+                "baseline_estimates": baselines[comparison],
             }
         )
     return cursor, tuple(cursor - offset for offset in offsets), tuple(blocks)
@@ -279,7 +367,7 @@ def _group_minimum(fig: Figure, groups: tuple[ColumnGroup, ...], n_columns: int,
         raise ValueError("Column headings must partition the ordered cohort columns exactly.")
     return max(
         (
-            max(_text_size(fig, word, plot_settings.axes["title_size"])[0] for word in group.label.split())
+            max(text_size(fig, word, plot_settings.axes["title_size"])[0] for word in group.label.split())
             - (group.stop - group.start - 1) * gap
         )
         / (group.stop - group.start)
@@ -294,7 +382,7 @@ def _wrap_group_headings(
     assert gap >= 0
     return tuple(
         ColumnGroup(
-            _wrap(
+            wrap_text(
                 fig,
                 group.label,
                 plot_settings.axes["title_size"],
@@ -310,7 +398,7 @@ def _wrap_group_headings(
 def _layout(
     fig: Figure,
     rows: list[DisplayRow],
-    tick_labels: tuple[str, ...],
+    axes: tuple[tuple[AxisSegment, ...], ...],
     *,
     spec: FigureSpec,
 ) -> ForestLayout:
@@ -319,15 +407,23 @@ def _layout(
     small, medium = plot_settings.font_sizes["small"], plot_settings.axes["tick_size"]
     pad, gap = plot_settings.linewidths["large"], small / 2
     headings = _headings(rows, spec)
-    label_sizes = [_text_size(fig, row.label, medium) for row in rows]
-    tick_sizes = [_text_size(fig, text, medium) for text in tick_labels]
-    tick_width = sum((left[0] + right[0]) / 2 + gap for left, right in pairwise(tick_sizes))
-    heading_sizes = [_text_size(fig, text, small) for text in headings]
-    column_gap = tick_sizes[0][0] / 2 + tick_sizes[-1][0] / 2 + gap
+    label_sizes = [text_size(fig, row.label, medium) for row in rows]
+    tick_sizes = [
+        text_size(fig, label, medium) for segments in axes for segment in segments for label in segment.labels
+    ]
+    break_width, break_height = _break_extent(fig) if any(len(segments) == 2 for segments in axes) else (0, 0)
+    break_gap = break_width + gap if break_width else 0
+    heading_sizes = [text_size(fig, text, small) for text in headings]
+    column_gap = max(break_width, gap)
     left = pad + max(size[0] for size in label_sizes) + gap
-    right = pad + tick_sizes[-1][0] / 2
+    right = pad + np.sqrt(plot_settings.marker_sizes["medium"]) / 2
     column_min = max(
-        tick_width, *(size[0] for size in heading_sizes), _group_minimum(fig, column_groups, len(cohorts), column_gap)
+        *(
+            _column_minimum(fig, segments, break_gap, [row.intervals[index] for row in rows])
+            for index, segments in enumerate(axes)
+        ),
+        *(size[0] for size in heading_sizes),
+        _group_minimum(fig, column_groups, len(cohorts), column_gap),
     )
     required = (left + len(cohorts) * column_min + (len(cohorts) - 1) * column_gap + right) * 25.4 / 72
     widths = sorted(set(plot_settings.preset_sizes.values()))
@@ -338,19 +434,23 @@ def _layout(
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
     column_groups = _wrap_group_headings(fig, column_groups, column_width, column_gap)
     measure = "Peptide recall (% of all spectra)"
-    xlabel = _wrap(fig, measure, plot_settings.axes["label_size"], width - 2 * pad)
-    tick_band = mpl.rcParams["xtick.major.size"] + mpl.rcParams["xtick.major.pad"] + max(s[1] for s in tick_sizes)
-    bottom = pad + _text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
+    xlabel = wrap_text(fig, measure, plot_settings.axes["label_size"], width - 2 * pad)
+    tick_band = (
+        max(mpl.rcParams["xtick.major.size"], break_height / 2)
+        + mpl.rcParams["xtick.major.pad"]
+        + max(s[1] for s in tick_sizes)
+    )
+    bottom = pad + text_size(fig, xlabel, plot_settings.axes["label_size"])[1] + gap + tick_band
     block_spec = BLOCKS
     if spec.direction_total_beams == 20:
         block_spec = tuple(
-            (family, heading, "" if family == "inference/beam_search" else "Baseline: 10 + 10 beams", variants)
-            for family, heading, _, variants in block_spec
+            (comparison, heading, "" if comparison == "beam_search" else "Baseline: 10 + 10 beams", variants)
+            for comparison, heading, _, variants in block_spec
         )
     cursor, offsets, blocks = _bands(fig, rows, block_spec, spec.baselines)
     heading_height = max(size[1] for size in heading_sizes)
     group_height = max(
-        (_text_size(fig, group.label, plot_settings.axes["title_size"])[1] for group in column_groups), default=0.0
+        (text_size(fig, group.label, plot_settings.axes["title_size"])[1] for group in column_groups), default=0.0
     )
     height = bottom + cursor + gap + heading_height + pad + (group_height + gap if column_groups else 0)
     if height * 25.4 / 72 > plot_settings.max_figure_height_mm:
@@ -361,6 +461,7 @@ def _layout(
         left,
         column_width,
         column_gap,
+        break_gap,
         bottom,
         cursor,
         offsets,
@@ -375,7 +476,7 @@ def _layout(
 
 def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.ndarray) -> None:
     interval = row.intervals[index]
-    identity = f"{index}-{row.family.replace('/', '-')}-{row.variant}"
+    identity = f"{index}-{row.comparison.replace('/', '-')}-{row.variant}"
     color = panel_style.ablation_color(row.variant, reference=interval.is_reference)
     if interval.ci_available:
         panel_style.draw_interval(ax, (interval.lower, interval.upper), y, color=color, identity=identity)
@@ -397,23 +498,26 @@ def _draw_interval(ax: Axes, row: DisplayRow, index: int, y: float, ticks: np.nd
         marker=panel_style.model_marker("alphanovo"),
         markersize=np.sqrt(plot_settings.marker_sizes["small"]),
         markeredgewidth=plot_settings.linewidths["small"],
+        clip_on=False,
     )
     point.set_gid(f"point-{identity}")
 
 
 def _draw_baselines(ax: Axes, layout: ForestLayout, index: int) -> None:
+    lower, upper = ax.get_xlim()
     joint = layout.blocks[0]["baseline_estimates"][index]
-    line = ax.axvline(
-        joint,
-        color=panel_style.BASELINE_GUIDE_COLOR,
-        linestyle="-",
-        linewidth=plot_settings.linewidths["large"],
-        zorder=1,
-    )
-    line.set_gid(f"baseline-{index}-joint")
+    if lower <= joint <= upper:
+        line = ax.axvline(
+            joint,
+            color=panel_style.BASELINE_GUIDE_COLOR,
+            linestyle="-",
+            linewidth=plot_settings.linewidths["large"],
+            zorder=1,
+        )
+        line.set_gid(f"baseline-{index}-joint")
     block = layout.blocks[1]
     pooled = block["baseline_estimates"][index]
-    if pooled != joint:
+    if pooled != joint and lower <= pooled <= upper:
         (line,) = ax.plot(
             [pooled, pooled],
             [layout.plot_height - block["end"], layout.plot_height - block["start"]],
@@ -422,7 +526,7 @@ def _draw_baselines(ax: Axes, layout: ForestLayout, index: int) -> None:
             linewidth=plot_settings.linewidths["medium"],
             zorder=1,
         )
-        line.set_gid(f"baseline-{index}-inference-directions")
+        line.set_gid(f"baseline-{index}-decoder-direction")
 
 
 def _inset_tick_labels(labels: list[Text]) -> None:
@@ -433,30 +537,53 @@ def _inset_tick_labels(labels: list[Text]) -> None:
 def _draw_column(
     fig: Figure,
     rows: list[DisplayRow],
-    axis_ticks: tuple[np.ndarray, tuple[str, ...]],
+    segments: tuple[AxisSegment, ...],
     layout: ForestLayout,
     index: int,
 ) -> None:
-    ticks, tick_labels = axis_ticks
     left = layout.left + index * (layout.column_width + layout.column_gap)
     gap = plot_settings.font_sizes["small"] / 2
-    ax = fig.add_axes(
-        [
-            left / layout.width,
-            layout.bottom / layout.height,
-            layout.column_width / layout.width,
-            layout.plot_height / layout.height,
-        ]
-    )
-    ax.set_xlim(ticks[0], ticks[-1])
-    ax.set_ylim(0, layout.plot_height)
-    ax.set_xticks(ticks, tick_labels, fontsize=plot_settings.axes["tick_size"])
-    _inset_tick_labels(ax.get_xticklabels())
-    ax.set_yticks([])
-    ax.spines["left"].set_visible(False)
-    _draw_baselines(ax, layout, index)
-    for row, y in zip(rows, layout.row_y, strict=True):
-        _draw_interval(ax, row, index, y, ticks)
+    total_span = sum(segment.limits[1] - segment.limits[0] for segment in segments)
+    available_width = layout.column_width - (len(segments) - 1) * layout.break_gap
+    cursor, first = left, None
+    for segment_index, segment in enumerate(segments):
+        lower, upper = segment.limits
+        width = available_width * (upper - lower) / total_span
+        ax = fig.add_axes(
+            [
+                cursor / layout.width,
+                layout.bottom / layout.height,
+                width / layout.width,
+                layout.plot_height / layout.height,
+            ],
+            sharey=first,
+        )
+        if first is None:
+            first = ax
+        ax.set_xlim(lower, upper)
+        ax.set_ylim(0, layout.plot_height)
+        ax.set_xticks(segment.ticks, segment.labels, fontsize=plot_settings.axes["tick_size"])
+        _inset_tick_labels(ax.get_xticklabels())
+        ax.set_yticks([])
+        ax.spines["left"].set_visible(False)
+        _draw_baselines(ax, layout, index)
+        for row, y in zip(rows, layout.row_y, strict=True):
+            if lower <= row.intervals[index].estimate <= upper:
+                _draw_interval(ax, row, index, y, np.asarray(segment.limits))
+        if len(segments) == 2:
+            (marks,) = ax.plot(
+                [1 - segment_index] * 2,
+                [0, 1],
+                transform=ax.transAxes,
+                clip_on=False,
+                linestyle="none",
+                marker=BREAK_MARKER,
+                markersize=np.sqrt(plot_settings.marker_sizes["large"]),
+                markeredgewidth=plot_settings.linewidths["medium"],
+                color=panel_style.GT_COLOR,
+            )
+            marks.set_gid(f"axis-break-{index}-{segment_index}")
+        cursor += width + layout.break_gap
     fig.text(
         (left + layout.column_width / 2) / layout.width,
         (layout.bottom + layout.plot_height + gap + layout.heading_height) / layout.height,
@@ -492,13 +619,11 @@ def _draw_group_headings(fig: Figure, layout: ForestLayout) -> None:
         )
 
 
-def _draw(
-    fig: Figure, rows: list[DisplayRow], ticks: np.ndarray, tick_labels: tuple[str, ...], layout: ForestLayout
-) -> None:
+def _draw(fig: Figure, rows: list[DisplayRow], axes: tuple[tuple[AxisSegment, ...], ...], layout: ForestLayout) -> None:
     fig.set_size_inches(layout.width / 72, layout.height / 72)
     pad, gap = plot_settings.linewidths["large"], plot_settings.font_sizes["small"] / 2
-    for index in range(len(layout.headings)):
-        _draw_column(fig, rows, (ticks, tick_labels), layout, index)
+    for index, segments in enumerate(axes):
+        _draw_column(fig, rows, segments, layout, index)
     _draw_group_headings(fig, layout)
     for row, y in zip(rows, layout.row_y, strict=True):
         fig.text(
@@ -527,7 +652,7 @@ def _draw(
                 fontsize=plot_settings.font_sizes["small"],
             )
     separation = layout.bottom + layout.plot_height - layout.blocks[1]["heading_y"] + gap
-    separation += _text_size(fig, layout.blocks[1]["heading"], plot_settings.axes["title_size"])[1] / 2
+    separation += text_size(fig, layout.blocks[1]["heading"], plot_settings.axes["title_size"])[1] / 2
     fig.add_artist(
         Line2D(
             [pad / layout.width, (layout.width - pad) / layout.width],
@@ -548,57 +673,13 @@ def _draw(
     )
 
 
-def _caption(report: dict) -> str:
-    measurement = (
-        "Absolute peptide recall (%) on the displayed validation and test cohorts. Baselines have their own "
-        "empirical sampling intervals. Training ablations use ten beams per available decoder; the joint baseline "
-        "has twenty total and the C-to-N-only training model has ten total. Decoder selection uses ten total beams: "
-        "five per direction for the pooled baseline or ten for either single direction. "
-    )
-    guides = (
-        "Solid vertical lines mark joint baseline recall; decoder-selection rows also show a dashed guide at "
-        "the pooled baseline when it differs. "
-    )
-    if report.get("direction_total_beams", 10) == 20:
-        measurement = (
-            "Absolute peptide recall (%) on the displayed validation and test cohorts. "
-            "Baselines have their own empirical sampling intervals. "
-            "All comparisons use the same joint baseline with ten beams per decoder (twenty total). "
-            "Single-direction inference uses twenty beams. Training ablations use ten beams per available "
-            "decoder, so the C-to-N-only training model has ten total. "
-        )
-        guides = "Solid vertical lines mark the common joint baseline recall. "
-    peak_limit = (
-        "The 200-peak model was trained and evaluated with at most 200 peaks per spectrum; "
-        "the reference and other ablations retain 800 peaks. "
-        if any(row["variant"] == "peaks_200" for row in report["rows"])
-        else ""
-    )
-    return (
-        measurement
-        + peak_limit
-        + "No-beam inference uses constrained greedy decoding in both directions. "
-        + guides
-        + "Baselines are black; colours identify ablations consistently across cohorts. "
-        "Peptide matches retain the recorded score >= 0 rule, with all evaluated spectra in the denominator. "
-        "Paired 95% confidence intervals resample the full observed number of "
-        "unmodified, I/L-normalized peptide-backbone clusters with replacement and retain spectrum weighting. "
-        "Vertical end caps mark the exact interval endpoints. "
-        "Every bootstrap sample draws the full observed number of backbone clusters with replacement; "
-        "the resulting spectrum count varies between samples. "
-        f"The analysis uses {report['bootstrap']['replicates']:,} samples and seed {report['bootstrap']['seed']}. "
-        "Intervals are conditional on fixed checkpoints and do not estimate training-seed variability. "
-        "CE denotes cross-entropy, pseudopeaks are precursor pseudopeaks, and data expansion is training-data expansion. "
-        "\n"
-    )
-
-
 def render_forest(
     report: dict,
     output_root: Path,
     *,
     cohorts: tuple[tuple[str, str], ...],
     column_groups: tuple[ColumnGroup, ...],
+    x_ranges: dict[str, list[list[float]]] | None = None,
 ) -> dict:
     """Export the canonical forest panel from a completed interval table.
 
@@ -607,11 +688,13 @@ def render_forest(
     report : dict
         Completed absolute peptide-recall analysis.
     output_root : pathlib.Path
-        Fresh destination for PDF, PNG, caption and layout metadata.
+        Fresh destination for PDF, PNG and layout metadata.
     cohorts : tuple of tuple of str
         Source panels and ordered display titles.
     column_groups : tuple of ColumnGroup
         Headings spanning adjacent cohort columns.
+    x_ranges : dict, optional
+        Visible recall ranges keyed by cohort. MASSIVE requires two ranges per cohort.
 
     Returns
     -------
@@ -620,17 +703,17 @@ def render_forest(
     """
     rows = select_rows(report, cohorts=cohorts)
     spec = _figure_spec(report, cohorts, column_groups)
-    ticks, labels = _ticks([interval for row in rows for interval in row.intervals])
+    axes = _axis_segments(rows, cohorts, x_ranges)
     output_root = validate_output_root(output_root, [])
     if output_root.exists():
         raise FileExistsError(f"Use a fresh output directory: {output_root}.")
     with mpl.rc_context():
-        panel_style.apply_panel_style()
+        apply_panel_style()
         fig = plt.figure()
         try:
-            layout = _layout(fig, rows, labels, spec=spec)
-            _draw(fig, rows, ticks, labels, layout)
-            artifacts = panel_style.save_tile(fig, output_root, "all_ablations")
+            layout = _layout(fig, rows, axes, spec=spec)
+            _draw(fig, rows, axes, layout)
+            artifacts = save_tile(fig, output_root, "all_ablations")
         finally:
             plt.close(fig)
     metadata = {
@@ -642,10 +725,15 @@ def render_forest(
         "training_seed_uncertainty": report["training_seed_uncertainty"],
         "rows": [asdict(row) for row in rows],
         "cohorts": cohorts,
-        "axis_ticks": {"main": ticks.tolist()},
+        "x_ranges": {
+            panel: [segment.limits for segment in segments] for (panel, _), segments in zip(cohorts, axes, strict=True)
+        },
+        "axis_ticks": {
+            panel: [segment.ticks for segment in segments] for (panel, _), segments in zip(cohorts, axes, strict=True)
+        },
+        "direction_total_beams": spec.direction_total_beams,
         "layout": asdict(layout),
         **artifacts,
     }
     (output_root / "layout.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    (output_root / "caption.md").write_text(_caption(report))
     return metadata

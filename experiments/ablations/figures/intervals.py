@@ -6,23 +6,7 @@ from dataclasses import dataclass
 from numbers import Integral
 
 import numpy as np
-from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
-
-VARIANT_DISPLAY = {
-    "baseline": "Baseline",
-    "rope_off": "No RoPE",
-    "pseudo_none": "No precursor pseudopeaks",
-    "rope_off_pseudo_none": "No RoPE + pseudopeaks",
-    "loss_ce_only": "Cross-entropy only",
-    "direction_c_to_n_train": "C-to-N training only",
-    "bootstrap_none": "No training-data expansion",
-    "massive_deleaked": "MassiveKB",
-    "direction_n_to_c": "N-to-C only",
-    "direction_c_to_n": "C-to-N only",
-    "direction_pooled": "Pooled, matched beams",
-    "greedy": "Greedy decoding",
-}
 
 
 @dataclass(frozen=True)
@@ -57,8 +41,6 @@ def _interval_values(record: Mapping) -> tuple[list[float], str, bool]:
     if status == "estimable" and (not all(math.isfinite(value) for value in values[1:]) or values[1] > values[2]):
         raise ValueError("An available confidence interval needs finite ordered endpoints.")
     is_reference = record["is_reference"]
-    if not isinstance(is_reference, bool):
-        raise TypeError("Reference membership must be explicit and boolean.")
     if any(not 0 <= value <= 100 for value in values if math.isfinite(value)):
         raise ValueError("Absolute recall requires empirical intervals and values between zero and 100 percent.")
     return values, status, is_reference
@@ -76,40 +58,20 @@ def _rows(records: Sequence[Mapping]) -> list[IntervalRow]:
         counts = [record[key] for key in ("n_spectra", "n_groups")]
         if any(not isinstance(value, Integral) or isinstance(value, bool) or value <= 0 for value in counts):
             raise ValueError("Supply positive integer spectrum and group counts.")
-        label = str(record["label"]) if "label" in record else VARIANT_DISPLAY.get(variant, variant)
+        label = record["label"]
         if not label:
             raise ValueError("Ablation labels must not be empty.")
-        rows.append(IntervalRow(variant, label, panel, *values, status, *map(int, counts), is_reference))
+        estimate, lower, upper = values
+        n_spectra, n_groups = map(int, counts)
+        if n_groups > n_spectra:
+            raise ValueError("The backbone count cannot exceed the spectrum count.")
+        rows.append(
+            IntervalRow(variant, label, panel, estimate, lower, upper, status, n_spectra, n_groups, is_reference)
+        )
         identities.add(identity)
     if not rows:
         raise ValueError("No completed ablation intervals were supplied.")
     return rows
-
-
-def _text_size(fig: Figure, text: str, fontsize: float) -> tuple[float, float]:
-    artist = fig.text(0, 0, text, fontsize=fontsize)
-    fig.canvas.draw()
-    bounds = artist.get_window_extent(fig.canvas.get_renderer())
-    artist.remove()
-    return bounds.width * 72 / fig.dpi, bounds.height * 72 / fig.dpi
-
-
-def _wrap(fig: Figure, text: str, fontsize: float, width: float) -> str:
-    lines = []
-    for paragraph in text.splitlines():
-        words = paragraph.split()
-        line = ""
-        for word in words:
-            if _text_size(fig, word, fontsize)[0] > width:
-                raise ValueError(f"Text cannot fit a manuscript panel: {word!r}.")
-            candidate = f"{line} {word}".strip()
-            if line and _text_size(fig, candidate, fontsize)[0] > width:
-                lines.append(line)
-                line = word
-            else:
-                line = candidate
-        lines.append(line)
-    return "\n".join(lines)
 
 
 def _ticks(rows: Sequence[IntervalRow]) -> tuple[np.ndarray, tuple[str, ...]]:
