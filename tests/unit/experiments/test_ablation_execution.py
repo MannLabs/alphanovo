@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-from pathlib import Path
 
 import h5py
 import pytest
@@ -14,11 +13,10 @@ from typer.testing import CliRunner
 from alphanovo.model.alphanovo import AlphaNovo
 from experiments.ablations.inference import executors
 from experiments.ablations.inference.evaluate_checkpoints import app
-from experiments.ablations.inference.planning import build_plan, write_plan
 
 
 @pytest.fixture
-def prepared_evaluations(tmp_path):
+def saved_config_factory(tmp_path, hydra_config):
     source = tmp_path / "source/spectra.hdf"
     source.parent.mkdir()
     with h5py.File(source, "w") as handle:
@@ -31,21 +29,33 @@ def prepared_evaluations(tmp_path):
             handle.create_dataset(f"library/precursor_df/{name}", data=[1])
     checkpoint = tmp_path / "checkpoint.ckpt"
     checkpoint.write_bytes(b"operator-selected checkpoint")
-    inputs = {
-        "checkpoints": {"baseline": str(checkpoint)},
-        "datasets": [
-            {
-                "name": "sample",
-                "regime": "tryptic",
-                "path": str(source),
-                "dataset_type": "in_memory",
-                "is_preprocessed": False,
-            }
-        ],
-    }
-    record = build_plan(inputs, tmp_path / "evaluations", ["metadata"])
-    index = write_plan(record)
-    return record, index
+
+    def save(variant="baseline", profile="metadata_window"):
+        destination = tmp_path / "evaluations" / variant / profile
+        destination.mkdir(parents=True)
+        config = hydra_config(
+            "inference",
+            overrides=[
+                f"+ablations/training={variant}",
+                f"+ablations/inference={profile}",
+                f"inference.model.checkpoint={json.dumps(str(checkpoint))}",
+                f"inference.peak_path={json.dumps(str(source))}",
+                f"inference.output_path={json.dumps(str(destination / 'results'))}",
+                "data.dataset_type=in_memory",
+                "loaders.is_preprocessed=false",
+                f"logs.path={json.dumps(str(destination))}",
+            ],
+        )
+        path = destination / "config.yaml"
+        OmegaConf.save(config, path, resolve=True)
+        return path
+
+    return save
+
+
+@pytest.fixture
+def saved_config(saved_config_factory):
+    return saved_config_factory()
 
 
 @pytest.fixture
@@ -63,33 +73,12 @@ def inference_process(monkeypatch):
     return calls
 
 
-def test_plan_records_paired_analysis_inputs_and_separate_configs(prepared_evaluations):
-    record, index = prepared_evaluations
-    saved = json.loads(index.read_text())
-    assert set(saved) == {"checkpoints", "datasets", "jobs"}
-    assert len(saved["jobs"]) == 2
-    configs = [OmegaConf.load(Path(job["destination"]) / "config.yaml") for job in saved["jobs"]]
-    assert {config.inference.precursor_match_mode for config in configs} == {"ppm", "window"}
-    assert {config.inference.peak_path for config in configs} == {record["datasets"][0]["path"]}
-    assert {config.inference.model.checkpoint for config in configs} == {saved["checkpoints"]["baseline"]}
-    assert all("config_yaml" not in job and "command" not in job for job in saved["jobs"])
-
-
 @pytest.mark.parametrize(
     ("variant", "directions"),
     [("baseline", ("n_to_c", "c_to_n")), ("direction_c_to_n_train", ("c_to_n",))],
 )
-def test_saved_holdout_config_selects_trained_decoders(
-    prepared_evaluations, tiny_model_kwargs, tmp_path, variant, directions
-):
-    record, _index = prepared_evaluations
-    inputs = {
-        "checkpoints": {variant: record["checkpoints"]["baseline"]},
-        "datasets": record["datasets"],
-    }
-    plan = build_plan(inputs, tmp_path / "holdouts", ["holdouts"])
-    write_plan(plan)
-    config = OmegaConf.load(Path(plan["jobs"][0]["destination"]) / "config.yaml")
+def test_saved_holdout_config_selects_trained_decoders(saved_config_factory, tiny_model_kwargs, variant, directions):
+    config = OmegaConf.load(saved_config_factory(variant, "holdouts"))
     model = AlphaNovo(
         **{
             **tiny_model_kwargs,
@@ -102,10 +91,8 @@ def test_saved_holdout_config_selects_trained_decoders(
     assert model.inference_decoder_directions == tuple(model.decoders) == directions
 
 
-def test_cli_executes_saved_config_without_an_analysis_index(prepared_evaluations, inference_process):
-    record, index = prepared_evaluations
-    index.unlink()
-    config = Path(record["jobs"][0]["destination"]) / "config.yaml"
+def test_cli_executes_saved_config_without_an_analysis_index(saved_config, inference_process):
+    config = saved_config
     result = CliRunner().invoke(app, ["run", "--config", str(config)])
     assert result.exit_code == 0, result.output
     command, cwd, check = inference_process[0]
@@ -115,9 +102,8 @@ def test_cli_executes_saved_config_without_an_analysis_index(prepared_evaluation
     assert check is True
 
 
-def test_executor_propagates_subprocess_failure(prepared_evaluations, inference_process, monkeypatch):
-    record, _index = prepared_evaluations
-    config = Path(record["jobs"][0]["destination"]) / "config.yaml"
+def test_executor_propagates_subprocess_failure(saved_config, inference_process, monkeypatch):
+    config = saved_config
 
     def fail(command, **_kwargs):
         raise subprocess.CalledProcessError(7, command)
@@ -128,9 +114,8 @@ def test_executor_propagates_subprocess_failure(prepared_evaluations, inference_
     assert failure.value.returncode == 7
 
 
-def test_hydra_dispatch_executes_a_saved_config(prepared_evaluations, inference_process):
-    record, _index = prepared_evaluations
-    config = Path(record["jobs"][0]["destination"]) / "config.yaml"
+def test_hydra_dispatch_executes_a_saved_config(saved_config, inference_process):
+    config = saved_config
     with initialize_config_dir(version_base="1.3", config_dir=str(executors.REPOSITORY / "experiments/ablations")):
         task = compose(config_name="launch", overrides=["task=inference", f"+task.config_path={config}"])
     call(task.task)
@@ -139,9 +124,8 @@ def test_hydra_dispatch_executes_a_saved_config(prepared_evaluations, inference_
     assert command[command.index("--config-path") + 1] == str(config.parent)
 
 
-def test_executor_requires_a_slurm_allocation(prepared_evaluations, inference_process, monkeypatch):
-    record, _index = prepared_evaluations
+def test_executor_requires_a_slurm_allocation(saved_config, inference_process, monkeypatch):
     monkeypatch.delenv("SLURM_JOB_ID")
     with pytest.raises(RuntimeError, match="sbatch"):
-        executors.execute_inference(Path(record["jobs"][0]["destination"]) / "config.yaml")
+        executors.execute_inference(saved_config)
     assert not inference_process

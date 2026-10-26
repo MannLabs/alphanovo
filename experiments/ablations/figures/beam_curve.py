@@ -1,6 +1,5 @@
 """Compare explicit beam budgets with paired backbone-bootstrap recall intervals."""
 
-import csv
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -9,12 +8,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.lines import Line2D
 from matplotlib.path import Path as MarkerPath
 from matplotlib.ticker import MaxNLocator, NullLocator, ScalarFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.panels import apply_panel_style, save_tile
+from alphanovo.utils.figures.figure import create_figure
+from alphanovo.utils.figures.panels import save_tile
 from experiments.ablations.figures.inference_results import (
     InferenceSelection,
     _selection_jobs,
@@ -24,8 +23,8 @@ from experiments.ablations.figures.intervals import _rows
 from experiments.ablations.figures.peptide_recall import absolute_bootstrap
 from experiments.ablations.figures.regimes import SPECIES_COHORTS, TEST_REGIMES, validate_regimes
 from experiments.ablations.figures.shared import panel_style
+from experiments.ablations.figures.statistics import write_statistics
 from experiments.ablations.figures.study_inputs import read_study
-from experiments.ablations.inference.validation import validate_output_root
 from experiments.ablations.prediction_inputs import load_inference_config
 from experiments.ablations.species import SPECIES
 
@@ -175,19 +174,8 @@ def analyze(spec_path: Path, output_root: Path) -> dict:
         "sources": metadata,
         "training_seed_uncertainty": "not_estimated_one_checkpoint",
     }
-    _write_analysis(report, draws, output_root)
+    write_statistics(report, draws, output_root)
     return report
-
-
-def _write_analysis(report: dict, draws: dict[str, np.ndarray], output_root: Path) -> None:
-    output_root = validate_output_root(output_root, [])
-    output_root.mkdir(parents=True, exist_ok=False)
-    (output_root / "analysis.json").write_text(json.dumps(report, indent=2) + "\n")
-    with (output_root / "intervals.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(report["rows"][0]))
-        writer.writeheader()
-        writer.writerows(report["rows"])
-    np.savez_compressed(output_root / "paired_replicates.npz", **draws)
 
 
 def _compact_axes(fig: Figure) -> None:
@@ -222,10 +210,15 @@ def _species_rows(report: dict) -> dict[str, list[dict]]:
     return rows
 
 
-def _draw_species(ax: Axes, panel: str, rows: list[dict]) -> Line2D:
-    x = np.asarray([row["beams_per_decoder"] for row in rows])
+def _draw_species(ax: Axes, panel: str, rows: list[dict]) -> None:
     color, marker = panel_style.SPECIES_COLORS[panel], panel_style.SPECIES_MARKERS[panel]
-    (line,) = ax.plot(x, [row["recall_percent"] for row in rows], marker=marker, color=color)
+    (line,) = ax.plot(
+        [row["beams_per_decoder"] for row in rows],
+        [row["recall_percent"] for row in rows],
+        marker=marker,
+        color=color,
+        markersize=np.sqrt(plot_settings.marker_areas["small"]),
+    )
     line.set_gid(f"curve-{panel}")
     for row in rows:
         if row["status"] == "estimable":
@@ -243,9 +236,8 @@ def _draw_species(ax: Axes, panel: str, rows: list[dict]) -> Line2D:
                 linestyle="none",
                 marker="_",
                 color=color,
-                markersize=np.sqrt(plot_settings.marker_sizes["small"]),
+                markersize=np.sqrt(plot_settings.marker_areas["small"]),
             )
-    return line
 
 
 def _break_axis(upper: Axes, lower: Axes, budgets: list[int]) -> None:
@@ -269,7 +261,7 @@ def _break_axis(upper: Axes, lower: Axes, budgets: list[int]) -> None:
             clip_on=False,
             linestyle="none",
             marker=marker,
-            markersize=np.sqrt(plot_settings.marker_sizes["large"]),
+            markersize=np.sqrt(plot_settings.marker_areas["large"]),
             color="black",
             markeredgewidth=plot_settings.linewidths["medium"],
         )
@@ -293,18 +285,16 @@ def render_beam_curve(report: dict, output_root: Path) -> dict:
     """
     rows = _species_rows(report)
     budgets = [source["beams_per_decoder"] for source in report["spec"]["sources"]]
-    artifacts = {}
     with plt.rc_context():
-        apply_panel_style()
         width = plot_settings.preset_sizes["double"] / 25.4
-        fig, axes = plt.subplots(
+        fig, manager = create_figure(
             2,
             len(SPECIES_COHORTS),
-            sharey="row",
-            sharex="col",
             figsize=(width, width / 3),
-            gridspec_kw={"height_ratios": [1, 0.06]},
+            height_ratios=[1, 0.06],
+            subplots_kwargs={"sharey": "row", "sharex": "col", "constrained_layout": False},
         )
+        axes = manager.axs
         try:
             for index, (ax, species) in enumerate(zip(axes[0], SPECIES, strict=True)):
                 panel = species.cohort
@@ -325,7 +315,7 @@ def render_beam_curve(report: dict, output_root: Path) -> dict:
             mean_height = np.mean([ax.get_window_extent().height for ax in fig.axes])
             fig.subplots_adjust(hspace=break_height / mean_height)
             _compact_axes(fig)
-            artifacts["composite"] = save_tile(fig, output_root, "beam_curves")
+            artifacts = {"composite": save_tile(fig, output_root, "beam_curves")}
         finally:
             plt.close(fig)
     (output_root / "layout.json").write_text(json.dumps(artifacts, indent=2) + "\n")

@@ -18,7 +18,8 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.panels import apply_panel_style, save_tile
+from alphanovo.utils.figures.figure import apply_panel_style
+from alphanovo.utils.figures.panels import save_tile
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.isolation_window.plot import _fit_panel, _render_legend

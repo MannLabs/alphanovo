@@ -100,7 +100,7 @@ def draw_interval(ax: Axes, endpoints: tuple[float, float], y: float, *, color: 
         [y, y],
         linestyle="none",
         marker="|",
-        markersize=np.sqrt(plot_settings.marker_sizes["medium"]),
+        markersize=np.sqrt(plot_settings.marker_areas["medium"]),
         markeredgewidth=plot_settings.linewidths["medium"],
         color=color,
         clip_on=False,

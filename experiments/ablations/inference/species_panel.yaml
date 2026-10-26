@@ -1,6 +1,5 @@
-checkpoints:
-  baseline: ${oc.env:ALPHANOVO_BASELINE_CHECKPOINT}
-
+# Dataset descriptions for composing inference configs and preparing an analysis index.
+# Select checkpoints in the Hydra commands; add resolved source files to the index.
 datasets:
   - name: Phaeodactylum_tricornutum
     regime: tryptic

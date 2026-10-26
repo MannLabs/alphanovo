@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
-from experiments.ablations.inference.planning import compose_job
 from experiments.ablations.isolation_window.analysis import (
     PairedDataset,
     load_pairs,
@@ -33,7 +32,7 @@ def pair():
 
 
 @pytest.fixture
-def paired_manifest(tmp_path, alphabet):
+def paired_manifest(tmp_path, alphabet, hydra_config):
     source = tmp_path / "source/species.hdf"
     source.parent.mkdir()
     sequences = ["PEPTIDE", "RNKELNNGRL", "MASS"]
@@ -56,9 +55,20 @@ def paired_manifest(tmp_path, alphabet):
         output = directory / "predictions"
         output.mkdir(parents=True)
         profile = f"metadata_{mode}"
-        config = OmegaConf.create(compose_job("baseline", profile, dataset, str(checkpoint), directory))
-        config.inference.output_path = str(output)
-        OmegaConf.save(config, directory / "config.yaml")
+        config = hydra_config(
+            "inference",
+            overrides=[
+                "+ablations/training=baseline",
+                f"+ablations/inference={profile}",
+                f"inference.model.checkpoint={json.dumps(str(checkpoint))}",
+                f"inference.peak_path={json.dumps(str(source))}",
+                f"inference.output_path={json.dumps(str(output))}",
+                "data.dataset_type=in_memory",
+                "loaders.is_preprocessed=false",
+                f"logs.path={json.dumps(str(directory))}",
+            ],
+        )
+        OmegaConf.save(config, directory / "config.yaml", resolve=True)
         jobs.append(
             {
                 "variant": "baseline",

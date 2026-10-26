@@ -21,7 +21,7 @@ def execute_inference(config_path: Path) -> None:
     Parameters
     ----------
     config_path : pathlib.Path
-        Resolved configuration produced by the inference planner.
+        Resolved configuration saved from ``scripts.inference --cfg job --resolve``.
     """
     if "SLURM_JOB_ID" not in os.environ or int(os.environ.get("SLURM_NTASKS", "1")) != 1:
         raise RuntimeError("Submit inference with sbatch using one SLURM task and one GPU.")

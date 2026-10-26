@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import matplotlib as mpl
 import matplotlib.image as mpimg
 import numpy as np
 from matplotlib.colors import to_rgba
@@ -18,7 +17,8 @@ from alphanovo.utils.figures.defaults import (
     MIN_LINEWIDTH_PT,
     plot_settings,
 )
-from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
+from alphanovo.utils.figures.figure import save_figure
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 
 EXPORT_FORMATS = ("pdf", "png")
 
@@ -44,7 +44,7 @@ def text_size(fig: Figure, text: str, fontsize: float) -> tuple[float, float]:
     fig.canvas.draw()
     bounds = artist.get_window_extent(fig.canvas.get_renderer())
     artist.remove()
-    return bounds.width * 72 / fig.dpi, bounds.height * 72 / fig.dpi
+    return bounds.width * PT_PER_INCH / fig.dpi, bounds.height * PT_PER_INCH / fig.dpi
 
 
 def wrap_text(fig: Figure, text: str, fontsize: float, width: float) -> str:
@@ -81,34 +81,6 @@ def wrap_text(fig: Figure, text: str, fontsize: float, width: float) -> str:
                 line = candidate
         lines.append(line)
     return "\n".join(lines)
-
-
-def apply_panel_style() -> None:
-    """Apply strict manuscript typography and the benchmark panel geometry."""
-    assert_manuscript_font()
-    mpl.rcParams.update(MANUSCRIPT_RCPARAMS)
-    mpl.rcParams.update(
-        {
-            "font.size": plot_settings.font_sizes["medium"],
-            "axes.linewidth": plot_settings.linewidths["medium"],
-            "grid.linewidth": plot_settings.linewidths["small"],
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "lines.linewidth": plot_settings.linewidths["large"],
-            "lines.markersize": np.sqrt(plot_settings.marker_sizes["small"]),
-            "patch.linewidth": plot_settings.linewidths["medium"],
-            "xtick.direction": "out",
-            "ytick.direction": "out",
-            "xtick.major.size": 3.5,
-            "xtick.major.width": plot_settings.linewidths["small"],
-            "xtick.major.pad": 3.5,
-            "ytick.major.width": plot_settings.linewidths["small"],
-            "legend.frameon": False,
-            "figure.dpi": plot_settings.resolution["dpi"],
-            "savefig.dpi": plot_settings.resolution["dpi"],
-            "savefig.bbox": None,
-        }
-    )
 
 
 def _validate_artists(fig: Figure) -> None:
@@ -183,13 +155,13 @@ def save_tile(fig: Figure, output_root: Path, name: str) -> dict:
     """
     fig.canvas.draw()
     _validate_artists(fig)
-    width, height = np.asarray(fig.get_size_inches()) * 25.4
+    width, height = np.asarray(fig.get_size_inches()) * MM_PER_INCH
     if width > max(plot_settings.preset_sizes.values()) or height > plot_settings.max_figure_height_mm:
         raise ValueError("Panel exceeds the manuscript physical-size limits.")
     output_root.mkdir(parents=True, exist_ok=True)
     paths = {extension: output_root / f"{name}.{extension}" for extension in EXPORT_FORMATS}
-    for extension, path in paths.items():
-        fig.savefig(path, format=extension, dpi=plot_settings.resolution["dpi"], facecolor="white", bbox_inches=None)
+    for path in paths.values():
+        save_figure(fig, path.name, output_root, facecolor="white")
     coverage = ink_coverage(paths["png"])
     if min(coverage["ink_fraction_x"], coverage["ink_fraction_y"]) < 0.92:
         raise ValueError(f"Panel has excess blank margin: {coverage}.")

@@ -23,8 +23,9 @@ beam budgets; validation and test datasets are separate comparisons.
 Launch studies directly through Hydra/Submitit from the repository root. Follow
 the [training commands](training/README.md) to check a short run and train selected
 variants, then the [inference commands](inference/README.md) to prepare and submit
-saved evaluation configurations. Supply checkpoint/dataset paths in an
-[input YAML](inference/species_panel.yaml) and cohorts/bootstrap settings in a
-figure study.
+saved evaluation configurations. Supply checkpoint, dataset and output paths
+when composing each config; [species_panel.yaml](inference/species_panel.yaml)
+lists the test datasets. Prepare a small analysis index of datasets and config
+directories, then select cohorts and bootstrap settings in a figure study.
 
 See [isolation-window analysis](isolation_window/README.md) for the metadata comparison.

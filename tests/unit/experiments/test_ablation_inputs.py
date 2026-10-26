@@ -1,4 +1,4 @@
-"""Ablation planning and execution validate the files inference will read."""
+"""Ablation execution validates the files inference will read."""
 
 import json
 from pathlib import Path
@@ -13,7 +13,6 @@ from alphanovo.errors import IsolationWindowMissing
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from experiments.ablations.inference.validation import (
     dataset_inputs,
-    load_inputs,
     validate_evaluation,
     validate_output_root,
 )
@@ -73,23 +72,6 @@ def evaluation_config(tmp_path, dataset_factory):
             "logs": {"path": str(tmp_path / "evaluation")},
         }
     )
-
-
-def test_planning_resolves_inputs_relative_to_the_yaml(tmp_path, dataset_factory, monkeypatch):
-    dataset = dataset_factory()
-    inputs = tmp_path / "plans" / "inputs.yaml"
-    inputs.parent.mkdir()
-    dataset["path"] = "../sources/spectra/spectra.hdf"
-    OmegaConf.save(
-        {"checkpoints": {"baseline": "../checkpoints/future.ckpt"}, "datasets": [dataset]},
-        inputs,
-    )
-    monkeypatch.chdir(inputs.parent)
-    record = load_inputs(Path("inputs.yaml"), ["metadata"])
-    assert record["checkpoints"]["baseline"] == str(tmp_path / "checkpoints" / "future.ckpt")
-    assert not Path(record["checkpoints"]["baseline"]).exists()
-    assert record["datasets"][0]["path"] == str(tmp_path / "sources" / "spectra" / "spectra.hdf")
-    assert Path(dataset_inputs(record["datasets"][0])["files"][0]).is_file()
 
 
 @pytest.mark.parametrize("kind", ["hdf", "arrow"])

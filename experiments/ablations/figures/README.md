@@ -35,4 +35,15 @@ uv run --no-sync python -m experiments.ablations.figures.plot render \
 
 A study may add a `peaks_200` model with `prediction_variant: baseline` and explicit validation and test manifests. This comparison requires the reference preprocessing to retain 800 peaks and the new model to retain 200; every other measurement setting, spectrum identity and reference peptide must agree.
 
-[forest.py](forest.py) owns recall layout and range validation. Generic typography, measured text and fixed-canvas export live in `alphanovo.utils.figures.panels`; ablation colours and markers remain local. PDF text remains editable. CE denotes cross-entropy, pseudopeaks are precursor pseudopeaks, and data expansion is training-data expansion.
+[forest.py](forest.py) owns measured recall layout and range validation.
+Figure creation, typography and export use the shared
+[`figure.py`](../../../alphanovo/utils/figures/figure.py) layer introduced in
+[#287](https://github.com/MannLabs/alphanovo/pull/287). Shared presets use a
+180 mm double-column width and 6 pt titles. The
+[`panels.py`](../../../alphanovo/utils/figures/panels.py) helpers measure text and
+check canvas overflow, artwork sizes and ink coverage before returning export
+metadata. Ablation colours, marker areas, intervals and denominators remain
+unchanged; PDF text stays editable.
+
+CE denotes cross-entropy, pseudopeaks are precursor pseudopeaks, and data expansion
+is training-data expansion.

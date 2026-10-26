@@ -16,6 +16,7 @@ wider than the figure.
 from alphanovo.utils.figures.colors import HIGHLIGHT_COLORS, NA_COLOR
 
 COLUMN_WIDTHS_MM = {"single": 88.0, "double": 180.0}
+MAX_FIGURE_HEIGHT_MM = 170.0
 MIN_LINEWIDTH_PT = 0.25
 MAX_LINEWIDTH_PT = 1.0
 MIN_FONT_PT = 5
@@ -52,6 +53,12 @@ class PlotSettings:
 
     A module-level :data:`plot_settings` instance is created on import and used
     as the default configuration throughout the figure toolkit.
+
+    Example
+    -------
+    >>> from alphanovo.utils.figures.defaults import plot_settings
+    >>> plot_settings.font_sizes["large"]
+    7
     """
 
     def __init__(self):
@@ -93,6 +100,7 @@ class PlotSettings:
         self.export = {"dpi": 300, "bbox_inches": None, "pdf_fonttype": 42, "ps_fonttype": 42, "svg_fonttype": "none"}
         self.resolution = {"dpi": 300}
         self.preset_sizes = {**COLUMN_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}
+        self.max_figure_height_mm = MAX_FIGURE_HEIGHT_MM
         self.na_identifiers = ["nan"]
         self.na_color = NA_COLOR
 

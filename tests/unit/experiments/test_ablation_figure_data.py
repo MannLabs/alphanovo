@@ -20,13 +20,12 @@ from experiments.ablations.figures.inference_results import (
 )
 from experiments.ablations.figures.regimes import validate_regimes
 from experiments.ablations.figures.study_inputs import panel_groups, read_study, validate_direction_budget
-from experiments.ablations.inference.planning import compose_job
 from experiments.ablations.inference.validation import training_variants
 from experiments.ablations.prediction_inputs import load_inference_config
 
 
 @pytest.fixture
-def evaluation_factory(tmp_path, alphabet):
+def evaluation_factory(tmp_path, alphabet, hydra_config):
     source = tmp_path / "source/species"
     source.mkdir(parents=True)
     sequences = ["RNKELNNGRL", "QPEPTIDE", "PEPTIDE", "PEPTLDE", "ALANINE"]
@@ -55,12 +54,22 @@ def evaluation_factory(tmp_path, alphabet):
         destination = tmp_path / "outputs" / (output_name or variant) / "species"
         destination.mkdir(parents=True)
         checkpoint = destination.parent / "final.ckpt"
-        config_text = compose_job(variant, "holdouts", dataset, str(checkpoint), destination)
+        config = hydra_config(
+            "inference",
+            overrides=[
+                f"+ablations/training={variant}",
+                "+ablations/inference=holdouts",
+                f"inference.model.checkpoint={json.dumps(str(checkpoint))}",
+                f"inference.peak_path={json.dumps(str(source))}",
+                f"inference.output_path={json.dumps(str(destination / 'results'))}",
+                "data.dataset_type=streaming",
+                "loaders.is_preprocessed=false",
+                f"logs.path={json.dumps(str(destination))}",
+            ],
+        )
         if n_peaks is not None:
-            config = OmegaConf.create(config_text)
             config.preprocessing.n_peaks = n_peaks
-            config_text = OmegaConf.to_yaml(config)
-        (destination / "config.yaml").write_text(config_text)
+        OmegaConf.save(config, destination / "config.yaml", resolve=True)
         job = {
             "variant": variant,
             "profile": "holdouts",

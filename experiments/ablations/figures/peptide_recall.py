@@ -1,7 +1,5 @@
 """Compute absolute peptide-recall intervals for species ablation panels."""
 
-import csv
-import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +19,7 @@ from experiments.ablations.figures.regimes import (
     TEST_REGIMES,
     validate_regimes,
 )
+from experiments.ablations.figures.statistics import write_statistics
 from experiments.ablations.figures.study_inputs import (
     panel_groups,
     read_study,
@@ -171,16 +170,6 @@ def _collect_statistics(study: dict) -> tuple[list, list, dict[str, np.ndarray]]
     return rows, sources, draws
 
 
-def _write_statistics(report: dict, draws: dict[str, np.ndarray], output_root: Path) -> None:
-    output_root.mkdir(parents=True, exist_ok=False)
-    (output_root / "analysis.json").write_text(json.dumps(report, indent=2) + "\n")
-    with (output_root / "intervals.csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(report["rows"][0]))
-        writer.writeheader()
-        writer.writerows(report["rows"])
-    np.savez_compressed(output_root / "paired_replicates.npz", **draws)
-
-
 def analyze_peptide_recall(study_path: Path, output_root: Path) -> dict:
     """Write absolute intervals from exact prediction sources and shared draws.
 
@@ -213,5 +202,5 @@ def analyze_peptide_recall(study_path: Path, output_root: Path) -> dict:
         "rows": rows,
         "sources": sources,
     }
-    _write_statistics(report, draws, output_root / "statistics")
+    write_statistics(report, draws, output_root / "statistics")
     return report

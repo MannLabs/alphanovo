@@ -1,18 +1,15 @@
 """Validate the source data and scientific settings used for ablation inference."""
 
-import re
 from pathlib import Path
-from typing import cast
 
 import h5py
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 from pyarrow import ipc
 from pyprojroot import find_root
 
 from alphanovo.utils.window_metadata import validate_isolation_window_completeness
 
 REPOSITORY = find_root("pyproject.toml", start=Path(__file__).resolve())
-REGIMES = {"tryptic", "nontryptic", "phospho", "hla", "ptm"}
 
 
 def training_variants() -> set[str]:
@@ -51,50 +48,6 @@ def validate_output_root(path: Path, datasets: list[dict]) -> Path:
         if resolved.is_relative_to(source_root):
             raise ValueError(f"Input source data is read-only: {source_root}")
     return resolved
-
-
-def load_inputs(path: Path, studies: list[str]) -> dict:
-    """Load explicit checkpoint paths and annotated holdout inputs.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        YAML containing ``checkpoints`` and ``datasets``.
-    studies : list of str
-        Named comparisons to include in the plan.
-
-    Returns
-    -------
-    dict
-        Validated inputs with absolute source paths. Checkpoints may be absent
-        while planning, but each path must identify an exact checkpoint file.
-    """
-    path = path.expanduser().resolve()
-    directory = path.parent
-    inputs = cast("dict", OmegaConf.to_container(OmegaConf.load(path), resolve=True))
-    checkpoints, datasets = inputs["checkpoints"], inputs["datasets"]
-    names = training_variants()
-    if not checkpoints or set(checkpoints) - names:
-        raise ValueError(f"Checkpoint names must be drawn from {sorted(names)}.")
-    if {"metadata", "directions", "directions_20", "beam_search", "beam_count"} & set(
-        studies
-    ) and "baseline" not in checkpoints:
-        raise ValueError("Paired metadata, direction, and beam-search studies require the baseline checkpoint.")
-    for name, checkpoint in checkpoints.items():
-        checkpoints[name] = str((directory / Path(checkpoint).expanduser()).resolve())
-        if Path(checkpoints[name]).suffix != ".ckpt":
-            raise ValueError(f"Provide an exact .ckpt file for {name}.")
-    if not datasets or len({dataset["name"] for dataset in datasets}) != len(datasets):
-        raise ValueError("Datasets must be nonempty and have unique names.")
-    for dataset in datasets:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", dataset["name"]):
-            raise ValueError(f"Dataset name is not safe for output paths: {dataset['name']!r}")
-        if dataset["regime"] not in REGIMES or dataset["dataset_type"] not in {"streaming", "in_memory"}:
-            raise ValueError(f"Invalid dataset regime or dataset_type: {dataset['name']}")
-        if type(dataset["is_preprocessed"]) is not bool:
-            raise TypeError("Dataset is_preprocessed must be explicitly true or false.")
-        dataset["path"] = str((directory / Path(dataset["path"]).expanduser()).resolve())
-    return {"checkpoints": checkpoints, "datasets": datasets}
 
 
 def dataset_inputs(dataset: dict, *, require_windows: bool = False) -> dict:
