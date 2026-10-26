@@ -12,8 +12,6 @@ Focus on technical implementation, not on owning product decisions. Surface rele
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
 
-Local ablation workflows trust operator-selected checkpoints and inputs. Use configs as the source of checkpoint, input and output paths; analysis indexes only locate configs and source datasets. Keep scientific checks for spectrum and reference alignment, recorded acquisition metadata, matched inference settings and valid measurement denominators. Do not authenticate artifacts or require checksum manifests, execution or audit receipts, producer snapshots, full-file copy comparisons or concurrent-edit guards.
-
 ## Project overview
 
 This repository contains `alphanovo`, a deep learning project for de novo peptide sequencing.
@@ -101,11 +99,9 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
-- Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Use `pyprojroot` for repository discovery instead of fixed parent counts. Anchor discovery to the source file when it must work outside the repository's working directory.
 - Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
-- Run saved inference configurations through `scripts.inference`; use analysis indexes only to locate evaluation outputs.
 - Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
 - Avoid overly defensive code, address real corner cases encoutered on real data instead of hypothetical ones. Validate once in a funciton at the outset, and trust that throughout the rest of the code, don't do secondary checks.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
