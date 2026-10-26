@@ -94,7 +94,6 @@ def test_saved_holdout_config_selects_trained_decoders(
         **{
             **tiny_model_kwargs,
             "decoder_directions": config.model.decoder_directions,
-            "default_decoder_direction": config.model.default_decoder_direction,
         }
     )
 

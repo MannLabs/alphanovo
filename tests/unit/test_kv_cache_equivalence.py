@@ -11,12 +11,14 @@ from alphanovo.tokenizers import to_canonical_token_order
 
 @pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
 @pytest.mark.parametrize("cross_attn_geometry_mode", ["parity", "multislope"])
+@pytest.mark.parametrize("decoder_directions", ["both", "n_to_c", "c_to_n"])
 def test_kv_cache_does_not_change_inference(
     tiny_model_kwargs: dict,
     create_test_batch,
     monkeypatch: pytest.MonkeyPatch,
     cross_attn_geometry_mode: str,
     prediction_method: Literal["greedy", "constrained"],
+    decoder_directions: str,
 ) -> None:
     model = AlphaNovo(
         **{
@@ -26,6 +28,7 @@ def test_kv_cache_does_not_change_inference(
             "cross_attn_geometry_mode": cross_attn_geometry_mode,
             "n_beams": 5,
             "num_return_sequences": 5,
+            "decoder_directions": decoder_directions,
         }
     ).eval()
     model.precursor_match_mode = "ppm"
@@ -66,8 +69,8 @@ def test_kv_cache_does_not_change_inference(
 
     assert torch.equal(without_cache.prediction, with_cache.prediction)
     torch.testing.assert_close(without_cache.conf, with_cache.conf, atol=1e-5, rtol=0.0)
-    assert canonicalization_directions == ["n_to_c", "c_to_n", "n_to_c", "c_to_n"]
-    assert len(generation_caches) == 2
+    assert canonicalization_directions == list(model.decoder_directions) * 2
+    assert len(generation_caches) == len(model.decoder_directions)
 
     batch_size = batch["spectra"].shape[0]
     beam_width = 5 if prediction_method == "constrained" else 1

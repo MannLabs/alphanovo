@@ -7,7 +7,6 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 import torch
 from alphabase.constants.atom import MASS_PROTON
-from lightning import __version__ as lightning_version
 from loguru import logger
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
@@ -102,7 +101,11 @@ def test_charge2_encoder_precursor_pseudo_peak_requires_multislope(tiny_model_kw
         AlphaNovo(**{**tiny_model_kwargs, "encoder_pseudo_peak_charge2": True})
 
 
-def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):
+@pytest.mark.parametrize(
+    ("decode_kwargs", "expected_direction"),
+    [({}, "n_to_c"), ({"decode_direction": "n_to_c"}, "n_to_c"), ({"decode_direction": "c_to_n"}, "c_to_n")],
+)
+def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo, decode_kwargs: dict, expected_direction: str):
     """Test prepare_inputs_for_generation method."""
     input_ids = torch.tensor([[1, 2, 3, 4]])
     encoder_output = BaseModelOutput(last_hidden_state=torch.randn(1, 100, alphanovo_model.dim_model))
@@ -114,9 +117,11 @@ def test_prepare_inputs_for_generation(alphanovo_model: AlphaNovo):
         encoder_outputs=encoder_output,
         encoder_attention_mask=encoder_attention_mask,
         precursors=precursors,
+        **decode_kwargs,
     )
 
     assert "input_ids" in inputs
+    assert inputs["decode_direction"] == expected_direction
     assert torch.equal(inputs["encoder_outputs"].last_hidden_state, encoder_output.last_hidden_state)
     assert torch.equal(inputs["encoder_attention_mask"], encoder_attention_mask)
     assert torch.equal(inputs["precursors"], precursors)
@@ -154,7 +159,11 @@ def test_expand_inputs_for_generation(alphanovo_model: AlphaNovo):
     assert expanded_kwargs["precursors"].shape == (3, 3)
 
 
-def test_forward(alphanovo_model: AlphaNovo):
+@pytest.mark.parametrize(
+    ("decode_kwargs", "expected_direction"),
+    [({}, "n_to_c"), ({"decode_direction": "n_to_c"}, "n_to_c"), ({"decode_direction": "c_to_n"}, "c_to_n")],
+)
+def test_forward(alphanovo_model: AlphaNovo, decode_kwargs: dict, expected_direction: str):
     """Test forward method."""
     batch_size = 2
     seq_len = 10
@@ -166,14 +175,18 @@ def test_forward(alphanovo_model: AlphaNovo):
 
     encoder_mz = torch.randn(batch_size, 50)
 
-    output = alphanovo_model.forward(
-        input_ids,
-        encoder_outputs=encoder_output,
-        encoder_attention_mask=encoder_attention_mask,
-        precursors=precursors,
-        encoder_mz=encoder_mz,
-    )
+    decoder = alphanovo_model.decoders[expected_direction]
+    with patch.object(decoder, "forward", wraps=decoder.forward) as decode:
+        output = alphanovo_model.forward(
+            input_ids,
+            encoder_outputs=encoder_output,
+            encoder_attention_mask=encoder_attention_mask,
+            precursors=precursors,
+            encoder_mz=encoder_mz,
+            **decode_kwargs,
+        )
 
+    decode.assert_called_once()
     assert isinstance(output, ModelOutput)
     # +1 for the precursor information
     assert output.logits.shape == (batch_size, seq_len + 1, alphanovo_model.alphabet.vocab_size)
@@ -389,15 +402,16 @@ def _create_disjoint_logits(
         ("disjoint", None, 2.0),  # Loss should be high (wrong but valid peptides)
     ],
 )
-@pytest.mark.parametrize("default_direction", ["n_to_c", "c_to_n"])
+@pytest.mark.parametrize("direction", ["n_to_c", "c_to_n"])
 def test_validation_step_loss_scenarios(
-    alphanovo_model: AlphaNovo,
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
     alphabet: Alphabet,
     encode_peptides,
     scenario: str,
     expected_loss_max: float | None,
     expected_loss_min: float | None,
-    default_direction: str,
+    direction: str,
 ) -> None:
     """Test validation_step loss computation with different peptide scenarios.
 
@@ -408,8 +422,6 @@ def test_validation_step_loss_scenarios(
 
     Parameters
     ----------
-    alphanovo_model : AlphaNovo
-        The AlphaNovo model instance.
     alphabet : Alphabet
         The alphabet instance for tokenization (from conftest fixture).
     scenario : str
@@ -419,6 +431,8 @@ def test_validation_step_loss_scenarios(
     expected_loss_min : float | None
         Minimum expected loss value (for random/disjoint scenarios).
     """
+    alphanovo_model = AlphaNovo(**{**tiny_model_kwargs, "decoder_directions": direction})
+    alphanovo_model._trainer = mock_trainer
     device = next(alphanovo_model.parameters()).device
     vocab_size = alphabet.vocab_size
     padding_idx = alphabet.padding_idx
@@ -431,8 +445,7 @@ def test_validation_step_loss_scenarios(
     peptide = "PEPTIDE"
     gt_tokens = encode_peptides([peptide]).to(device)
 
-    alphanovo_model.default_decoder_direction = default_direction
-    val_targets = alphanovo_model._tokens_for_direction(gt_tokens, default_direction)[:, 1:]
+    val_targets = alphanovo_model._tokens_for_direction(gt_tokens, direction)[:, 1:]
     batch_size, target_len = val_targets.shape
 
     # Create logits based on scenario
@@ -462,7 +475,7 @@ def test_validation_step_loss_scenarios(
         }
         return {
             direction: InferenceOutput(
-                logits=logits if direction == default_direction else torch.zeros_like(logits),
+                logits=logits,
                 logits_decode_direction=direction,
                 conf=torch.ones(batch_size, device=device),
                 **common,
@@ -491,6 +504,40 @@ def test_validation_step_loss_scenarios(
         assert loss > expected_loss_min, (
             f"{scenario.capitalize()} peptides should have loss > {expected_loss_min}, got {loss}"
         )
+
+
+def test_validation_loss_averages_directional_losses(alphanovo_model: AlphaNovo, create_test_batch) -> None:
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    vocab_size = alphanovo_model.alphabet.vocab_size
+    outputs = {}
+    for direction, target_logit in (("n_to_c", 0.0), ("c_to_n", 2.0)):
+        targets = alphanovo_model._tokens_for_direction(batch["gt_tokens"], direction)[:, 1:]
+        logits = torch.zeros(*targets.shape, vocab_size)
+        logits.scatter_(-1, targets.unsqueeze(-1), target_logit)
+        outputs[direction] = InferenceOutput(
+            logits=logits,
+            logits_decode_direction=direction,
+            prediction=batch["gt_tokens"][:, 1:],
+            conf=torch.ones(targets.size(0)),
+            gt_tokens=batch["gt_tokens"],
+            spec_idx=batch["spec_idx"],
+            precursors=batch["precursors"],
+        )
+
+    with (
+        patch.object(alphanovo_model, "_directional_inference_step", return_value=outputs),
+        patch.object(alphanovo_model, "log") as log,
+    ):
+        result = alphanovo_model.validation_step(batch, 0)
+
+    expected_n_to_c = math.log(vocab_size)
+    expected_c_to_n = math.log(math.exp(2.0) + vocab_size - 1) - 2.0
+    expected_mean = (expected_n_to_c + expected_c_to_n) / 2
+    logged = {call.args[0]: call.args[1].item() for call in log.call_args_list}
+    assert logged["val/valid_greedy_loss_n_to_c"] == pytest.approx(expected_n_to_c)
+    assert logged["val/valid_greedy_loss_c_to_n"] == pytest.approx(expected_c_to_n)
+    assert logged["val/valid_greedy_loss"] == pytest.approx(expected_mean)
+    assert result["val/valid_greedy_loss"].item() == pytest.approx(expected_mean)
 
 
 def test_test_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
@@ -698,7 +745,7 @@ def test_bidirectional_inference_encodes_spectra_once(
 
 def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: dict) -> None:
     """C-to-N decoding is converted back to N-to-C at the inference boundary."""
-    model = AlphaNovo(**{**tiny_model_kwargs, "default_decoder_direction": "c_to_n", "use_kv_cache": False}).eval()
+    model = AlphaNovo(**{**tiny_model_kwargs, "use_kv_cache": False}).eval()
     alphabet = model.alphabet
     token_a = alphabet.tok_to_idx["A"]
     token_e = alphabet.tok_to_idx["E"]
@@ -721,13 +768,13 @@ def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: di
         logits[:, -1, next_token] = 20.0
         return ModelOutput(logits=logits)
 
-    with patch.object(model.decoder, "forward", side_effect=decoder_forward):
+    with patch.object(model.decoders["c_to_n"], "forward", side_effect=decoder_forward):
         output = model._autoregressive_greedy_decode(
             encoder_outputs,
             encoder_mask,
             batch,
             encoder_mz=encoder_mz,
-            decode_direction=model.default_decoder_direction,
+            decode_direction="c_to_n",
         )
 
     assert output.prediction.tolist() == [[token_a, token_e, token_p, alphabet.eos_idx, alphabet.padding_idx]]
@@ -1251,7 +1298,6 @@ def adamw_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[
 
     checkpoint = {
         "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
-        "hyper_parameters": {"default_decoder_direction": "n_to_c"},
         "optimizer_states": [{"param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}]}],
         "lr_schedulers": [{"base_lrs": [1e-3], "last_epoch": 5000}],
     }
@@ -1272,7 +1318,6 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
 
     checkpoint = {
         "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
-        "hyper_parameters": {"default_decoder_direction": "n_to_c"},
         "optimizer_states": [
             {
                 "muon": {
@@ -1293,17 +1338,15 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
 class TestJointDecoderCheckpoint:
     """Tests for joint decoder registration and checkpoint identity."""
 
-    def test_default_direction_selects_one_of_registered_decoders(self, tiny_model_kwargs):
-        model = AlphaNovo(**{**tiny_model_kwargs, "default_decoder_direction": "c_to_n"})
+    def test_joint_model_registers_both_decoders(self, tiny_model_kwargs):
+        model = AlphaNovo(**tiny_model_kwargs)
 
         assert tuple(model.decoders) == ("n_to_c", "c_to_n")
-        assert model.hparams.default_decoder_direction == "c_to_n"
-        assert model.decoder is model.decoders["c_to_n"]
         assert model.decoders["n_to_c"].decode_direction == "n_to_c"
         assert model.decoders["c_to_n"].decode_direction == "c_to_n"
 
     def test_joint_architecture_is_saved_as_immutable_checkpoint_metadata(self, tiny_model_kwargs):
-        model = AlphaNovo(**{**tiny_model_kwargs, "default_decoder_direction": "c_to_n"})
+        model = AlphaNovo(**tiny_model_kwargs)
         checkpoint = {}
 
         model.on_save_checkpoint(checkpoint)
@@ -1311,7 +1354,7 @@ class TestJointDecoderCheckpoint:
         assert checkpoint["alphanovo_decoder_directions"] == ("n_to_c", "c_to_n")
 
     def test_checkpoint_without_decoder_metadata_is_rejected(self, tiny_model_kwargs):
-        model = AlphaNovo(**{**tiny_model_kwargs, "default_decoder_direction": "c_to_n"})
+        model = AlphaNovo(**tiny_model_kwargs)
 
         with pytest.raises(ValueError, match=r"has no .* metadata"):
             model.validate_checkpoint_decoder_directions({})
@@ -1321,27 +1364,6 @@ class TestJointDecoderCheckpoint:
 
         with pytest.raises(ValueError, match="decoder architecture mismatch"):
             model.validate_checkpoint_decoder_directions({"alphanovo_decoder_directions": ("n_to_c",)})
-
-    def test_load_from_checkpoint_allows_default_direction_override(self, tiny_model_kwargs, tmp_path):
-        model = AlphaNovo(**{**tiny_model_kwargs, "default_decoder_direction": "n_to_c"})
-        checkpoint = {
-            "state_dict": model.state_dict(),
-            "hyper_parameters": dict(model.hparams),
-            "pytorch-lightning_version": lightning_version,
-        }
-        model.on_save_checkpoint(checkpoint)
-        checkpoint_path = tmp_path / "forward.ckpt"
-        torch.save(checkpoint, checkpoint_path)
-
-        loaded = AlphaNovo.load_from_checkpoint(
-            checkpoint_path,
-            alphabet=model.alphabet,
-            default_decoder_direction="c_to_n",
-            weights_only=False,
-        )
-
-        assert loaded.default_decoder_direction == "c_to_n"
-        assert loaded.decoder is loaded.decoders["c_to_n"]
 
 
 class TestOnLoadCheckpointLROverride:

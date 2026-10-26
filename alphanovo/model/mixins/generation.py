@@ -77,7 +77,7 @@ class EncoderDecoderGenerationMixin:
         return self.encoder
 
     def get_decoder(self) -> Any:
-        """Get the decoder component.
+        """Get a configured decoder component for Hugging Face.
 
         Required by HuggingFace GenerationMixin.
 
@@ -153,8 +153,8 @@ class EncoderDecoderGenerationMixin:
         with one token and appending exactly one token per step.
         """
         past = model_kwargs.get("past_key_values")
-        decode_direction = model_kwargs.get("decode_direction")
-        decoder = self.decoder if decode_direction is None else self.decoders[decode_direction]
+        decode_direction = model_kwargs.get("decode_direction", "n_to_c")
+        decoder = self.decoders[decode_direction]
         step_mass_last = None
         if past is not None and past.get_seq_length() > 0:
             cum_mass = compute_cumulative_mass(input_ids, decoder.token_masses)

@@ -248,7 +248,6 @@ class TestModelInitialization:
                 config_name="test",
                 overrides=[
                     f"model.decoder_directions={selection}",
-                    f"model.default_decoder_direction={expected[0]}",
                     f"inference.decoder_directions={selection}",
                 ],
             )
@@ -327,15 +326,6 @@ class TestModelInitialization:
         assert call_kwargs["warmup_iters"] == 0.1
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
         assert call_kwargs["gradient_cosine_interval"] == controller.config.training.gradient_cosine_interval
-
-    def test_default_decoder_direction_selects_default_decoder(self, controller):
-        controller.config.model.default_decoder_direction = "c_to_n"
-
-        controller.initialize_model(load_weights=False)
-        controller.initialize_data_module()
-
-        assert controller.model.default_decoder_direction == "c_to_n"
-        assert controller.model.decoder is controller.model.decoders["c_to_n"]
 
 
 class TestDataModuleInitialization:

@@ -1,7 +1,5 @@
 # Test model configuration - minimal size for fast testing
 name: alphanovo
-# Select the directional loss published as val/valid_greedy_loss.
-default_decoder_direction: n_to_c
 decoder_directions: both
 use_constraints: true
 # Number of PSMs for each spectrum

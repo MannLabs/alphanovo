@@ -368,7 +368,7 @@ class TestFullModelEquivalence:
         loss_padded.backward()
         grads_padded = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
-        decoder_prefix = f"decoders.{model.default_decoder_direction}."
+        decoder_prefix = "decoders.n_to_c."
         decoder_names = {name for name in grads_padded if name.startswith(decoder_prefix)} & grads_varlen.keys()
         assert decoder_names, "Expected gradients for the active direction-specific decoder."
         for name in decoder_names:

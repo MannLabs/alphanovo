@@ -108,9 +108,6 @@ class AlphaNovo(
         If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
-    default_decoder_direction : DecodeDirection, optional
-        Directional loss published under the existing validation-loss name.
-        Must be one of the selected decoders.
     decoder_directions : {"n_to_c", "c_to_n", "both"}, optional
         Decoders to build, train, evaluate, and store in checkpoints.
         Defaults to ``"both"``.
@@ -159,7 +156,6 @@ class AlphaNovo(
         partial_rotary_factor: float = 1.0,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
-        default_decoder_direction: DecodeDirection = "n_to_c",
         decoder_directions: str = "both",
         alphabet: Alphabet | None = None,
         do_sample: bool = False,
@@ -190,12 +186,6 @@ class AlphaNovo(
         if decoder_directions not in (*DECODER_DIRECTIONS, "both"):
             raise ValueError(f"decoder_directions must be 'n_to_c', 'c_to_n', or 'both', got {decoder_directions!r}.")
         self.decoder_directions = DECODER_DIRECTIONS if decoder_directions == "both" else (decoder_directions,)
-        if default_decoder_direction not in self.decoder_directions:
-            raise ValueError(
-                f"default_decoder_direction={default_decoder_direction!r} must belong to "
-                f"decoder_directions={decoder_directions!r}."
-            )
-        self.default_decoder_direction = default_decoder_direction
         self._val_direction_outputs = {direction: [] for direction in self.decoder_directions}
         self._test_direction_outputs = {direction: [] for direction in self.decoder_directions}
         if gradient_cosine_interval is not None and gradient_cosine_interval <= 0:
@@ -394,8 +384,8 @@ class AlphaNovo(
 
     @property
     def decoder(self) -> PeptideDecoder:
-        """Return the configured default decoder."""
-        return self.decoders[self.default_decoder_direction]
+        """Return a configured decoder for Hugging Face signature inspection."""
+        return self.decoders[self.decoder_directions[0]]
 
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
@@ -459,7 +449,7 @@ class AlphaNovo(
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
         encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
-        decode_direction: DecodeDirection | None = None,
+        decode_direction: DecodeDirection = "n_to_c",
         past_key_values: EncoderDecoderCache | None = None,
         step_mass_last: torch.Tensor | None = None,
         beam_scorer: Any | None = None,
@@ -482,8 +472,8 @@ class AlphaNovo(
             Encoder peak m/z values of shape ``(B, S)``.
         context : torch.Tensor, optional
             Projected context vectors of shape ``(B, D)``.
-        decode_direction : DecodeDirection or None, optional
-            Direction-specific decoder to run. ``None`` uses the configured default.
+        decode_direction : DecodeDirection, optional
+            Direction-specific decoder to run. Defaults to ``"n_to_c"``.
         past_key_values : EncoderDecoderCache, optional
             Mutable self- and cross-attention cache. An empty cache triggers
             prefill; a populated cache triggers a single-token increment.
@@ -513,7 +503,7 @@ class AlphaNovo(
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
-        decoder = self.decoder if decode_direction is None else self.decoders[decode_direction]
+        decoder = self.decoders[decode_direction]
         dec = decoder(
             input_ids,
             precursors,
@@ -670,7 +660,7 @@ class AlphaNovo(
             )
             self._store_eval_outputs(self._val_direction_outputs[direction], direction_output, eval_metadata)
 
-        valid_loss = direction_losses[self.default_decoder_direction]
+        valid_loss = torch.stack(tuple(direction_losses.values())).mean()
         self.log(
             "val/valid_greedy_loss",
             valid_loss.detach(),

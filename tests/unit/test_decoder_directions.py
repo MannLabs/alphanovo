@@ -23,14 +23,12 @@ def test_decoder_selection_resolves_strings(tiny_model_kwargs, directions, expec
         **{
             **tiny_model_kwargs,
             "decoder_directions": directions if selection == "construction" else "both",
-            "default_decoder_direction": expected[0],
         }
     )
     alphanovo_model.set_inference_decoder_directions(directions)
 
     assert alphanovo_model.inference_decoder_directions == expected
     assert tuple(alphanovo_model.decoders) == (expected if selection == "construction" else ("n_to_c", "c_to_n"))
-    assert alphanovo_model.decoder is alphanovo_model.decoders[expected[0]]
     assert alphanovo_model.hparams.decoder_directions == (directions if selection == "construction" else "both")
 
 
@@ -61,7 +59,6 @@ def test_inference_decoder_selection_rejects_unavailable_direction(
         **{
             **tiny_model_kwargs,
             "decoder_directions": trained_direction,
-            "default_decoder_direction": trained_direction,
         }
     )
 
@@ -88,7 +85,6 @@ def test_single_decoder_construction_rejects_insufficient_candidates(tiny_model_
             **{
                 **tiny_model_kwargs,
                 "decoder_directions": direction,
-                "default_decoder_direction": direction,
                 "n_beams": 2,
                 "num_return_sequences": 3,
             }
@@ -102,9 +98,7 @@ def test_single_decoder_construction_rejects_insufficient_candidates(tiny_model_
 def test_checkpoint_round_trip_preserves_selection_string_and_decoder_weights(
     tiny_model_kwargs, tmp_path, selection, expected
 ):
-    model = AlphaNovo(
-        **{**tiny_model_kwargs, "decoder_directions": selection, "default_decoder_direction": expected[0]}
-    )
+    model = AlphaNovo(**{**tiny_model_kwargs, "decoder_directions": selection})
     model.set_inference_decoder_directions(expected[0])
     checkpoint = {
         "state_dict": model.state_dict(),
@@ -133,7 +127,6 @@ def test_single_direction_training_uses_full_ce_and_backpropagates(
         **{
             **tiny_model_kwargs,
             "decoder_directions": direction,
-            "default_decoder_direction": direction,
         }
     )
     model._trainer = mock_trainer
@@ -145,7 +138,7 @@ def test_single_direction_training_uses_full_ce_and_backpropagates(
         captured["targets"] = args[0]
         captured["logits"] = output.logits
 
-    handle = model.decoder.register_forward_hook(capture_decoder)
+    handle = model.decoders[direction].register_forward_hook(capture_decoder)
     batch = create_test_batch(batch_size=2, n_peaks=10)
     loss = model.training_step(batch)
     handle.remove()
@@ -157,7 +150,7 @@ def test_single_direction_training_uses_full_ce_and_backpropagates(
     )
     torch.testing.assert_close(loss, expected)
     loss.backward()
-    for component in (model.encoder, model.decoder):
+    for component in (model.encoder, model.decoders[direction]):
         assert any(
             parameter.grad is not None and parameter.grad.abs().sum() > 0 for parameter in component.parameters()
         )
@@ -170,19 +163,25 @@ def test_gradient_diagnostic_requires_both_decoders(tiny_model_kwargs, direction
             **{
                 **tiny_model_kwargs,
                 "decoder_directions": direction,
-                "default_decoder_direction": direction,
                 "gradient_cosine_interval": 1,
             }
         )
 
 
-@pytest.mark.parametrize("direction", [None, "invalid", "c_to_n"])
-def test_default_decoder_must_be_available(tiny_model_kwargs, direction):
-    with pytest.raises(ValueError):
-        AlphaNovo(
-            **{
-                **tiny_model_kwargs,
-                "decoder_directions": "n_to_c",
-                "default_decoder_direction": direction,
-            }
-        )
+def test_c_to_n_only_forward_requires_explicit_direction(tiny_model_kwargs, create_test_batch):
+    model = AlphaNovo(**{**tiny_model_kwargs, "decoder_directions": "c_to_n"})
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    encoder_outputs, encoder_mask, encoder_mz = model.encode_inputs(batch["spectra"])
+    inputs = {
+        "input_ids": model._tokens_for_direction(batch["gt_tokens"], "c_to_n"),
+        "encoder_outputs": encoder_outputs,
+        "encoder_attention_mask": encoder_mask,
+        "encoder_mz": encoder_mz,
+        "precursors": batch["precursors"],
+    }
+
+    with pytest.raises(KeyError, match="n_to_c"):
+        model(**inputs)
+
+    output = model(**inputs, decode_direction="c_to_n")
+    assert output.logits.shape == (2, inputs["input_ids"].size(1) + 1, model.alphabet.vocab_size)

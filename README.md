@@ -76,9 +76,11 @@ including `null` and lists, are invalid.
 Inference merges the selected decoders' candidate pools. Beam decoding returns the
 `num_return_sequences` highest-scoring candidates, capped at the selected decoder
 count times `n_beams`. Greedy decoding returns one prediction. Ties select N-to-C.
-`model.default_decoder_direction` selects which available decoder's validation loss
-is published as `val/valid_greedy_loss`; outputs and ground truth are always returned
-in canonical N-to-C order. With both decoders, set `training.gradient_cosine_interval`
+`val/valid_greedy_loss` averages the active decoders' validation losses; each loss is
+also logged separately. Outputs and ground truth are always returned in canonical
+N-to-C order. Direct `forward()` and `generate()` calls default to
+`decode_direction="n_to_c"`; pass `decode_direction="c_to_n"` to use the C-to-N decoder.
+With both decoders, set `training.gradient_cosine_interval`
 to a positive step interval to log the cosine similarity between their shared-encoder
 parameter gradients, or `null` to disable this diagnostic.
 

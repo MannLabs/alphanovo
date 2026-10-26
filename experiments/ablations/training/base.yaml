@@ -11,9 +11,6 @@ data:
   validation_data_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/validation_deleaked_by_species/Monodelphis_domestica
   context_path: /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3_holdout10/tto/context.json
 
-model:
-  default_decoder_direction: c_to_n
-
 training:
   max_steps: 58144  # Derived from 10 epochs on MetaPTCM.
   max_epochs: -1

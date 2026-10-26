@@ -1,6 +1,4 @@
 name: alphanovo
-# Select the directional loss published as val/valid_greedy_loss.
-default_decoder_direction: n_to_c
 decoder_directions: both
 # Enable Casanovo-style constraints during generation
 use_constraints: true
