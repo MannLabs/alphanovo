@@ -90,7 +90,15 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
     scores = np.asarray([float(row["score"]) for row in rows])
     if not np.isfinite(scores).all():
         raise ValueError("Prediction scores must be finite.")
-    matches = np.asarray(metric._get_peptide_matches(targets, predictions), dtype=bool)
+    matches = np.asarray(
+        [
+            bool(metric.aa_pep_matching_masses([prediction], [target], conf=None, threshold=None)[4])
+            for prediction, target in zip(
+                alphabet.residue_mass_rows(predictions), alphabet.residue_mass_rows(targets), strict=True
+            )
+        ],
+        dtype=bool,
+    )
     matches &= scores >= 0
     references = tuple(tuple(row) for row in targets.tolist())
     return matches, references

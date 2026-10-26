@@ -531,6 +531,33 @@ class TestProcessPredictions:
         assert predictions_df["score"].tolist() == pytest.approx([0.2, 0.9])
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
+    @pytest.mark.parametrize("mixed_labels", [False, True], ids=["empty", "mixed"])
+    def test_dataset_metrics_exclude_empty_truths(self, controller, mixed_labels):
+        controller.config.inference.precursor_match_mode = "ppm"
+        alphabet = controller.alphabet
+        prediction = alphabet.encode("PEPTIDE", "", "")
+        empty = [alphabet.cls_idx, alphabet.eos_idx]
+        truth = [alphabet.cls_idx, *prediction, alphabet.eos_idx] if mixed_labels else empty
+        predictions_df = pd.DataFrame(
+            {
+                "truth": [empty, truth],
+                "peptide_prediction": [prediction, prediction],
+                "prec_mz": [500.0, 500.0],
+                "prec_charge": [2, 2],
+                "score": [1.0, 1.0],
+            }
+        )
+
+        metrics = controller._compute_dataset_metrics(predictions_df)
+
+        assert len(predictions_df) == 2
+        if mixed_labels:
+            assert metrics is not None
+            assert metrics["test/mass_precision_recall_batched"]["pep_recall"] == 1
+            assert metrics["test/mass_precision_recall"]["pep_recall"] == 1
+        else:
+            assert metrics is None
+
 
 class TestGetLatestCheckpoint:
     """Test latest checkpoint retrieval."""

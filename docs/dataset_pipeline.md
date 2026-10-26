@@ -96,6 +96,23 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
 
+## Model labels
+
+Prepare separate inputs with the MGF/mzML converters:
+
+- Default conversion retains every valid spectrum and clears labels that fail
+  chemistry parsing or standard alphabet encoding. Use this output for prediction.
+- `--require-labels` excludes empty or unsupported labels. Use this output for
+  training, validation, and test.
+
+Dataset backends trust these prepared inputs and apply configured decoder-length
+and sequence-coverage filters. Existing HDF and Arrow datasets require reconversion
+to adopt this label policy.
+
+Model metrics use compatible, nonempty labels. Full-reference benchmark scoring
+uses separately prepared references with `reference_labels=True`, preserving
+valid chemistry independently of the model vocabulary.
+
 ## Validation
 
 Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; validation `spec_idx` values are globally unique across species; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.

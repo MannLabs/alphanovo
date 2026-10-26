@@ -7,6 +7,7 @@ from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from alphabase.constants.modification import MOD_DF
 
 from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors, to_canonical_token_order
 
 
@@ -40,6 +41,27 @@ class TestAlphabetTokenMapping:
         modifications = {**MODIFICATIONS, "[Phe->Gly@F]": MOD_DF.loc["Phe->Gly@F", "mass"]}
 
         assert Alphabet(modifications=modifications).mass_equivalences["[Phe->Gly@F]"] == "G"
+
+    def test_mass_equivalences_keep_near_isobars_distinct(self):
+        masses = {"A": 100.00001, "B": 100.00002}
+
+        assert Alphabet._generate_mass_equivalences(masses) == {}
+        assert masses == {"A": 100.00001, "B": 100.00002}
+
+    @pytest.mark.parametrize(
+        ("token_order", "expected"),
+        [
+            ("ABC", {"B": "A"}),
+            ("ACB", {"B": "A"}),
+            ("BAC", {"A": "B", "C": "B"}),
+        ],
+    )
+    def test_mass_equivalences_do_not_chain_nearby_masses(self, token_order, expected):
+        representative = 100.0
+        tolerance = Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA
+        masses = {"A": representative, "B": representative + 0.75 * tolerance, "C": representative + 1.5 * tolerance}
+
+        assert Alphabet._generate_mass_equivalences({token: masses[token] for token in token_order}) == expected
 
     def test_mod_to_unmod_idx_mapping(self, alphabet):
         """Test that modified tokens map to their unmodified counterparts."""
@@ -124,35 +146,28 @@ class TestAlphabetSingleCharMapping:
 class TestAlphabetModifications:
     """Test suite for apply_modifications method."""
 
-    def test_apply_modifications_no_modifications(self, alphabet, test_peptide_base):
-        """Test sequence with no modifications."""
-        result = alphabet.apply_modifications(test_peptide_base, "", "")
-        assert result == list(test_peptide_base)
-
-    def test_apply_modifications_single_modification(self, alphabet, test_peptide_base):
-        """Test sequence with one modification."""
-        result = alphabet.apply_modifications(test_peptide_base, "Oxidation@M", "5")
-        # Position 5 is 'I' (0-indexed), so we expect position 4 to be modified
-        expected = ["P", "E", "P", "T", "[Oxidation@M]", "D", "E"]
-        assert result == expected
-
-    def test_apply_modifications_multiple_modifications(self, alphabet, test_peptide_base):
-        """Test sequence with multiple modifications."""
-        result = alphabet.apply_modifications(test_peptide_base, "Oxidation@M;Deamidated@N", "3;5")
-        expected = ["P", "E", "[Oxidation@M]", "T", "[Deamidated@N]", "D", "E"]
-        assert result == expected
-
-    def test_apply_modifications_n_terminal(self, alphabet, test_peptide_base):
-        """Test N-terminal modification (position 0)."""
-        result = alphabet.apply_modifications(test_peptide_base, "Acetyl@Any_N-term", "0")
-        expected = ["[Acetyl@Any_N-term]", "P", "E", "P", "T", "I", "D", "E"]
-        assert result == expected
-
-    def test_apply_modifications_c_terminal(self, alphabet, test_peptide_base):
-        """Test C-terminal modification (position -1)."""
-        result = alphabet.apply_modifications(test_peptide_base, "Amidated@Any_C-term", "-1")
-        expected = ["P", "E", "P", "T", "I", "D", "E", "[Amidated@Any_C-term]"]
-        assert result == expected
+    @pytest.mark.parametrize(
+        ("sequence", "mods", "sites", "expected"),
+        [
+            ("PEPTIDE", "", "", list("PEPTIDE")),
+            ("PEPTMDE", "Oxidation@M", "5", ["P", "E", "P", "T", "[Oxidation@M]", "D", "E"]),
+            (
+                "PEMTNDE",
+                "Oxidation@M;Deamidated@N",
+                "3;5",
+                ["P", "E", "[Oxidation@M]", "T", "[Deamidated@N]", "D", "E"],
+            ),
+            ("PEPTIDE", "Acetyl@Any_N-term", "0", ["[Acetyl@Any_N-term]", *"PEPTIDE"]),
+            ("PEPTIDE", "Amidated@Any_C-term", "-1", [*"PEPTIDE", "[Amidated@Any_C-term]"]),
+        ],
+        ids=["unmodified", "single-residue", "multiple-residues", "n-terminal", "c-terminal"],
+    )
+    def test_modification_placement_and_encoding(self, alphabet, sequence, mods, sites, expected):
+        assert alphabet.apply_modifications(sequence, mods, sites) == expected
+        assert alphabet.tokenize(sequence, mods, sites) == expected
+        encoded = alphabet.encode(sequence, mods, sites)
+        assert encoded == [alphabet.tok_to_idx[token] for token in expected]
+        assert all(isinstance(index, int) and 0 <= index < alphabet.vocab_size for index in encoded)
 
     @pytest.mark.parametrize(
         ("sequence", "mods", "sites", "expected_tokens", "charge", "expected_mz"),
@@ -229,68 +244,29 @@ class TestAlphabetModifications:
         tokenized = alphabet.tokenize(sequence, mods, sites)
         assert tokenized == expected_tokens
 
-        encoded = alphabet.encode(sequence, mods, sites)
-        mass = alphabet.get_sequence_mass(encoded, charge)
+        mass = alphabet.get_sequence_mass(token_indices, charge)
         assert mass == pytest.approx(expected_mz, rel=0, abs=1e-4)
 
 
 class TestAlphabetTokenization:
     """Test suite for tokenize and encode methods."""
 
-    def test_tokenize_simple_sequence(self, alphabet, test_peptide_base):
-        """Test tokenization of simple peptide sequence."""
-        result = alphabet.tokenize(test_peptide_base, "", "")
-        assert result == list(test_peptide_base)
-
-    def test_tokenize_with_modifications(self, alphabet, test_peptide_base):
-        """Test tokenization with modifications."""
-        result = alphabet.tokenize(test_peptide_base, "Oxidation@M", "5")
-        assert "[Oxidation@M]" in result
-
-    def test_encode_simple_sequence(self, alphabet, test_peptide_base):
-        """Test encoding of simple peptide sequence."""
-        result = alphabet.encode(test_peptide_base, "", "")
-        assert all(isinstance(idx, int) for idx in result)
-        assert len(result) == 7
-
-    def test_encode_returns_valid_indices(self, alphabet, test_peptide_base):
-        """Test that encode returns valid token indices."""
-        result = alphabet.encode(test_peptide_base, "", "")
-        for idx in result:
-            assert 0 <= idx < alphabet.vocab_size
-
-    def test_encode_with_modifications(self, alphabet, test_peptide_base):
-        """Test encoding with modifications."""
-        result = alphabet.encode(test_peptide_base, "Oxidation@M", "5")
-        # Should have 7 tokens (6 AAs + 1 modification replacing one AA)
-        assert len(result) == 7
-        # All indices should be valid
-        for idx in result:
-            assert 0 <= idx < alphabet.vocab_size
-
     def test_encode_sequence_with_unknown_residue(self, alphabet, test_peptide_base):
-        """Test that sequences containing unknown residues (e.g., U or Z) map them to unk_idx."""
-        candidates = ("U", "Z")
-        unknown_residue = next((aa for aa in candidates if aa not in alphabet.tok_to_idx), None)
-        if unknown_residue is None:
-            pytest.skip("All candidate residues are part of the configured alphabet.")
-
-        peptide_with_unknown = f"{test_peptide_base}{unknown_residue}"
-        encoded = alphabet.encode(peptide_with_unknown, "", "")
-        assert encoded[-1] == alphabet.unk_idx
-        assert alphabet.unk_idx in encoded
+        """Unknown residues cannot silently become encodable targets."""
+        peptide_with_unknown = f"{test_peptide_base}Z"
+        with pytest.raises(UnsupportedPeptideEncodingError, match="fixed vocabulary"):
+            alphabet.encode(peptide_with_unknown, "", "")
 
     @pytest.mark.parametrize(
         ("sequence", "mods", "mod_sites"),
         [
             ("PEPTIDE", "", ""),
-            ("PEPTIDE", "Oxidation@M", "3"),
+            ("PEMTIDE", "Oxidation@M", "3"),
             ("PEPTIDE", "Acetyl@Any_N-term", "0"),
-            ("PEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1"),
-            ("PEPTIDE", "Amidated@Protein_C-term", "-1"),
-            ("PEPTIDE", "Acetyl@Any_N-term;Oxidation@M;Amidated@Protein_C-term", "0;3;-1"),
-            ("PEPTIDE", "Acetyl@Any_N-term;Glu->pyro-Glu@E^Any_N-term", "0;1"),
-            ("PEPTIDE", "Acetyl@Any_N-term", "0;-1"),
+            ("EEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1"),
+            ("PEPTIDE", "Amidated@Any_C-term", "-1"),
+            ("PEMTIDE", "Acetyl@Any_N-term;Oxidation@M;Amidated@Any_C-term", "0;3;-1"),
+            ("EEPTIDE", "Acetyl@Any_N-term;Glu->pyro-Glu@E^Any_N-term", "0;1"),
         ],
         ids=[
             "unmodified",
@@ -300,7 +276,6 @@ class TestAlphabetTokenization:
             "c_term_add",
             "multi_mod",
             "terminus_and_residue",
-            "zip_truncation",
         ],
     )
     def test_encoded_length_matches_encode(self, alphabet, sequence, mods, mod_sites):
@@ -312,12 +287,11 @@ class TestAlphabetTokenization:
         """
         assert alphabet.encoded_length(sequence, mods, mod_sites) == len(alphabet.encode(sequence, mods, mod_sites))
 
-    def test_encoded_length_rejects_out_of_range_mod_site(self, alphabet):
+    @pytest.mark.parametrize("encode", [Alphabet.encoded_length, Alphabet.encode])
+    def test_encoded_length_rejects_out_of_range_mod_site(self, alphabet, encode):
         """Invalid positive mod sites fail before length filtering can mask them."""
-        with pytest.raises(IndexError):
-            alphabet.encoded_length("PEP", "Oxidation@M", "99")
-        with pytest.raises(IndexError):
-            alphabet.encode("PEP", "Oxidation@M", "99")
+        with pytest.raises(ValueError, match="does not match site"):
+            encode(alphabet, "PEP", "Oxidation@M", "99")
 
 
 class TestAlphabetDecoding:
@@ -368,6 +342,7 @@ class TestAlphabetDecoding:
         encoded = alphabet.encode("PEPTMDE", "Oxidation@M", "5")
         assert alphabet.decode(encoded, remove_special_tokens=True) == "PEPT[Oxidation@M]DE"
         assert alphabet.decode(encoded, remove_special_tokens=True, remove_modifications=True) == "PEPTMDE"
+        assert alphabet.decode(torch.tensor(encoded), remove_modifications=True) == "PEPTMDE"
 
     def test_decode_stops_at_first_eos(self, alphabet):
         tokens = [

@@ -1,8 +1,8 @@
 """
 Script to process InstaNovo predictions and calculate metrics.
 
-This script processes InstaNovo peptide sequence predictions and calculates various metrics
-including accuracy, precision, recall, F1 score, and more.
+This script processes InstaNovo peptide predictions and calculates chemical precision/recall,
+AUC, and recall at FDR over all aligned references.
 """
 
 import ast
@@ -19,7 +19,6 @@ from external_model_evals._common import (
     normalize_log_level,
 )
 from external_model_evals.external_model_helpers import (
-    export_prediction_folder,
     extract_aa_sequence_and_mod_details,
     process_prediction_folder,
 )
@@ -86,7 +85,7 @@ def _convert_single_sequence(seq: str, ptm_map: dict) -> str:
 
 
 def convert_instanovo_to_casanovo_format(sequences: list[str]) -> list[str]:
-    """Convert InstaNovo PTM format to the format expected by ModificationParser.
+    """Convert InstaNovo PTM format to the format expected by parse_modified_sequence.
 
     Parameters
     ----------
@@ -96,7 +95,7 @@ def convert_instanovo_to_casanovo_format(sequences: list[str]) -> list[str]:
     Returns
     -------
     list[str]
-        List of sequences in the format expected by ModificationParser
+        List of sequences in the format expected by parse_modified_sequence
     """
     ptm_map = {
         "C[UNIMOD:4]": "C+57.021",
@@ -255,7 +254,7 @@ def _load_instanovo_predictions_helper(
         return None
 
     converted_predictions = convert_instanovo_to_casanovo_format(raw_predictions)
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(converted_predictions)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(converted_predictions, source=pred_path)
 
     conf_tensor = _calculate_instanovo_confidence(pred_path, len(sequences))
 
@@ -270,29 +269,11 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
     def load_predictions_func(pred_path: str) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
         return _load_instanovo_predictions_helper(pred_path, instanovo_column)
 
-    if config.export_tokenized_only:
-        export_prediction_folder(
-            config.pred_dir,
-            config.mgf_dir,
-            config.output_tokenized,
-            ".csv",
-            load_predictions_func,
-        )
-        return
-
     process_prediction_folder(
         config.pred_dir,
         config.mgf_dir,
-        config.output,
+        None if config.export_only else config.output,
         ".csv",
         load_predictions_func,
+        output_predictions=config.output_predictions if config.export_only or config.export_with_metrics else None,
     )
-
-    if config.export_tokenized_with_metrics:
-        export_prediction_folder(
-            config.pred_dir,
-            config.mgf_dir,
-            config.output_tokenized,
-            ".csv",
-            load_predictions_func,
-        )

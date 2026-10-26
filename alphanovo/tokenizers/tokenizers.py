@@ -6,14 +6,18 @@ for neural network models.
 """
 
 import math
+from collections.abc import Sequence
 from itertools import takewhile
 from typing import ClassVar, cast
 
+import numpy as np
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.peptides.annotations import _modification_from_alphabase, peptide_annotations
+from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
 class Alphabet:
@@ -96,6 +100,10 @@ class Alphabet:
             [self.tok_to_idx[aa] for aa in self.masses if "_C-term" in aa and "^" not in aa],
             dtype=torch.long,
         )
+        self.modification_sites = {
+            self.tok_to_idx[token]: _modification_from_alphabase(token.strip("[]"), delta)
+            for token, delta in modifications.items()
+        }
 
     @staticmethod
     def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
@@ -381,15 +389,12 @@ class Alphabet:
         list
             The modified peptide sequence with modifications in square brackets.
         """
-        if not mods:
-            return list(sequence)
-
         residues: list[dict[str, str]] = [{"base": aa, "token": aa} for aa in sequence]
         n_term_mods: list[str] = []
         c_term_mods: list[str] = []
+        modified_sites: set[int] = set()
 
-        for mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
-            index = int(position)
+        for mod, index in peptide_annotations(sequence, mods, positions):
             mod_token = f"[{mod}]"
 
             if index < 0:
@@ -401,6 +406,12 @@ class Alphabet:
                 continue
 
             residue_idx = index - 1
+            if index in modified_sites:
+                raise UnsupportedPeptideEncodingError(
+                    f"Multiple residue annotations at site {index} cannot be encoded: "
+                    f"sequence={sequence!r}, mods={mods!r}, sites={positions!r}"
+                )
+            modified_sites.add(index)
             residues[residue_idx]["token"] = mod_token
 
         ordered_tokens = [entry["token"] for entry in residues]
@@ -409,12 +420,9 @@ class Alphabet:
     def encoded_length(self, sequence: str, mods: str, positions: str) -> int:
         """Token count of :meth:`encode` without building the token list.
 
-        Mirrors :meth:`apply_modifications`: each residue contributes one token,
-        in-sequence modifications (``position >= 1``) replace a residue token, and
-        only terminal modifications (``position == 0`` for N-term, ``position < 0``
-        for C-term) add a token. The ``mods``/``positions`` pairing follows
-        :meth:`apply_modifications` exactly, including ``zip`` truncation to the
-        shorter of the two when their lengths disagree.
+        Each residue contributes one token and independent terminal annotations
+        add a token. Repeated residue sites still count as one position here so
+        training length filtering does not hide an unsupported encoding.
 
         Parameters
         ----------
@@ -441,16 +449,7 @@ class Alphabet:
         ... )
         True
         """
-        if not mods:
-            return len(sequence)
-        terminal_mod_count = 0
-        for _mod, position in zip(mods.split(";"), positions.split(";"), strict=False):
-            index = int(position)
-            if index <= 0:
-                terminal_mod_count += 1
-            elif index > len(sequence):
-                raise IndexError("Modification position is outside the peptide sequence.")
-        return len(sequence) + terminal_mod_count
+        return len(sequence) + sum(site <= 0 for _, site in peptide_annotations(sequence, mods, positions))
 
     def tokenize(self, sequence: str, mods: str, positions: str) -> list[str]:
         """
@@ -490,7 +489,13 @@ class Alphabet:
         list
             A list of token indices.
         """
-        return [self.tok_to_idx.get(tok, self.unk_idx) for tok in self.tokenize(sequence, mods, positions)]
+        tokens = self.tokenize(sequence, mods, positions)
+        unsupported = [tok for tok in tokens if tok not in self.tok_to_idx]
+        if unsupported:
+            raise UnsupportedPeptideEncodingError(
+                f"Peptide contains tokens outside the fixed vocabulary: {unsupported}"
+            )
+        return [self.tok_to_idx[tok] for tok in tokens]
 
     def decode(
         self,
@@ -779,6 +784,11 @@ class Alphabet:
         torch.Tensor
             A 1D tensor of calculated masses (m/z values). Shape: (batch_size,)
         """
+        sequence_masses = self._neutral_sequence_masses(token_sequences)
+        return (sequence_masses + charges * MASS_PROTON) / charges
+
+    def _neutral_sequence_masses(self, token_sequences: torch.Tensor) -> torch.Tensor:
+        """Share scalar and batch arithmetic without changing token precision."""
         device = token_sequences.device
         valid_tokens_mask = (
             (token_sequences != self.padding_idx)
@@ -791,7 +801,71 @@ class Alphabet:
         token_masses = token_masses * valid_tokens_mask.float()
         sequence_masses = token_masses.sum(dim=1)
         sequence_masses += MASS_H2O
-        return (sequence_masses + charges * MASS_PROTON) / charges
+        return sequence_masses
+
+    def residue_mass_rows(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
+        """Resolve emitted tokens to residue masses, folding terminal shifts.
+
+        Parameters
+        ----------
+        token_sequences : torch.Tensor | list[torch.Tensor]
+            Canonical token rows. Token mass precision is preserved.
+
+        Returns
+        -------
+        list[list[float]]
+            Per-residue masses; unresolved emitted tokens occupy NaN positions.
+            Empty emissions have no residue masses.
+        """
+        return [self.get_residue_masses(row.tolist()) for row in token_sequences]
+
+    def get_residue_masses(self, tokens: Sequence[int]) -> list[float]:
+        """Resolve a canonical emitted prefix without discarding unknown residues.
+
+        Parameters
+        ----------
+        tokens : collections.abc.Sequence[int]
+            Canonical N-to-C token IDs, optionally framed with CLS/EOS/PAD.
+
+        Returns
+        -------
+        list[float]
+            Existing token masses with terminal deltas folded into adjacent
+            residues. Unknown or misplaced terminal tokens have NaN mass.
+        """
+        row = [
+            token
+            for token in takewhile(lambda token: token != self.eos_idx, tokens)
+            if token not in (self.cls_idx, self.padding_idx)
+        ]
+        if not row:
+            return []
+        start, end = 0, len(row)
+        while start < end:
+            site = self.modification_sites.get(row[start])
+            if site is None or site.residue is not None or site.position != 0:
+                break
+            start += 1
+        while end > start:
+            site = self.modification_sites.get(row[end - 1])
+            if site is None or site.residue is not None or site.position != -1:
+                break
+            end -= 1
+        if start == end:
+            return [float("nan")]
+        masses = []
+        for index, token in enumerate(row[start:end], start=start):
+            site = self.modification_sites.get(token)
+            unresolved = (
+                token in self.special_indices
+                or (site is not None and site.residue is None and site.position in {0, -1})
+                or (site is not None and site.residue is not None and site.position == 1 and index != start)
+                or (site is not None and site.residue is not None and site.position == -1 and index != end - 1)
+            )
+            masses.append(float("nan") if unresolved else self.idx_to_mass[token])
+        masses[0] += sum(self.idx_to_mass[token] for token in row[:start])
+        masses[-1] += sum(self.idx_to_mass[token] for token in row[end:])
+        return masses
 
     def get_sequence_mass(self, token_sequence: torch.Tensor | list[int], charge: int) -> float:
         """Calculate the m/z of **one** tokenised peptide sequence.
@@ -811,7 +885,9 @@ class Alphabet:
         """
         if isinstance(token_sequence, list):
             token_sequence = torch.tensor(token_sequence, dtype=torch.long)
-        charges = torch.tensor([charge], device=token_sequence.device)
+        if charge is None or charge == 0:
+            return float(self._neutral_sequence_masses(token_sequence.unsqueeze(0))[0])
+        charges = token_sequence.new_full((1,), charge)
         return float(self.calc_mass_batch_from_tokens(token_sequence.unsqueeze(0), charges)[0])
 
     @property

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.bootstrap import percentile_interval
+from alphanovo.utils.bootstrap import multinomial_weights, percentile_interval
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassRecallAtFDR
 from experiments.ablations.prediction_inputs import (
@@ -82,7 +82,15 @@ def score_rows(rows: list[dict], alphabet: Alphabet, references: dict) -> tuple[
     width = max(len(row) for group in (predictions, truths) for row in group)
     metric = MassRecallAtFDR(alphabet=alphabet, max_len=width)
     padded_predictions, padded_truths = metric.pad_and_stack_sequences(predictions, truths)
-    correct = np.asarray(metric._get_peptide_matches(padded_truths, padded_predictions), dtype=bool)
+    correct = np.asarray(
+        [
+            bool(metric.aa_pep_matching_masses([prediction], [truth], conf=None, threshold=None)[4])
+            for prediction, truth in zip(
+                alphabet.residue_mass_rows(padded_predictions), alphabet.residue_mass_rows(padded_truths), strict=True
+            )
+        ],
+        dtype=bool,
+    )
     if np.any(correct & ~emitted):
         raise ValueError("An empty prediction cannot be correct.")
     return scores, emitted, correct
@@ -232,12 +240,12 @@ def _bootstrap_draws(pair: PairedDataset, replicates: int, seed: int) -> tuple[n
     np.add.at(correct, membership, masks & np.tile(pair.correct, (1, 2)))
     rng = np.random.default_rng(seed)
     draws = np.empty((replicates, 2, 2, 3), dtype=float)
-    probabilities = np.full(n_groups, 1 / n_groups)
-    for start in range(0, replicates, 32):
-        stop = min(start + 32, replicates)
-        weights = rng.multinomial(n_groups, probabilities, size=stop - start)
+    start = 0
+    for weights in multinomial_weights(n_groups, replicates, rng):
+        stop = start + len(weights)
         sampled = _rate_array(weights @ counts, weights @ retained, weights @ correct)
         draws[start:stop] = sampled.reshape(stop - start, 2, 2, 3)
+        start = stop
     return draws, n_groups
 
 

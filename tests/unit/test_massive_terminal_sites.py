@@ -46,25 +46,18 @@ def test_terminal_sites_preserve_chemical_masses_and_fragments(legacy_terminal_t
     np.testing.assert_array_equal(original_working["flat_frag_start_idx"], migrated_working["flat_frag_start_idx"])
 
 
-def test_migrated_pyro_targets_agree_with_source_precursor_mass(legacy_terminal_table: pa.Table) -> None:
+def test_pyro_terminal_aliases_agree_with_source_precursor_mass(legacy_terminal_table: pa.Table) -> None:
     alphabet = Alphabet()
     source = legacy_terminal_table.slice(0, 1).to_pylist()[0]
     migrated = normalize_terminal_sites(legacy_terminal_table.slice(0, 1)).to_pylist()[0]
     source_observed_mz = 618.626586914063
-    old_mz = alphabet.get_sequence_mass(alphabet.encode(source["sequence"], source["mods"], source["mod_sites"]), 3)
-    migrated_mz = alphabet.get_sequence_mass(
-        alphabet.encode(migrated["sequence"], migrated["mods"], migrated["mod_sites"]), 3
-    )
+    source_tokens = alphabet.encode(source["sequence"], source["mods"], source["mod_sites"])
+    migrated_tokens = alphabet.encode(migrated["sequence"], migrated["mods"], migrated["mod_sites"])
+    migrated_mz = alphabet.get_sequence_mass(migrated_tokens, source["charge"])
 
+    assert source_tokens == migrated_tokens
     assert abs((migrated_mz - source_observed_mz) / source_observed_mz * 1e6) < 10
-    assert abs((old_mz - migrated_mz) * 3 - alphabet.masses["Q"]) < 0.001
-    assert (
-        alphabet.decode(
-            torch.tensor(alphabet.encode(migrated["sequence"], migrated["mods"], migrated["mod_sites"])),
-            remove_modifications=True,
-        )
-        == migrated["sequence"]
-    )
+    assert alphabet.decode(torch.tensor(migrated_tokens), remove_modifications=True) == migrated["sequence"]
 
 
 @pytest.mark.parametrize(

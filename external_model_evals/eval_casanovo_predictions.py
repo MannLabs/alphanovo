@@ -2,8 +2,8 @@
 Script to process Casanovo predictions and calculate metrics.
 
 This script processes Casanovo peptide sequence predictions in either numeric mass-shift or
-ProForma notation (e.g., "VM[Oxidation]QYFLK") and calculates various metrics including
-accuracy, precision, recall, F1 score, and more.
+ProForma notation (e.g., "VM[Oxidation]QYFLK") and calculates chemical precision/recall,
+AUC, and recall at FDR over all aligned references.
 """
 
 import re
@@ -15,7 +15,6 @@ from loguru import logger
 from alphanovo.utils.logging import configure_logging
 from external_model_evals._common import EvalRunConfig, normalize_log_level
 from external_model_evals.external_model_helpers import (
-    export_prediction_folder,
     extract_aa_sequence_and_mod_details,
     process_prediction_folder,
 )
@@ -82,7 +81,7 @@ def process_casanovo_predictions(mztab_path: str) -> list[str]:
 
     if "spectra_ref" not in df.columns:
         logger.info(f"Loaded {len(df)} predictions from {mztab_path} (no alignment with scans performed)")
-        return df["sequence"].tolist()
+        return df["sequence"].fillna("").tolist()
 
     spectra_refs = df["spectra_ref"].astype(str)
 
@@ -101,12 +100,12 @@ def process_casanovo_predictions(mztab_path: str) -> list[str]:
     # If extraction failed for every entry we fall back to the simple behaviour.
     if not valid_indices:
         logger.info(f"Loaded {len(df)} predictions from {mztab_path} (no alignment with scans performed)")
-        return df["sequence"].tolist()
+        return df["sequence"].fillna("").tolist()
 
     max_scan = max(valid_indices)
 
     sequences_full: list[str] = [""] * (max_scan + 1)
-    for seq, idx in zip(df["sequence"], scan_indices, strict=False):
+    for seq, idx in zip(df["sequence"].fillna(""), scan_indices, strict=False):
         if idx < 0:
             continue  # skip unparsable
 
@@ -202,7 +201,7 @@ def _load_casanovo_predictions_helper(
     if not raw_predictions:
         return None
 
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_predictions, source=pred_path)
 
     confidence_scores = process_casanovo_confidence_scores(pred_path)
     conf_tensor = None
@@ -221,29 +220,11 @@ def run(config: EvalRunConfig) -> None:
     normalized_level = normalize_log_level(config.log_level)
     configure_logging(level=normalized_level)
 
-    if config.export_tokenized_only:
-        export_prediction_folder(
-            config.pred_dir,
-            config.mgf_dir,
-            config.output_tokenized,
-            ".mztab",
-            _load_casanovo_predictions_helper,
-        )
-        return
-
     process_prediction_folder(
         config.pred_dir,
         config.mgf_dir,
-        config.output,
+        None if config.export_only else config.output,
         ".mztab",
         _load_casanovo_predictions_helper,
+        output_predictions=config.output_predictions if config.export_only or config.export_with_metrics else None,
     )
-
-    if config.export_tokenized_with_metrics:
-        export_prediction_folder(
-            config.pred_dir,
-            config.mgf_dir,
-            config.output_tokenized,
-            ".mztab",
-            _load_casanovo_predictions_helper,
-        )

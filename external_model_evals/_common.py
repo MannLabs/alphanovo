@@ -14,9 +14,9 @@ class EvalRunConfig:
     pred_dir: str
     mgf_dir: str
     output: str
-    export_tokenized_only: bool = False
-    export_tokenized_with_metrics: bool = False
-    output_tokenized: str | None = None
+    export_only: bool = False
+    export_with_metrics: bool = False
+    output_predictions: str | None = None
     log_level: str = "INFO"
 
 
@@ -28,13 +28,13 @@ def normalize_log_level(level: str) -> str:
     return normalized
 
 
-def require_tokenized_output(
+def require_predictions_output(
     *,
-    export_tokenized_only: bool,
-    export_tokenized_with_metrics: bool,
-    output_tokenized: str | None,
+    export_only: bool,
+    export_with_metrics: bool,
+    output_predictions: str | None,
     on_error: Callable[[str], None],
 ) -> None:
-    """Ensure the user provided an output file for tokenized exports."""
-    if (export_tokenized_only or export_tokenized_with_metrics) and not output_tokenized:
-        on_error("--output-tokenized is required when exporting tokenized predictions")
+    """Ensure the user provided an output file for prediction exports."""
+    if (export_only or export_with_metrics) and not output_predictions:
+        on_error("--output-predictions is required when exporting prediction annotations and chemical correctness")

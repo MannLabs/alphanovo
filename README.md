@@ -116,6 +116,40 @@ GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
 checkpoint, input directory, output directory, and run tag as its first four
 arguments.
 
+## External benchmark evaluation
+
+Score Casanovo, InstaNovo, or PiPrimeNovo predictions against MGF references with
+the `casanovo`, `instanovo`, or `piprimenovo` subcommand:
+
+```bash
+uv run python -m external_model_evals.cli casanovo data/predictions \
+  --mgf-dir data/references --output outputs/benchmark_metrics.csv \
+  --export-with-metrics --output-predictions outputs/benchmark_predictions.csv
+```
+
+Reports `test/mass_precision_recall`, plus `test/mass_auc` and
+`test/mass_recall_at_fdr` when confidence scores are available. Scoring uses
+residue masses independently of model tokens; every reference PSM and residue
+contributes to recall, including abstentions.
+
+`--export-only` skips metrics. Exports contain `species`, zero-based
+`spectrum_index`, prediction/reference sequences, modifications and sites,
+optional `score`, and chemical `is_correct`, preserving repeated-site annotations.
+
+## Spectrum conversion
+
+Convert MGF or mzML files to HDF spectral libraries, or export a library to MGF:
+
+```bash
+uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
+uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/
+uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
+```
+
+For MGF/mzML conversion, use `--require-labels` for training, validation, and test
+inputs; use the default for prediction. Use `--reference-labels` to prepare
+full-chemistry benchmark references. See [the dataset pipeline](docs/dataset_pipeline.md).
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

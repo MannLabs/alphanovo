@@ -23,7 +23,6 @@ from external_model_evals._common import (
     normalize_log_level,
 )
 from external_model_evals.external_model_helpers import (
-    export_prediction_folder,
     extract_aa_sequence_and_mod_details,
     process_prediction_folder,
 )
@@ -93,7 +92,7 @@ def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[floa
 
     if "label" not in df.columns:
         logger.info(f"Loaded {len(df)} predictions from {tsv_path} (no alignment with scans performed)")
-        return df["prediction"].tolist(), df["score"].astype(float).tolist()
+        return df["prediction"].fillna("").tolist(), df["score"].astype(float).tolist()
 
     scan_indices = _extract_scan_indices(df["label"])
     valid_indices = [idx for idx in scan_indices if idx >= 0]
@@ -101,13 +100,13 @@ def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[floa
     # If no scan indices could be parsed, fall back to simple behaviour.
     if not valid_indices:
         logger.info(f"Loaded {len(df)} predictions from {tsv_path} (no alignment with scans performed)")
-        return df["prediction"].tolist(), df["score"].astype(float).tolist()
+        return df["prediction"].fillna("").tolist(), df["score"].astype(float).tolist()
 
     max_scan = max(valid_indices)
     sequences_full: list[str] = [""] * (max_scan + 1)
     conf_full: list[float] = [0.0] * (max_scan + 1)
 
-    for seq, conf, idx in zip(df["prediction"], df["score"].astype(float), scan_indices, strict=False):
+    for seq, conf, idx in zip(df["prediction"].fillna(""), df["score"].astype(float), scan_indices, strict=False):
         if idx < 0:
             continue  # unparsable entry - skip alignment
 
@@ -135,7 +134,7 @@ def _load_piprimenovo_predictions_helper(
     if not raw_sequences:
         return None
     normalised_sequences: list[str] = [seq.replace("]-", "").replace("]", "").replace("[", "") for seq in raw_sequences]
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(normalised_sequences)
+    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(normalised_sequences, source=pred_path)
 
     conf_tensor = None
     if conf_scores and len(conf_scores) == len(sequences):
@@ -149,29 +148,11 @@ def run(config: EvalRunConfig) -> None:
     normalized_level = normalize_log_level(config.log_level)
     configure_logging(level=normalized_level)
 
-    if config.export_tokenized_only:
-        export_prediction_folder(
-            config.pred_dir,
-            config.mgf_dir,
-            config.output_tokenized,
-            ".tsv",
-            _load_piprimenovo_predictions_helper,
-        )
-        return
-
     process_prediction_folder(
         config.pred_dir,
         config.mgf_dir,
-        config.output,
+        None if config.export_only else config.output,
         ".tsv",
         _load_piprimenovo_predictions_helper,
+        output_predictions=config.output_predictions if config.export_only or config.export_with_metrics else None,
     )
-
-    if config.export_tokenized_with_metrics:
-        export_prediction_folder(
-            config.pred_dir,
-            config.mgf_dir,
-            config.output_tokenized,
-            ".tsv",
-            _load_piprimenovo_predictions_helper,
-        )
