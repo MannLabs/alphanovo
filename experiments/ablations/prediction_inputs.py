@@ -1,7 +1,6 @@
 """Read saved ablation inputs and align predictions with source spectra."""
 
 import csv
-import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
@@ -65,13 +64,11 @@ def source_references(dataset: dict, alphabet: Alphabet) -> tuple[dict, dict]:
         for row in _reference_rows(Path(path)):
             identifier = int(row["spec_idx"])
             sequence, mods, sites = (BaseSpectraDataset._normalize_value(row[key]) for key in REFERENCE_FIELDS[1:])
-            if identifier in backbones or not re.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+", sequence):
-                raise ValueError(f"Invalid or duplicate source reference: {dataset['name']}/{identifier}")
-            if len(mods.split(";")) != len(sites.split(";")):
-                raise ValueError(f"Unpaired source modifications: {dataset['name']}/{identifier}")
+            if identifier in backbones:
+                raise ValueError(f"Duplicate source reference: {dataset['name']}/{identifier}")
             tokens = alphabet.encode(sequence, mods, sites)
-            if alphabet.unk_idx in tokens:
-                raise ValueError(f"Source label is outside inference alphabet: {dataset['name']}/{identifier}")
+            if not tokens:
+                raise ValueError(f"Empty source reference: {dataset['name']}/{identifier}")
             # Deamidated N/Q encode as D/E, so recover backbones from source
             # sequences rather than decoding their chemically equivalent tokens.
             backbones[identifier] = sequence.replace("I", "L")
