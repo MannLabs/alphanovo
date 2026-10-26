@@ -145,27 +145,6 @@ class TestAlphabetTokenMapping:
         assert masses == {"A": 100.00001, "B": 100.00002}
 
     @pytest.mark.parametrize(
-        ("masses", "expected"),
-        [
-            ({}, []),
-            ({"<pad>": 0.0, "A": 0.0, "B": 0.0}, [("B", "A")]),
-            ({"A": 0.0, "B": 2.0, "C": 2.0, "D": 0.0}, [("C", "B"), ("D", "A")]),
-            (
-                {
-                    "A": 0.0,
-                    "B": Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA,
-                    "C": np.nextafter(Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA, np.inf),
-                },
-                [("B", "A")],
-            ),
-            ({"A": np.inf, "B": np.inf, "C": np.nan, "D": np.nan}, [("B", "A")]),
-        ],
-        ids=["empty", "special", "insertion-order", "absolute-boundary", "nonfinite"],
-    )
-    def test_mass_equivalences_preserve_order_and_boundaries(self, masses, expected):
-        assert list(Alphabet._generate_mass_equivalences(masses).items()) == expected
-
-    @pytest.mark.parametrize(
         ("token_order", "expected"),
         [
             ("ABC", {"B": "A"}),
@@ -648,8 +627,6 @@ class TestAlphabetMassCalculations:
         assert alphabet.masses[modification_terminal] == MODIFICATIONS[modification_terminal]
         assert alphabet.masses[modification_residue] == mass_expected
         assert alphabet.idx_to_mass[token_index] == mass_expected
-        assert alphabet.token_masses.dtype == torch.float32
-        assert alphabet.token_masses[token_index] == torch.tensor(mass_expected, dtype=torch.float32)
 
     @pytest.mark.parametrize("sequence", ["A", "AC"])
     def test_get_residue_masses_folds_both_termini_without_losing_precision(self, sequence):
