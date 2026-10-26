@@ -333,7 +333,7 @@ def annotate_batch(
     ids = annotated["spec_idx"].to_numpy(dtype=int)
     if len(ids) != len(rows) or set(ids) != set(range(len(rows))):
         raise ValueError("AlphaBase changed/lost accepted PSM row identities")
-    matrix = enriched._fragment_intensity_df.to_numpy()
+    coverage = (enriched._fragment_intensity_df.to_numpy() > 0).any(axis=1)
     output = []
     for item in annotated.itertuples(index=False):
         row = rows[int(item.spec_idx)]
@@ -344,7 +344,7 @@ def annotate_batch(
             row["charge"],
         ):
             raise ValueError("AlphaBase peptidoform/row identity mismatch")
-        bag = compute_anchor_bag(row["norm"], matrix, int(item.frag_start_idx), int(item.frag_stop_idx))
+        bag = compute_anchor_bag(row["norm"], coverage[int(item.frag_start_idx) : int(item.frag_stop_idx)])
         bonds = bag.bond_coverage.tolist()
         if len(bonds) != len(row["sequence"]) - 1:
             raise ValueError("Cleavage mask length mismatch")
