@@ -133,8 +133,6 @@ def normalize_terminal_sites(table: pa.Table) -> pa.Table:
     for sequence, mods, sites in rows:
         names = mods.split(";") if mods else []
         positions = sites.split(";") if sites else []
-        if len(names) != len(positions):
-            raise ValueError(f"Modification/site count mismatch: {sequence!r}, {mods!r}, {sites!r}")
         for index, (name, raw_position) in enumerate(zip(names, positions, strict=True)):
             position = int(raw_position)
             location = name.rsplit("@", 1)[1]

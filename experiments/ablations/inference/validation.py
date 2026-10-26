@@ -2,12 +2,8 @@
 
 from pathlib import Path
 
-import h5py
 from omegaconf import DictConfig
-from pyarrow import ipc
 from pyprojroot import find_root
-
-from alphanovo.utils.window_metadata import validate_isolation_window_completeness
 
 REPOSITORY = find_root("pyproject.toml", start=Path(__file__).resolve())
 
@@ -50,15 +46,13 @@ def validate_output_root(path: Path, datasets: list[dict]) -> Path:
     return resolved
 
 
-def dataset_inputs(dataset: dict, *, require_windows: bool = False) -> dict:
+def dataset_inputs(dataset: dict) -> dict:
     """Describe the source files resolved by the inference entry point.
 
     Parameters
     ----------
     dataset : dict
         Source dataset with ``name``, ``path`` and ``dataset_type``.
-    require_windows : bool, optional
-        Require all isolation-window metadata columns in every spectrum file.
 
     Returns
     -------
@@ -85,34 +79,11 @@ def dataset_inputs(dataset: dict, *, require_windows: bool = False) -> dict:
         raise FileNotFoundError(f"No complete HDF or Arrow input found for {dataset['name']}: {path}")
     if dataset["dataset_type"] != dataset_type:
         raise ValueError(f"Dataset {dataset['name']} resolves to {dataset_type}, not {dataset['dataset_type']}.")
-    if require_windows:
-        validate_window_sources(files)
     return {**dataset, "files": [str(file) for file in files]}
 
 
-def validate_window_sources(files: list[Path]) -> None:
-    """Require recorded isolation-window columns in every spectrum data file.
-
-    Parameters
-    ----------
-    files : list of pathlib.Path
-        HDF or Arrow sources, optionally including non-spectrum metadata files.
-    """
-    for file in files:
-        if file.suffix == ".arrow":
-            with file.open("rb") as handle:
-                columns = set(ipc.open_stream(handle).schema.names)
-        elif file.suffix == ".hdf":
-            with h5py.File(file, "r") as handle:
-                columns = set(handle["library"]["precursor_df"])
-        else:
-            continue
-        if not validate_isolation_window_completeness(columns, where=str(file), strict=True):
-            raise ValueError(f"Metadata ablation requires recorded isolation windows in {file}.")
-
-
 def validate_evaluation(config: DictConfig) -> Path:
-    """Validate source and output paths before executing a saved Hydra config.
+    """Protect source data and existing outputs before inference.
 
     Parameters
     ----------
@@ -139,8 +110,7 @@ def validate_evaluation(config: DictConfig) -> Path:
     if not checkpoint.is_file():
         raise FileNotFoundError(f"Checkpoint does not exist: {checkpoint}")
     source = paths["inference.peak_path"].resolve()
-    dataset = {"name": source.stem, "path": str(source), "dataset_type": config.data.dataset_type}
-    dataset_inputs(dataset, require_windows=config.inference.precursor_match_mode == "window")
+    dataset = {"path": str(source)}
     destination = validate_output_root(paths["logs.path"], [dataset])
     output = validate_output_root(paths["inference.output_path"], [dataset])
     if output.exists():

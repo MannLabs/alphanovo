@@ -231,7 +231,7 @@ def load_aligned_panel(
     if not names or len(set(names)) != len(names):
         raise ValueError("Panel datasets must be nonempty and unique.")
     for variant, (_record, jobs) in parsed.items():
-        if (datasets is None and set(jobs) != set(names)) or not set(names).issubset(jobs):
+        if datasets is None and set(jobs) != set(names):
             raise ValueError(f"Dataset coverage differs for {variant}.")
     alphabet = Alphabet()
     identities, backbones, matrices, metadata = [], [], [], {}

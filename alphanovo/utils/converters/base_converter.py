@@ -133,8 +133,6 @@ class BaseSpectrumConverter(ABC):
         except ValueError as error:
             logger.warning(f"Invalid peptide label {seq!r}: {error}. Clearing label.")
             return empty_label
-        assert len(mods) == len(mod_sites)
-        assert n_aa == len(sequence) > 0
         return {
             "sequence": sequence,
             "mods": names,

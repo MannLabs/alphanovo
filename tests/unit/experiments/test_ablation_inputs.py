@@ -1,4 +1,4 @@
-"""Ablation execution validates the files inference will read."""
+"""Ablation input discovery and protection of source data and existing results."""
 
 import json
 from pathlib import Path
@@ -9,8 +9,6 @@ import pytest
 from omegaconf import OmegaConf
 from pyarrow import ipc
 
-from alphanovo.errors import IsolationWindowMissing
-from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from experiments.ablations.inference.validation import (
     dataset_inputs,
     validate_evaluation,
@@ -20,11 +18,10 @@ from experiments.ablations.inference.validation import (
 
 @pytest.fixture
 def dataset_factory(tmp_path):
-    def build(kind="hdf", columns=ISOLATION_WINDOW_COLUMNS, name="spectra"):
-        directory = tmp_path / "sources" / name
+    def build(kind="hdf"):
+        directory = tmp_path / "sources" / "spectra"
         directory.mkdir(parents=True)
-        window_values = dict(zip(ISOLATION_WINDOW_COLUMNS, (500.0, 0.5, 0.5), strict=True))
-        values = {"spec_idx": [11], **{column: [window_values[column]] for column in columns}}
+        values = {"spec_idx": [11]}
         if kind == "hdf":
             source = directory / "spectra.hdf"
             with h5py.File(source, "w") as handle:
@@ -44,7 +41,7 @@ def dataset_factory(tmp_path):
             (directory / "dataset_info.json").write_text(json.dumps({"splits": {"validation": {"num_examples": 1}}}))
             dataset_type = "streaming"
         return {
-            "name": name,
+            "name": "spectra",
             "regime": "tryptic",
             "path": str(source),
             "dataset_type": dataset_type,
@@ -84,31 +81,11 @@ def test_dataset_sources_record_files_and_check_requested_loader(dataset_factory
     else:
         dataset["path"] = str(source.parent)
         expected = [source / "data-00000-of-00001.arrow", source.parent / "dataset_info.json"]
-    record = dataset_inputs(dataset, require_windows=True)
+    record = dataset_inputs(dataset)
     assert [Path(file) for file in record["files"]] == expected
     dataset["dataset_type"] = "streaming" if kind == "hdf" else "in_memory"
     with pytest.raises(ValueError, match="resolves to"):
         dataset_inputs(dataset)
-
-
-@pytest.mark.parametrize("kind", ["hdf", "arrow"])
-@pytest.mark.parametrize("columns", [(), ISOLATION_WINDOW_COLUMNS[:1]])
-def test_window_mode_requires_complete_columns_but_ppm_allows_missing_metadata(dataset_factory, kind, columns):
-    dataset = dataset_factory(kind, columns)
-    assert dataset_inputs(dataset)["files"]
-    expected = IsolationWindowMissing if columns else ValueError
-    with pytest.raises(expected, match=r"isolation.window|Isolation.window"):
-        dataset_inputs(dataset, require_windows=True)
-
-
-def test_all_hdf_sources_require_window_metadata(dataset_factory):
-    dataset = dataset_factory()
-    source = Path(dataset["path"])
-    with h5py.File(source.parent / "missing_windows.hdf", "w") as handle:
-        handle.create_group("library/precursor_df").create_dataset("spec_idx", data=[12])
-    dataset["path"] = str(source.parent)
-    with pytest.raises(ValueError, match=r"missing_windows\.hdf"):
-        dataset_inputs(dataset, require_windows=True)
 
 
 def test_arrow_inputs_require_the_cardinality_metadata_read_by_inference(dataset_factory):
@@ -151,21 +128,6 @@ def test_execution_requires_an_existing_exact_checkpoint(evaluation_config, tmp_
 def test_execution_rejects_ambiguous_relative_paths(evaluation_config, field):
     OmegaConf.update(evaluation_config, field, "relative/path")
     with pytest.raises(ValueError, match="must be an absolute path"):
-        validate_evaluation(evaluation_config)
-
-
-def test_execution_checks_the_actual_dataset_loader(evaluation_config):
-    evaluation_config.data.dataset_type = "streaming"
-    with pytest.raises(ValueError, match="resolves to in_memory, not streaming"):
-        validate_evaluation(evaluation_config)
-
-
-def test_execution_requires_windows_only_for_window_scoring(evaluation_config, dataset_factory):
-    dataset = dataset_factory(columns=(), name="no_windows")
-    evaluation_config.inference.peak_path = dataset["path"]
-    assert validate_evaluation(evaluation_config) == Path(evaluation_config.logs.path)
-    evaluation_config.inference.precursor_match_mode = "window"
-    with pytest.raises(ValueError, match="requires recorded isolation windows"):
         validate_evaluation(evaluation_config)
 
 

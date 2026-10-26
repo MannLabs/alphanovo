@@ -48,9 +48,8 @@ uv run --no-sync python -m scripts.inference --cfg job --resolve \
 Repeat for the selected profiles, variants and datasets, keeping each evaluation
 in its own `<study>/<training variant>/<inference profile>/<dataset>/` directory.
 Use absolute checkpoint, input, log and output paths outside the source data.
-Execution validates the dataset format and loader, requires recorded isolation
-windows for window scoring, and rejects existing results or writes into source
-directories.
+Execution rejects existing results and writes into source directories. The
+inference dataset loader requires recorded isolation windows for window scoring.
 
 The agent prepares `manifest.json` as a small analysis index. Dataset entries
 describe the source population and list its files; jobs identify the training
