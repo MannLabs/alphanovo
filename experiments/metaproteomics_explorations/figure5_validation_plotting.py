@@ -166,10 +166,11 @@ def _candidate_recovery(output: Path, table: pd.DataFrame, folds: dict) -> dict[
             ax.text(
                 (exact_pct or 0.0) / 2, y, exact_label, fontsize=small, color=COLORS["ink"], ha="center", va="center"
             )
-            ax.text(
-                0,
-                y + 0.29,
+            ax.annotate(
                 f"{total_label} total · {total:,}/{denominator:,}",
+                xy=(0, y + 0.29),
+                xytext=(plot_settings.ticks["major"]["pad"], 0),
+                textcoords="offset points",
                 fontsize=small,
                 ha="left",
                 va="bottom",
@@ -689,7 +690,7 @@ def _spectrum(example: dict, output: Path, colors: dict) -> dict:
         ax.tick_params(labelsize=BODY_FONT_SIZE_PT, width=plot_settings.linewidths["small"], length=2, pad=1)
         for spine in ax.spines.values():
             spine.set_linewidth(plot_settings.linewidths["small"])
-        fig.text(
+        constraint = fig.text(
             0.006,
             0.065,
             "Measured fragment is a positive constraint, not a missing-peak argument.",
@@ -703,6 +704,14 @@ def _spectrum(example: dict, output: Path, colors: dict) -> dict:
             fontsize=BODY_FONT_SIZE_PT,
             va="bottom",
         )
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        gap = plot_settings.ticks["major"]["pad"] / 72 * fig.dpi
+        shift = (
+            constraint.get_window_extent(renderer).y1 + gap - ax.xaxis.label.get_window_extent(renderer).y0
+        ) / fig.bbox.height
+        (left, bottom, width, height) = ax.get_position().bounds
+        ax.set_position((left, bottom + shift, width, height - shift))
         checked = plotting._save(fig, output / "example_spectrum")
         plt.close(fig)
     return {
