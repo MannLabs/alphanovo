@@ -1,6 +1,7 @@
 """Complete configured-reference scans preserve exact coordinates and eligibility."""
 
 import json
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -62,7 +63,10 @@ def frozen_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.
     }
 
 
-@pytest.mark.parametrize("workers", [1, 3])
+@pytest.mark.parametrize(
+    "workers",
+    [1, pytest.param(3, marks=pytest.mark.skipif(len(os.sched_getaffinity(0)) < 3, reason="needs three CPUs"))],
+)
 @pytest.mark.parametrize("frozen_run", [False, True], indirect=True, ids=["queries", "empty"])
 def test_complete_reference_coordinates_and_eligibility(frozen_run: dict, workers: int) -> None:
     mapping.run(
