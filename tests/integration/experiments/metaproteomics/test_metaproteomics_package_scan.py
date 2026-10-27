@@ -9,6 +9,7 @@ from threading import Event, Thread
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import typer
 
 from experiments.metaproteomics_explorations import isobaric_taxonomy
 from experiments.metaproteomics_explorations import mapping_contract as runner
@@ -262,7 +263,7 @@ def test_matching_uniref_requires_full_header_taxonomy(prepared: Path, tmp_path:
     output = tmp_path / "scan"
     with pytest.raises(subprocess.CalledProcessError):
         shared.scan(prepared, output, workers=1, memory_gb=4, partitions=1)
-    error = capfd.readouterr().err
+    error = typer.unstyle(capfd.readouterr().err)
     assert "positive integer" in error
     assert "TaxID=0" in error
     assert not runner.read_json(output / "SCAN.json")["complete"]
