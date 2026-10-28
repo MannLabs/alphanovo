@@ -15,8 +15,6 @@ isotope_error_range: [0, 1]
 min_peptide_len: 6
 
 compute_metrics: false
-# Independent labeled MGF/HDF entries: path, dataset, species; required when scoring.
-references: null
 
 output_path: null
 save_speclib: false

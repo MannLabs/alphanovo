@@ -1,6 +1,7 @@
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 from torch.utils.data import Dataset
@@ -21,7 +22,6 @@ from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
-from alphanovo.utils.spectrum_identity import validate_spectrum_identity
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
@@ -160,11 +160,12 @@ class InMemoryDataset(BaseSpectraDataset):
     A PyTorch Dataset for handling spectral data from mass spectrometry experiments.
 
     This dataset loads and merges spectral library files, providing access to precursor
-    and fragment data for peptide spectra. The original string identity is carried
-    by ``(source_file, source_spectrum_id)`` and validated for prediction.
-    Historical HDFs use their stored ``spec_idx`` as the source identifier.
-    Items also carry a dataset row offset in ``spec_idx`` for training metric
-    ownership; source identity is always the explicit string pair.
+    and fragment data for peptide spectra. A spectrum is identified by
+    ``(source_file, spec_idx)``: ``spec_idx`` is the index the converter stored, which
+    repeats across files, and ``source_file`` is read from the file or, when a file lacks the
+    column, set to its name. Items emit their row position as ``spec_idx`` so that
+    predictions over several files stay distinguishable; ``spectrum_identity`` maps the
+    positions back.
 
     Parameters
     ----------
@@ -211,11 +212,8 @@ class InMemoryDataset(BaseSpectraDataset):
         load_isolation_windows: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
-        prediction_only: bool = False,
     ) -> None:
         super().__init__()
-        if prediction_only:
-            min_sequence_coverage, alphabet, max_length = 0.0, None, None
         self.root_dir = root_dir
         self._augmentation = augmentation
         self._precursor_mz_noise_ppm = precursor_mz_noise_ppm
@@ -236,7 +234,7 @@ class InMemoryDataset(BaseSpectraDataset):
         )
 
         self._append_isolation_window_columns(set(available_precursor_columns(files[0])), where=str(files[0]))
-        self._columns = list(dict.fromkeys([*self._columns, "source_file", "source_spectrum_id"]))
+        self._columns = list(dict.fromkeys([*self._columns, "source_file"]))
         fragment_columns = ColumnConfig.build_fragment_columns()
         accumulated_precursors, accumulated_fragments = load_speclibs(
             files,
@@ -245,12 +243,6 @@ class InMemoryDataset(BaseSpectraDataset):
             min_sequence_coverage=min_sequence_coverage,
             optional_columns=set(),
         )
-        if prediction_only:
-            validate_spectrum_identity(accumulated_precursors, where=str(root_dir), require_unique=False)
-            accumulated_precursors = accumulated_precursors.drop_duplicates(["source_file", "source_spectrum_id"])
-            accumulated_precursors = accumulated_precursors.loc[accumulated_precursors["charge"].gt(0)].reset_index(
-                drop=True
-            )
         self.speclib_flat = SpecLibFlat()
         self.speclib_flat._precursor_df = accumulated_precursors
         self.speclib_flat._fragment_df = accumulated_fragments
@@ -302,6 +294,34 @@ class InMemoryDataset(BaseSpectraDataset):
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
 
+    def spectrum_identity(self, rows: np.ndarray) -> pd.DataFrame:
+        """Return ``source_file`` and the stored ``spec_idx`` of dataset rows.
+
+        Parameters
+        ----------
+        rows : np.ndarray
+            Row positions, as items emit them in ``spec_idx``.
+
+        Returns
+        -------
+        pd.DataFrame
+            ``source_file`` and ``spec_idx`` per row, in the order of ``rows``.
+
+        Raises
+        ------
+        ValueError
+            If ``(source_file, spec_idx)`` repeats among the loaded spectra, because a
+            prediction could then not be attributed to one spectrum.
+        """
+        identity = self.speclib_flat.precursor_df[["source_file", "spec_idx"]]
+        duplicated = identity.duplicated()
+        if duplicated.any():
+            examples = identity[duplicated].head(3).to_dict("records")
+            raise ValueError(
+                f"{int(duplicated.sum())} spectra repeat their (source_file, spec_idx) identity, e.g. {examples}."
+            )
+        return identity.iloc[rows].reset_index(drop=True)
+
     def __getitem__(self, index: int) -> dict[str, Any]:
         """
         Get a single item from the dataset.
@@ -314,7 +334,7 @@ class InMemoryDataset(BaseSpectraDataset):
         Returns
         -------
         dict[str, Any]
-            Spectrum data with its original source identity.
+            Dictionary containing the requested data, with ``spec_idx`` set to ``index``.
         """
         precursor = self.speclib_flat.precursor_df.iloc[index]
 

@@ -6,14 +6,12 @@ import subprocess
 from array import array
 from pathlib import Path
 
-import pandas as pd
 from pyteomics import mgf
 from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
-from alphanovo.utils.spectrum_identity import mgf_identity, validate_spectrum_identity
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
@@ -205,8 +203,11 @@ class MGFParser(BaseSpectrumConverter):
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             params = spectrum.get("params", {})
-            identity = mgf_identity(params, file_path)
-            scan_value = identity["source_spectrum_id"]
+            scan_value = str(params.get("scans", params.get("title", spectrum_index)))
+            identity = {
+                "source_file": str(params.get("source_file", file_path.name)),
+                "source_spectrum_id": str(params.get("source_spectrum_id", scan_value)),
+            }
             scan_id = cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
             try:
@@ -253,11 +254,6 @@ class MGFParser(BaseSpectrumConverter):
                     f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
                 ) from error
 
-        validate_spectrum_identity(
-            pd.DataFrame(precursor_list, columns=["source_file", "source_spectrum_id"]),
-            where=str(file_path),
-            require_unique=False,
-        )
         cls.log_conversion_summary(file_path.name, precursor_list)
 
         output_filename = file_path.stem + ".hdf"

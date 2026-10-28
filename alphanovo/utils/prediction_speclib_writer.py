@@ -2,7 +2,7 @@
 
 Each candidate is one predicted peptide; beam search produces several candidates
 per spectrum, ranked by ``beam_rank``. Spectra are identified by
-``(source_file, source_spectrum_id)``, and candidates by that pair plus ``beam_rank``.
+``(source_file, spec_idx)``, and candidates by that pair plus ``beam_rank``.
 Matching and metric definitions come from alphabase. Observed peaks are retained
 per candidate only when a spectral-library export is requested.
 """
@@ -32,7 +32,7 @@ CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(
         max_frag_charge=2,
     )
 )
-SPECTRUM_IDENTITY = ["source_file", "source_spectrum_id"]
+SPECTRUM_IDENTITY = ["source_file", "spec_idx"]
 CANDIDATE_IDENTITY = [*SPECTRUM_IDENTITY, "beam_rank"]
 PRECURSOR_METRICS = ("pif", "sequence_coverage", "sequence_gini", "normalized_count", "mass_accuracy")
 ANNOTATION_COLUMNS = (PREDICTION_COLUMN_BAGS, *PRECURSOR_METRICS)
@@ -80,7 +80,7 @@ def attach_annotations(predictions: pd.DataFrame, annotations: pd.DataFrame) -> 
     Parameters
     ----------
     predictions : pd.DataFrame
-        Predictions with ``source_file``, ``source_spectrum_id`` and ``beam_rank``.
+        Predictions with ``source_file``, ``spec_idx`` and ``beam_rank``.
     annotations : pd.DataFrame
         Annotation table returned by ``annotate_predictions``.
 
@@ -176,7 +176,7 @@ def export_predictions_as_speclib(*, results: Results, library: SpecLibFlat, out
         acquisition defaults and duplicate observed masses are not generated.
     """
     columns = results.predictions.columns.difference(
-        [*library.precursor_df.columns, "peptide_prediction", "aa_scores", "truth", "pred_masses"]
+        [*library.precursor_df.columns, "peptide_prediction", "aa_scores", "truth"]
     )
     library._precursor_df = library.precursor_df.join(
         results.predictions.set_index(CANDIDATE_IDENTITY)[columns],

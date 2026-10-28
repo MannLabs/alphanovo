@@ -37,7 +37,6 @@ from alphanovo.peptides import format_sequence_with_mods, modification_metadata
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter, ConversionMode
-from alphanovo.utils.converters.hdf_arrow import arrow_to_hdf, hdf_to_arrow
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import (
@@ -45,6 +44,7 @@ from alphanovo.utils.converters.speclib_to_mgf import (
     process_folder,
 )
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
 # Test data paths
 TEST_DATA_DIR = here() / "tests" / "test_data" / "conversion"
