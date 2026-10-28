@@ -170,8 +170,14 @@ def test_pooled_cohort_and_independent_report_endpoints(tmp_path):
         ("pooled_standard", [_psm()], [_peptide("PEPTIDEK"), _peptide("ANQK")]),
         (
             "pooled_augmented",
-            [_psm(PARENT, 1, mapped=AN), _psm(PARENT, 2, protein=AN), _psm("PEPTIDEK", 3, mapped=AN)],
-            [_peptide(PARENT, AN), _peptide("PEPTIDEK"), _peptide("AGGQK")],
+            [
+                _psm(PARENT, 1, mapped=AN),
+                _psm(PARENT, 2, protein=AN),
+                _psm("PEPTIDEK", 3, mapped=AN),
+                _psm("SNWK", 4),
+                _psm("SGGWK", 5, protein=AN),
+            ],
+            [_peptide(PARENT, AN), _peptide("PEPTIDEK"), _peptide("AGGQK"), _peptide("SNWK"), _peptide("SGGWK", AN)],
         ),
     )
     stages = {
@@ -186,10 +192,11 @@ def test_pooled_cohort_and_independent_report_endpoints(tmp_path):
     assert bool(cohort.loc["PEPTIDEK", "reference"])
     assert "AGGQK" not in cohort.index
     endpoints = results._load(Path(outputs["pooled_endpoints"]))
-    assert endpoints["psm"]["AN+"] == {"reference": 2, "appended": 1, "total": 3}
-    assert endpoints["ambiguity_groups"]["AN+"]["total"] == 2
-    assert endpoints["ambiguity_groups"]["AN+"]["appended_only"] == 1
-    assert endpoints["ambiguity_groups"]["AN\u2212"]["total"] == 1
+    assert endpoints["psm"]["AN+"] == {"reference": 3, "appended": 2, "total": 5}
+    assert endpoints["ambiguity_groups"] == {
+        "AN+": {"reference": 2, "appended_only": 1, "total": 3},
+        "AN\u2212": {"reference": 1, "appended_only": 0, "total": 1},
+    }
 
 
 @pytest.mark.parametrize(
