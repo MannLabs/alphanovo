@@ -11,8 +11,8 @@ from torchmetrics.classification import (
 )
 
 from alphanovo.model.evaluate import get_batchable_metrics
-from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
-from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import (
     AbstractPeptideMetric,
     AminoAcidMetric,
@@ -27,7 +27,6 @@ from alphanovo.utils.metrics import (
     PeptideLevenshtein,
     PeptideRecovery,
     PrecursorMatchRate,
-    mass_peptide_match,
 )
 
 alphabet = Alphabet()

@@ -10,9 +10,16 @@ from loguru import logger
 from tqdm import tqdm
 
 from alphanovo.peptides import format_sequence_with_mods
+from alphanovo.utils.converters.labels import ConversionMode, apply_label_mode
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
-def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
+def convert_speclib_to_mgf(
+    input_hdf: Path,
+    output_mgf: Path,
+    *,
+    mode: ConversionMode = ConversionMode.LABELED,
+) -> None:
     """
     Loads a SpecLibFlat from HDF and writes it to an MGF file.
 
@@ -22,13 +29,15 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         Path to the input HDF spectral library file.
     output_mgf : Path
         Path for the output MGF file.
+    mode : ConversionMode, optional
+        Preserve complete valid labels by default, or omit all peptide
+        annotations in ``spectra-only`` mode.
 
     Notes
     -----
     Export the library's ``precursor_mz`` and ``charge`` columns and retain its
     peptide annotations. Populate ``charge`` upstream with acquisition charge;
-    search-engine assignments can differ. Benchmark-specific acquisition exports
-    are maintained in the private baseline repository.
+    search-engine assignments can differ.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()
@@ -54,22 +63,24 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
             desc="Writing MGF entries",
         ):
             pepmass = precursor["precursor_mz"]
-            charge = int(precursor["charge"])
+            charge = precursor["charge"]
             rt = precursor["rt"]
             sequence = precursor["sequence"]
             mods = precursor["mods"]
             mod_sites = precursor["mod_sites"]
             frag_start = int(precursor["flat_frag_start_idx"])
             frag_end = int(precursor["flat_frag_stop_idx"])
-            spec_idx = precursor["spec_idx"]
+            spec_idx = (
+                precursor["source_spectrum_id"] if "source_spectrum_id" in precursor else str(precursor["spec_idx"])
+            )
             source_file = precursor.get("source_file", input_hdf.name)
-            title = precursor.get("spectrum_title", f"Index={spec_idx},SourceFile={input_hdf.stem}")
+            title = precursor["spectrum_title"] if "spectrum_title" in precursor else str(spec_idx)
 
             fragments = fragment_df.iloc[frag_start:frag_end]
 
             outfile.write("BEGIN IONS\n")
             outfile.write(f"TITLE={title}\nSCANS={spec_idx}\n")
-            outfile.write(f"SOURCE_FILE={source_file}\n")
+            outfile.write(f"SOURCE_FILE={source_file}\nSOURCE_SPECTRUM_ID={spec_idx}\n")
             outfile.write(f"PEPMASS={pepmass}\n")
             if pd.notna(charge) and charge > 0:
                 outfile.write(f"CHARGE={int(charge)}+\n")

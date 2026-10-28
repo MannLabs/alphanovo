@@ -11,6 +11,7 @@ from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
+from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
@@ -171,8 +172,7 @@ class MzMLParser(BaseSpectrumConverter):
         file_path: Path,
         output_folder: Path,
         *,
-        reference_labels: bool = False,
-        require_labels: bool = False,
+        mode: ConversionMode = ConversionMode.LABELED,
     ) -> int:
         """Process a single mzML file and save the result.
 
@@ -182,10 +182,9 @@ class MzMLParser(BaseSpectrumConverter):
             Path to the mzML file
         output_folder : Path
             The folder to save the output files
-        reference_labels : bool
-            Preserve valid reference chemistry independently of the model vocabulary.
-        require_labels : bool
-            Exclude empty labels when preparing supervised model data. The default retains spectra.
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
 
         Returns
         -------
@@ -194,14 +193,13 @@ class MzMLParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Invalid or unsupported peptide labels emit a warning with the reason; their
-        spectra are retained with empty label fields unless ``require_labels`` is enabled.
+        Invalid spectrum data stops conversion before writing the output file in either
+        mode. Labeled conversion also stops on missing or invalid peptide labels.
         """
         mode = ConversionMode(mode)
         precursor_list = []
         fragment_mz = array("d")
         fragment_intensity = array("d")
-        spectrum_count_ms2 = 0
 
         logger.info(f"Processing {file_path.name}...")
 
@@ -209,15 +207,21 @@ class MzMLParser(BaseSpectrumConverter):
             for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
                 if spectrum.get("ms level", None) != 2:
                     continue
-                spectrum_count_ms2 += 1
-                label = cls.label_columns(spectrum.get("seq"), reference_labels=reference_labels)
-                if require_labels and not label["sequence"]:
-                    continue
+                sequence = spectrum.get("seq")
+                spectrum_id = spectrum.get("id", spectrum_index)
+                try:
+                    label = cls.label_columns(sequence, mode=mode)
+                except ValueError as error:
+                    raise ValueError(
+                        f"Invalid peptide label {sequence!r} in {file_path}, spectrum {spectrum_id!r} "
+                        f"(index {spectrum_index}): {error}"
+                    ) from error
 
                 try:
                     precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)
 
                     precursor_data["source_file"] = file_path.name
+                    precursor_data["source_spectrum_id"] = str(spectrum["id"])
 
                     mz_array = spectrum.get("m/z array", [])
                     intensity_array = spectrum.get("intensity array", [])
@@ -239,11 +243,12 @@ class MzMLParser(BaseSpectrumConverter):
 
                     precursor_list.append(precursor_data)
 
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"Error processing spectrum {spectrum_index} in {file_path.name}: {e}")
-                    continue
+                except (KeyError, IndexError, TypeError, ValueError) as error:
+                    raise ValueError(
+                        f"Invalid spectrum {spectrum_id!r} (index {spectrum_index}) in {file_path}: {error}"
+                    ) from error
 
-        cls.log_conversion_summary(file_path.name, spectrum_count_ms2, precursor_list)
+        cls.log_conversion_summary(file_path.name, precursor_list)
         logger.info(
             "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
             file_path.name,

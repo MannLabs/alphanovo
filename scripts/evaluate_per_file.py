@@ -5,8 +5,8 @@ row for the pool. This script evaluates each file separately so that every input
 metrics row.
 
 The model is loaded once and reused across files; only the data module is rebuilt per file. Metrics
-come from ``_compute_dataset_metrics``, i.e. exactly the ``alphanovo.utils.metrics`` set that
-``inference.py`` reports, computed on beam rank 0.
+use the same reference loading, original-identity alignment and mass functions as
+``inference.py``. Each labeled input file supplies its own independent reference cohort.
 
 Usage
 -----
@@ -103,6 +103,7 @@ def main(
 
     rows: list[dict] = []
     for index, path in enumerate(paths, start=1):
+        config.inference.references = [{"path": str(path.resolve()), "dataset": "per_file", "species": path.stem}]
         tic = time.time()
         result = controller.evaluate_prepared([path], name=path.stem)
         if result is None or result.metrics is None:

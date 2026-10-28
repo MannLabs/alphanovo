@@ -228,10 +228,9 @@ class DeNovoDataModule(pl.LightningDataModule):
             self.test_paths is not None and self.test_dataset is None
         ):
             logger.trace("Creating test/predict dataset")
-            test_kwargs: dict[str, Any] = {
-                "load_isolation_windows": self.precursor_match_mode == "window",
-                "skip_unavailable_charge": True,
-            }
+            test_kwargs: dict[str, Any] = {"load_isolation_windows": self.precursor_match_mode == "window"}
+            if stage == "predict":
+                test_kwargs.update(min_sequence_coverage=0.0, alphabet=None, max_length=None, prediction_only=True)
             if self.dataset_type == "streaming":
                 test_kwargs["shuffle"] = self.shuffle_val
             self.test_dataset = make_dataset_fn(self.test_paths, **test_kwargs)
@@ -369,7 +368,12 @@ class DeNovoDataModule(pl.LightningDataModule):
         return DataLoader(
             self.test_dataset,
             batch_size=self.eval_batch_size,
-            collate_fn=self.collate_fn,
+            collate_fn=Collator(
+                self.alphabet,
+                include_rt=self.collate_fn.include_rt,
+                include_context=self.collate_fn.include_context,
+                tokenize_targets=False,
+            ),
             pin_memory=True,
             num_workers=num_workers,
             persistent_workers=num_workers > 0,

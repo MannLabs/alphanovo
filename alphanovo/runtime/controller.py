@@ -8,7 +8,6 @@ from datetime import timedelta
 from pathlib import Path
 
 import lightning.pytorch as pl
-import pandas as pd
 import torch
 from lightning.pytorch.callbacks import LearningRateMonitor
 from lightning.pytorch.plugins.environments import SLURMEnvironment
@@ -16,13 +15,12 @@ from loguru import logger
 from omegaconf import DictConfig
 
 from alphanovo.dataset.arrow_dataset import read_hf_split_num_examples
-from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.model.distributed import gather_all_predictions, log_rank_zero
 from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
-from alphanovo.utils.data import Results
+from alphanovo.utils.data import Results, write_predictions
 
 
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
@@ -354,9 +352,8 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
-        This method requires annotated data (ground truth peptide sequences) to compute
-        performance metrics. Use `predict()` instead for unannotated data where no
-        ground truth is available.
+        When ``inference.compute_metrics`` is set, configured reference files
+        supply labels independently of prediction inputs and the checkpoint alphabet.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the
@@ -367,7 +364,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         ----------
         peak_path : iterable of str or Path
             The path with MS data files for predicting peptide sequences.
-            The data must include ground truth peptide sequence annotations.
+            Labels on prediction inputs are retained and ignored during generation.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
 
@@ -376,7 +373,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Results | None
             On rank 0, an object containing:
             - metrics: Dictionary of performance metrics (precision, recall, etc.)
-            - predictions: DataFrame with predicted sequences and ground truth
+            - predictions: DataFrame with predicted sequences and exact residue masses
             - name: The name provided or None
             - runtime: Time taken for prediction
             Returns ``None`` on non-rank-0 processes in distributed settings.
@@ -416,13 +413,13 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         Returns
         -------
         Results | None
-            Metrics (when ground truth is present and ``inference.compute_metrics``
-            is set), predictions, name, and runtime on rank 0; ``None`` on
+            Metrics from configured references when ``inference.compute_metrics``
+            is set, predictions, name, and runtime on rank 0; ``None`` on
             non-rank-0 processes in distributed settings.
         """
         self.initialize_data_module(test_paths=peak_path)
 
-        self.datamodule.setup(stage="test")
+        self.datamodule.setup(stage="predict")
         tic = time.time()
         predictions = self.trainer.predict(self.model, self.datamodule)
         toc = time.time()
@@ -431,10 +428,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         if not predictions:
             return None
 
-        predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
+        predictions_df = self._process_predictions(predictions)
 
         metrics = None
-        if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
+        if self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
         return Results(
             metrics=metrics,
@@ -468,32 +465,14 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         """
         self.prepare_inference()
         self.initialize_data_module(test_paths=peak_path)
-        self.datamodule.setup(stage="test")
+        self.datamodule.setup(stage="predict")
         predictions = self.trainer.predict(self.model, self.datamodule)
 
         # Gather from all DDP ranks; see comment in evaluate().
         predictions = gather_all_predictions(predictions)
         if predictions:
-            predictions_df = self._restore_spectrum_identity(self._process_predictions(predictions))
-            predictions_df.to_csv(output, index=False)
-
-    def _restore_spectrum_identity(self, predictions_df: pd.DataFrame) -> pd.DataFrame:
-        """Replace the row positions in ``spec_idx`` by the stored spectrum identity.
-
-        ``InMemoryDataset`` items carry their row position as ``spec_idx`` so that spectra
-        from several files stay distinguishable through prediction gathering and
-        deduplication. The predictions get the ``source_file`` and ``spec_idx`` the
-        converter stored; streaming datasets already emit a unique ``spec_idx``.
-        """
-        dataset = self.datamodule.test_dataset
-        if not isinstance(dataset, InMemoryDataset):
-            return predictions_df
-        identity = dataset.spectrum_identity(predictions_df["spec_idx"].to_numpy())
-        predictions_df["spec_idx"] = identity["spec_idx"].to_numpy()
-        predictions_df.insert(
-            predictions_df.columns.get_loc("spec_idx"), "source_file", identity["source_file"].to_numpy()
-        )
-        return predictions_df
+            predictions_df = self._process_predictions(predictions)
+            write_predictions(predictions_df, Path(output))
 
     def release_inference_data(self) -> None:
         """Drop the current data module and rebuild the inference trainer.

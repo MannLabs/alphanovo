@@ -76,26 +76,64 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
 
 TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
 
-## Model labels
+## Model labels and original identities
 
-Prepare separate inputs with the MGF/mzML converters:
+Conversion preserves valid labels for every spectrum by default.
+`--mode spectra-only` supports raw acquisition intermediates. Benchmark files always use labeled conversion. Labeled conversion
+preserves chemistry independently of the model vocabulary. Invalid spectrum data
+fails in either mode; missing or invalid labels fail in labeled mode with the
+source file, original spectrum identity and emitted text.
 
-- Default conversion retains every valid spectrum and clears labels that fail
-  chemistry parsing or standard alphabet encoding. Use this output for prediction.
-- `--require-labels` excludes empty or unsupported labels. Use this output for
-  training, validation, and test.
+Prepare checkpoint-encodable training targets separately:
 
-Dataset backends trust these prepared inputs and apply configured decoder-length
-and sequence-coverage filters. Existing HDF and Arrow datasets require reconversion
-to adopt this label policy.
+```bash
+uv run python scripts/preprocessing/prepare_training_labels.py \
+  references.hdf outputs/training.hdf --source-definitions source_tokens.json
+```
 
-Native metrics use compatible, nonempty labels. Full-reference benchmark scoring
-uses separately prepared references with `reference_labels=True`, preserving
-valid chemistry independently of the model vocabulary.
+Numeric training annotations need an explicit source-definition mapping to
+checkpoint annotation names. Unsupported targets go to `.excluded.csv` with
+their original identities and encoding reason. Named training datasets keep
+their existing encoding. Training length and coverage selection remain training
+operations.
+
+Prediction accepts the complete labeled MGF/HDF cohort. Its dataset and collator
+bypass target tokenization, target length and target coverage filtering. Labels
+therefore do not affect generation. Acquisition charge remains measured; an
+unavailable charge yields no native prediction and remains a scoring abstention.
+
+`source_file` and `source_spectrum_id` identify spectra throughout conversion,
+collation, both decoders, beams, distributed gathering and export. They remain
+strings, including sparse scan numbers, leading zeros and opaque titles. The
+pair identifies one prediction; references may retain distinct labels for that spectrum. Internal dataset offsets serve tensor and
+training bookkeeping; they do not restore or replace original identities.
+
+The shared annotation parser preserves repeated tags, sites and literal decimal
+precision. Generic numeric deltas are literal. Named and UniMod annotations
+resolve through catalogue metadata and aliases. Native predictions first decode
+with their producer vocabulary, whose explicit token masses can differ from a
+rounded emitted spelling. AlphaNovo writes exact `pred_masses` from the producing
+model into its prediction CSV, with null masses for unresolved emitted residues.
+Private baseline adapters retain native syntax and model mass definitions.
+
+Runtime evaluation uses the same file alignment and mass metrics as benchmark
+scoring. Set `inference.compute_metrics=true` and configure `inference.references`:
+
+```yaml
+references:
+  - path: data/evaluation.hdf
+    dataset: benchmark
+    species: human
+```
+
+Benchmark scoring reads the same labeled inputs and derives reference masses
+and I/L-normalized backbone groups internally. Missing predictions retain the
+full reference denominator. Token equivalence (`1e-6 Da`), instrument equivalence
+(`0.02 Da`) and the existing benchmark matching thresholds remain separate.
 
 ## Validation
 
-Before use, verify:
+Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; each prediction has a unique original `(source_file, source_spectrum_id)` pair; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.
 
 - Zero validation overlap with every training corpus after trimming, uppercasing and I/L normalization.
 - Globally unique validation `spec_idx` across species.

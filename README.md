@@ -50,8 +50,9 @@ uv run python scripts/inference.py \
 ```
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
-beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
-`spec_idx` identify the spectrum as the converter stored them, `sequence_with_bags` marks
+beam search yields several candidates per spectrum, ranked by `beam_rank`.
+The `pred_masses` column records exact residue masses from the producing model. `source_file` and
+`source_spectrum_id` identify the original spectrum as strings, `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
@@ -89,6 +90,18 @@ uv run python scripts/evaluate_per_file.py \
 For constrained decoding, use `--override model.prediction_method=constrained`
 and `--override model.n_beams=5`. Hardware and resource overrides
 are described in the [workflow guide](experiments/README.md).
+
+## Spectrum conversion
+
+Convert MGF or mzML files to HDF spectral libraries, or export a library to MGF:
+
+```bash
+uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
+uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/
+uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
+```
+
+Benchmark MGF/HDF/Arrow files retain complete labels. Raw acquisition conversion may use `--mode spectra-only` before reference labels are available. Invalid spectrum data fails in either mode; training token selection runs separately with `scripts/preprocessing/prepare_training_labels.py`.
 
 ## Tests
 

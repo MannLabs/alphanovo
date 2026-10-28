@@ -6,12 +6,14 @@ import subprocess
 from array import array
 from pathlib import Path
 
-from loguru import logger
+import pandas as pd
 from pyteomics import mgf
 from tqdm import tqdm
 
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
+from alphanovo.utils.converters.labels import ConversionMode
+from alphanovo.utils.spectrum_identity import mgf_identity, validate_spectrum_identity
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_values
 
 
@@ -162,8 +164,7 @@ class MGFParser(BaseSpectrumConverter):
         file_path: Path,
         output_folder: Path,
         *,
-        reference_labels: bool = False,
-        require_labels: bool = False,
+        mode: ConversionMode = ConversionMode.LABELED,
     ) -> int:
         """
         Process a single MGF file and save the result.
@@ -174,10 +175,9 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
-        reference_labels : bool
-            Preserve valid reference chemistry independently of the model vocabulary.
-        require_labels : bool
-            Exclude empty labels when preparing supervised model data. The default retains spectra.
+        mode : ConversionMode, optional
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
+            reference chemistry for every spectrum, independently of the model vocabulary.
 
         Returns
         -------
@@ -186,8 +186,8 @@ class MGFParser(BaseSpectrumConverter):
 
         Notes
         -----
-        Invalid or unsupported peptide labels emit a warning with the reason; their
-        spectra are retained with empty label fields unless ``require_labels`` is enabled.
+        Invalid spectrum data stops conversion before writing the output file in either
+        mode. Labeled conversion also stops on missing or invalid peptide labels.
 
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``
@@ -205,9 +205,17 @@ class MGFParser(BaseSpectrumConverter):
             tqdm(spectra_iterator, total=total_spectra, desc=f"Processing {file_path.name}")
         ):
             params = spectrum.get("params", {})
-            label = cls.label_columns(params.get("seq"), reference_labels=reference_labels)
-            if require_labels and not label["sequence"]:
-                continue
+            identity = mgf_identity(params, file_path)
+            scan_value = identity["source_spectrum_id"]
+            scan_id = cls._parse_scan_number(scan_value, spectrum_index)
+            sequence = params.get("seq")
+            try:
+                label = cls.label_columns(sequence, mode=mode)
+            except ValueError as error:
+                raise ValueError(
+                    f"Invalid peptide label {sequence!r} in {file_path}, spectrum {scan_id} "
+                    f"(index {spectrum_index}): {error}"
+                ) from error
 
             try:
                 isolation_window = cls._extract_isolation_window_info(params)
@@ -215,9 +223,6 @@ class MGFParser(BaseSpectrumConverter):
                 charge = cls._extract_charge(params)
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
-                scan_value = str(params.get("scans", params.get("title", "")))
-                scan_id = cls._parse_scan_number(scan_value, spectrum_index)
-
                 mz_array = spectrum.get("m/z array", [])
                 intensity_array = spectrum.get("intensity array", [])
                 cls.validate_spectrum_arrays(mz_array, intensity_array)
@@ -234,7 +239,7 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
-                    "source_file": str(params.get("source_file", file_path.name)),
+                    **identity,
                     "spectrum_title": str(params.get("title", scan_value)),
                     **isolation_window,
                 }
@@ -243,11 +248,17 @@ class MGFParser(BaseSpectrumConverter):
 
                 precursor_list.append(precursor_data)
 
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"Error processing spectrum {spectrum_index} in {file_path.name}: {e}")
-                continue
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                raise ValueError(
+                    f"Invalid spectrum {scan_id} (index {spectrum_index}) in {file_path}: {error}"
+                ) from error
 
-        cls.log_conversion_summary(file_path.name, total_spectra, precursor_list)
+        validate_spectrum_identity(
+            pd.DataFrame(precursor_list, columns=["source_file", "source_spectrum_id"]),
+            where=str(file_path),
+            require_unique=False,
+        )
+        cls.log_conversion_summary(file_path.name, precursor_list)
 
         output_filename = file_path.stem + ".hdf"
         cls.save_results(

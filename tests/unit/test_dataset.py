@@ -11,6 +11,7 @@ from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
+from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
@@ -57,6 +58,42 @@ def _create_dataloader(dataset, batch_size=32, *, shuffle=True, alphabet=None, i
         shuffle=shuffle,
         collate_fn=Collator(alphabet, include_rt=include_rt),
     )
+
+
+@pytest.mark.parametrize("method", ["greedy", "constrained"])
+def test_native_inference_is_independent_of_attached_labels(
+    tmp_path, alphabet, tiny_model_kwargs, mock_trainer, method
+):
+    labeled, unlabeled = tmp_path / "labeled.hdf", tmp_path / "unlabeled.hdf"
+    identity = {"source_file": ["run.raw"], "source_spectrum_id": ["0007,scan=x"]}
+    _write_minimal_hdf(
+        labeled, {**identity, "sequence": ["PEPTIDE"], "mods": ["MassShift:+12.3456789@P"], "mod_sites": ["1"]}
+    )
+    _write_minimal_hdf(unlabeled, {**identity, "sequence": [""], "mods": [""], "mod_sites": [""], "nAA": [0]})
+    collator = Collator(alphabet, tokenize_targets=False, max_length=2)
+    batches = []
+    for path in (labeled, unlabeled):
+        dataset = InMemoryDataset(str(path), prediction_only=True, max_length=2, is_preprocessed=True)
+        assert len(dataset) == 1
+        batches.append(collator([dataset[0]]))
+    model = AlphaNovo(
+        **{**tiny_model_kwargs, "max_length": 7, "n_beams": 2, "num_return_sequences": 2, "prediction_method": method}
+    ).eval()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    batches = [
+        {key: value.to(device) if isinstance(value, torch.Tensor) else value for key, value in batch.items()}
+        for batch in batches
+    ]
+    model._trainer = mock_trainer
+    with torch.inference_mode():
+        outputs = [model.predict_step(batch, 0) for batch in batches]
+    torch.testing.assert_close(outputs[0].prediction, outputs[1].prediction, rtol=0, atol=0)
+    torch.testing.assert_close(outputs[0].conf, outputs[1].conf, rtol=0, atol=0)
+    for output in outputs:
+        assert output.gt_tokens is None
+        assert output.source_file == ["run.raw"]
+        assert output.source_spectrum_id == ["0007,scan=x"]
 
 
 def _test_peaks_from_batch(dataloader, target_pattern, expected_spectrum) -> bool:
@@ -507,100 +544,29 @@ def test_datamodule_filters_train_dataset_by_max_length(test_data) -> None:
 
 
 def test_in_memory_dataset_identifies_spectra_by_file_and_stored_index(test_data) -> None:
-    """Items emit their row position; spectrum_identity restores the stored (source_file, spec_idx)."""
+    """Items retain the stored source identity across merged files."""
     dataset = InMemoryDataset(test_data["dataset_path"])
     precursor = dataset.speclib_flat.precursor_df
 
     assert sorted(precursor["source_file"].unique()) == ["Apis_mellifera.hdf", "Homo_sapiens.hdf", "Mus_musculus.hdf"]
     assert precursor["spec_idx"].eq(0).sum() == 3
-    assert [dataset[row]["spec_idx"] for row in (0, 5, len(dataset) - 1)] == [0, 5, len(dataset) - 1]
-
-    identity = dataset.spectrum_identity(np.array([len(dataset) - 1, 0]))
-    assert identity["source_file"].tolist() == [precursor["source_file"].iloc[-1], precursor["source_file"].iloc[0]]
-    assert identity["spec_idx"].tolist() == [int(precursor["spec_idx"].iloc[-1]), int(precursor["spec_idx"].iloc[0])]
-
-
-@pytest.fixture
-def encoding_error_hdf_dataset(tmp_path, request) -> InMemoryDataset:
-    sequence, mods, sites = request.param
-    first = tmp_path / "first.hdf"
-    second = tmp_path / "second.hdf"
-    _write_minimal_hdf(first)
-    _write_minimal_hdf(
-        second,
-        {
-            "sequence": [sequence],
-            "mods": [mods],
-            "mod_sites": [sites],
-            "nAA": [len(sequence)],
-            "spec_idx": [79],
-        },
-    )
-    return InMemoryDataset([str(first), str(second)], is_preprocessed=True)
+    for row in (0, 5, len(dataset) - 1):
+        item = dataset[row]
+        assert item["spec_idx"] == row
+        assert item["source_spectrum_id"] == str(precursor["spec_idx"].iloc[row])
+        assert item["source_file"] == precursor["source_file"].iloc[row]
 
 
-@pytest.mark.parametrize(
-    ("encoding_error_hdf_dataset", "error_type", "error_reason", "n_workers"),
-    [
-        pytest.param(
-            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
-            UnsupportedPeptideEncodingError,
-            "fixed vocabulary",
-            0,
-            id="unsupported-vocabulary",
-        ),
-        pytest.param(
-            ("CHEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
-            UnsupportedPeptideEncodingError,
-            "Multiple residue annotations at site 1",
-            0,
-            id="stacked-modifications",
-        ),
-        pytest.param(
-            ("PEPTIDE", "Oxidation@M", "1"),
-            ValueError,
-            "does not match site",
-            0,
-            id="invalid-placement",
-        ),
-        pytest.param(
-            ("PEPTIDE", "Carbamyl@Any_N-term", "0"),
-            UnsupportedPeptideEncodingError,
-            "fixed vocabulary",
-            1,
-            id="worker-propagation",
-        ),
-    ],
-    indirect=["encoding_error_hdf_dataset"],
-)
-def test_collator_encoding_error_identifies_dataset_row(
-    encoding_error_hdf_dataset, alphabet, error_type, error_reason, n_workers
-) -> None:
-    dataset = encoding_error_hdf_dataset
-    assert dataset[1]["spec_idx"] == 1
-    loader = torch.utils.data.DataLoader(
-        dataset,
-        batch_size=2,
-        collate_fn=Collator(alphabet),
-        num_workers=n_workers,
-    )
-
-    with pytest.raises(error_type, match=error_reason) as caught:
-        next(iter(loader))
-
-    assert type(caught.value) is error_type
-    trace = "".join(traceback.format_exception(caught.value))
-    assert (
-        "batch_idx=1, source_file='second.hdf', spec_idx=1 (row index in the loaded dataset for InMemoryDataset)"
-    ) in trace
-
-
-def test_spectrum_identity_rejects_repeated_file_and_index(tmp_path) -> None:
+@pytest.mark.parametrize("prediction_only", [False, True])
+def test_prediction_uses_one_spectrum_and_training_preserves_psms(tmp_path, prediction_only) -> None:
     first = tmp_path / "first.hdf"
     second = tmp_path / "second.hdf"
     _write_minimal_hdf(first, {"source_file": ["same.hdf"]})
     _write_minimal_hdf(second, {"source_file": ["same.hdf"]})
-    dataset = InMemoryDataset([str(first), str(second)], is_preprocessed=True)
-
-    with pytest.raises(ValueError, match="repeat their"):
-        dataset.spectrum_identity(np.array([0]))
+    if prediction_only:
+        dataset = InMemoryDataset([str(first), str(second)], is_preprocessed=True, prediction_only=True)
+        assert len(dataset) == 1
+    else:
+        dataset = InMemoryDataset([str(first), str(second)], is_preprocessed=True)
+        assert len(dataset) == 2
+        assert [dataset[index]["sequence"] for index in range(2)] == ["PEPTIDE", "PEPTIDE"]

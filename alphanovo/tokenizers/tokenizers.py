@@ -5,17 +5,17 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+import math
 from collections.abc import Sequence
 from itertools import takewhile
 from typing import ClassVar, cast
 
-import numpy as np
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
-from alphanovo.peptides.annotations import _modification_from_alphabase, peptide_annotations
+from alphanovo.peptides.annotations import Modification, _modification_from_alphabase, peptide_annotations
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
 
 
@@ -80,7 +80,7 @@ class Alphabet:
         self.mass_equivalences_idx = {
             self.tok_to_idx[orig]: self.tok_to_idx[equiv] for orig, equiv in mass_equivalences.items()
         }
-        self.smiles_equivalences = smiles_equivalences
+        self.smiles_equivalences = dict(smiles_equivalences)
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
@@ -88,7 +88,11 @@ class Alphabet:
         self.modification_sites = {
             idx: parsed_modifications[token] for idx, token in self.idx_to_tok.items() if token in parsed_modifications
         }
-        self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx, self.modification_sites)
+        self.mod_to_unmod_idx = {
+            idx: self.tok_to_idx[modification.residue]
+            for idx, modification in self.modification_sites.items()
+            if modification.residue is not None
+        }
         self.modification_indices = torch.tensor(list(self.modification_sites))
         self.unmapped_modification_indices = {
             idx for idx in self.modification_indices.tolist() if idx not in self.mod_to_unmod_idx
@@ -111,10 +115,6 @@ class Alphabet:
             ],
             dtype=torch.long,
         )
-        self.modification_sites = {
-            self.tok_to_idx[token]: _modification_from_alphabase(token.strip("[]"), delta)
-            for token, delta in modifications.items()
-        }
 
     @staticmethod
     def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
@@ -141,50 +141,6 @@ class Alphabet:
         return tokens
 
     @staticmethod
-    def _update_masses_dict(
-        masses_dict: dict[str, float], modifications: dict[str, Modification], amino_acids: list[str]
-    ) -> dict[str, float]:
-        """Update masses dictionary with modification masses.
-
-        Parameters
-        ----------
-        masses_dict : dict[str, float]
-            Dictionary mapping amino acids to their masses.
-        modifications : dict[str, Modification]
-            Parsed modification tokens with their mass deltas and placements.
-        amino_acids : list[str]
-            List of amino acid tokens.
-
-        Returns
-        -------
-        dict[str, float]
-            Updated masses dictionary with modification masses.
-
-        Raises
-        ------
-        ValueError
-            If amino_acids is empty or if a modification references an unknown amino acid.
-        """
-        if not amino_acids:
-            raise ValueError("amino_acids is empty or not properly initialized")
-
-        # Residue tokens precede standalone modifications when choosing mass-equivalent representatives.
-        for token, modification in modifications.items():
-            if modification.residue is None:
-                continue
-            if modification.residue not in masses_dict:
-                raise ValueError(f"Modification {token} references unknown amino acid {modification.residue}")
-            masses_dict[token] = modification.mass_shift + masses_dict[modification.residue]
-        masses_dict.update(
-            {
-                token: float(modification.mass_shift)
-                for token, modification in modifications.items()
-                if modification.residue is None
-            }
-        )
-        return masses_dict
-
-    @staticmethod
     def _generate_masses(amino_acids: list[str], modifications: dict[str, Modification]) -> dict[str, float]:
         """Generate token masses from amino-acid constants and modification deltas.
 
@@ -203,9 +159,30 @@ class Alphabet:
         -------
         dict[str, float]
             Complete dictionary mapping all tokens to their masses.
+
+        Raises
+        ------
+        ValueError
+            If amino_acids is empty or a modification references an unknown amino acid.
         """
+        if not amino_acids:
+            raise ValueError("amino_acids is empty or not properly initialized")
+
         masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
-        masses_dict = Alphabet._update_masses_dict(masses_dict, modifications, amino_acids)
+        # Residue tokens precede standalone modifications when choosing mass-equivalent representatives.
+        for token, modification in modifications.items():
+            if modification.residue is None:
+                continue
+            if modification.residue not in masses_dict:
+                raise ValueError(f"Modification {token} references unknown amino acid {modification.residue}")
+            masses_dict[token] = modification.mass_shift + masses_dict[modification.residue]
+        masses_dict.update(
+            {
+                token: float(modification.mass_shift)
+                for token, modification in modifications.items()
+                if modification.residue is None
+            }
+        )
         # Add special tokens with mass 0
         for token in Alphabet.SPECIAL_TOKENS:
             masses_dict[token] = 0.0
@@ -307,19 +284,6 @@ class Alphabet:
             if i not in idx_to_tok:
                 idx_to_tok[i] = tok
         return idx_to_tok
-
-    @staticmethod
-    def _create_mod_to_unmod_idx(
-        tok_to_idx: dict[str, int], modification_sites: dict[int, Modification]
-    ) -> dict[int, int]:
-        """
-        Create a mapping from modified tokens to their unmodified counterparts.
-        """
-        return {
-            idx: tok_to_idx[modification.residue]
-            for idx, modification in modification_sites.items()
-            if modification.residue is not None
-        }
 
     def _create_idx_to_mass(self, masses: dict[str, float]) -> dict[int, float]:
         idx_to_mass = {}
@@ -797,18 +761,9 @@ class Alphabet:
         return sequence_masses
 
     def residue_mass_rows(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
-        """Resolve emitted tokens to residue masses, folding terminal shifts.
+        """Return residue masses with terminal shifts folded into adjacent residues.
 
-        Parameters
-        ----------
-        token_sequences : torch.Tensor | list[torch.Tensor]
-            Canonical token rows. Token masses retain their existing precision.
-
-        Returns
-        -------
-        list[list[float]]
-            Per-residue masses; unresolved emitted tokens occupy NaN positions.
-            Empty emissions have no residue masses.
+        Unresolved tokens retain NaN positions; empty emissions return empty lists.
         """
         return [self.get_residue_masses(self._strip_special_tokens(row.tolist())) for row in token_sequences]
 

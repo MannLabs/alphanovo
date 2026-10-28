@@ -105,11 +105,13 @@ class Collator:
         include_rt: bool = False,
         include_context: bool = False,
         max_length: int | None = None,
+        tokenize_targets: bool = True,
     ) -> None:
         self.alphabet = alphabet
         self.include_rt = include_rt
         self.include_context = include_context
         self.max_length = max_length
+        self.tokenize_targets = tokenize_targets
         self.batch_converter = BatchConverter(alphabet)
 
     @staticmethod
@@ -244,8 +246,10 @@ class Collator:
             precursor_features.append(rt_norm)
 
         precursors = torch.stack(precursor_features, dim=-1)
-        _sequences, tokenized_sequence = self.batch_converter.process_batch(cast("PeptideBatch", precursor_fields))
-        self._validate_target_length(tokenized_sequence)
+        tokenized_sequence = None
+        if self.tokenize_targets:
+            _sequences, tokenized_sequence = self.batch_converter.process_batch(precursor_fields)
+            self._validate_target_length(tokenized_sequence)
 
         result: dict[str, Any] = {
             "spectra": mzs_intensities,
@@ -253,6 +257,9 @@ class Collator:
             "gt_tokens": tokenized_sequence,
             "spec_idx": precursor_fields["spec_idx"].long(),
         }
+        for name in ("source_file", "source_spectrum_id"):
+            if name in precursor_fields:
+                result[name] = precursor_fields[name]
         if spectra.peak_features is not None:
             result["peak_features"] = pad_sequence(spectra.peak_features, batch_first=True)
 

@@ -112,7 +112,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         load_isolation_windows: bool = False,  # only needed at inference
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
-        skip_unavailable_charge: bool = False,
+        prediction_only: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -121,8 +121,11 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._enable_peak_features = enable_peak_features
         self._load_isolation_windows = load_isolation_windows
         self._alphabet = alphabet
+        if prediction_only:
+            min_sequence_coverage, alphabet, max_length = 0.0, None, None
+        self._prediction_only = prediction_only
         self._max_length = max_length
-        self._skip_unavailable_charge = skip_unavailable_charge
+        self._alphabet = alphabet
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
         self._preprocessing = preprocessing
@@ -151,6 +154,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
             include_fragment_indices=False,
         )
 
+        if prediction_only:
+            self._columns = list(dict.fromkeys([*self._columns, "source_file", "source_spectrum_id"]))
         self._validate_schema()
 
     def _validate_schema(self) -> None:
@@ -201,6 +206,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         spectrum_count_skipped_charge = 0
         try:
             for row in iterable:
+                if self._prediction_only and row["charge"] <= 0:
+                    continue
                 if (
                     self._min_sequence_coverage > 0
                     and row[ColumnConfig.sequence_coverage_col] < self._min_sequence_coverage
