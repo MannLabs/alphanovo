@@ -6,7 +6,7 @@ replicate diagrams, bar-label room and the taxonomy wheel) is redrawn at every p
 """
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -687,10 +687,37 @@ def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
     return labelled
 
 
+def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) -> Legend:
+    """Key bar series inside the top of an axes, one legend gap right of its y axis.
+
+    Parameters
+    ----------
+    ax : Axes
+        Bar chart to key.
+    entries : sequence of tuple of (str, str)
+        Label and colour of each series.
+    ncols : int, optional
+        Entries per row; all entries share one row by default.
+
+    Returns
+    -------
+    Legend
+        The key, anchored at the upper left of the axes.
+    """
+    handles = [Patch(facecolor=color, label=label) for label, color in entries]
+    return ax.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(0, 1),
+        bbox_transform=layout.key_transform(ax),
+        ncols=len(handles) if ncols is None else ncols,
+        **COMPACT,
+    )
+
+
 def _yield_key(ax: Axes) -> Legend:
     """Key the yield sources inside the top of the PSM axes."""
-    handles = [Patch(facecolor=MUTED, label="reference"), Patch(facecolor=BLUE, label="AlphaNovo")]
-    return ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(0, 1), ncols=len(handles), **COMPACT)
+    return key(ax, (("reference", MUTED), ("AlphaNovo", BLUE)))
 
 
 def reserve_key(ax: Axes, key: Legend, rows: int) -> None:

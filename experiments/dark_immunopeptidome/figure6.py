@@ -75,8 +75,7 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
     ax.legend(
         loc="upper left",
         bbox_to_anchor=(0, 1),
-        bbox_transform=ax.transAxes
-        + ScaledTranslation(layout.LEGEND_GAP_PT / PT_PER_INCH, 0, ax.figure.dpi_scale_trans),
+        bbox_transform=layout.key_transform(ax),
         **plot_settings.legend["compact"],
     )
 
