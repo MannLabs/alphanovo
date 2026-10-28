@@ -18,7 +18,7 @@ from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
 from matplotlib.text import Text
 from matplotlib.textpath import text_to_path
-from matplotlib.transforms import Bbox, Transform
+from matplotlib.transforms import Bbox, ScaledTranslation, Transform
 
 from alphanovo.utils.figures.defaults import MAX_FONT_PT, MIN_FONT_PT, plot_settings
 from alphanovo.utils.figures.units import PT_PER_INCH
@@ -183,7 +183,7 @@ def extent_pt(fig: Figure, artists: Sequence[Artist]) -> tuple[float, float, flo
 
 
 def decorations_pt(ax: Axes) -> tuple[float, float, float, float]:
-    """Return the room a drawn axes' ticks, labels, title and texts take beyond its box.
+    """Return the room a drawn axes' ticks, labels, title, texts and spine strokes take beyond its box.
 
     Parameters
     ----------
@@ -211,7 +211,14 @@ def decorations_pt(ax: Axes) -> tuple[float, float, float, float]:
     left, top, right, bottom = extent_pt(ax.figure, [ax])
     x0, y0, x1, y1 = (float(value) for value in ax.get_position().extents)
     page_w, page_h = page_size_pt(ax.figure)
-    return x0 * page_w - left, (1 - y1) * page_h - top, right - x1 * page_w, bottom - (1 - y0) * page_h
+    spines = [spine.get_linewidth() / 2 for spine in ax.spines.values() if ax.axison and spine.get_visible()]
+    stroke = max(spines, default=0.0)
+    return (
+        max(x0 * page_w - left, stroke),
+        max((1 - y1) * page_h - top, stroke),
+        max(right - x1 * page_w, stroke),
+        max(bottom - (1 - y0) * page_h, stroke),
+    )
 
 
 def line_ascent(fig: Figure, size: float) -> float:
@@ -295,6 +302,33 @@ def letter_lead(fig: Figure) -> float:
     >>> plt.close(fig)
     """
     return line_ascent(fig, plot_settings.panel_label["size"]) - line_ascent(fig, plot_settings.font_sizes["medium"])
+
+
+def key_transform(ax: Axes) -> Transform:
+    """Return axes coordinates shifted one legend gap right, so a key anchored at x = 0 clears the y axis.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes whose key is anchored in axes coordinates.
+
+    Returns
+    -------
+    Transform
+        Pass as ``bbox_transform`` with ``bbox_to_anchor=(0, 1)`` and ``loc="upper left"``.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import LEGEND_GAP_PT, key_transform
+    >>> fig = plt.figure(figsize=(2.0, 1.0), dpi=72)
+    >>> ax = fig.add_axes([0.25, 0.25, 0.5, 0.5])
+    >>> x, _ = key_transform(ax).transform((0, 1))
+    >>> round(float(x - ax.bbox.x0), 6) == LEGEND_GAP_PT
+    True
+    >>> plt.close(fig)
+    """
+    return ax.transAxes + ScaledTranslation(LEGEND_GAP_PT / PT_PER_INCH, 0, ax.figure.dpi_scale_trans)
 
 
 def panel_letter(fig: Figure, left: float, baseline: float, letter: str) -> Text:
