@@ -23,6 +23,7 @@ from alphanovo.utils.data import (
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.manuscript import (
+    FOLDS,
     PEPTIDE_LENGTH_MIN,
     PREDICTION_SCORE_MIN,
     RESOLVED_RESIDUE_COUNT_MIN,
@@ -35,7 +36,6 @@ SELECTION = {
     "min_length": PEPTIDE_LENGTH_MIN,
     "min_resolved": RESOLVED_RESIDUE_COUNT_MIN,
 }
-FOLDS = {"A": [1, 4, 7, 10], "B": [2, 5, 8, 11], "C": [3, 6, 9, 12]}
 RETENTION = "retain a normalized sequence only when no eligible discovery prediction is excluded by the configured extend_fasta filters; preserve all ambiguity patterns, literal forms and acquisition assignments"
 PREDICTION_COLUMNS = frozenset(
     {
@@ -78,7 +78,7 @@ def _resolve_paths(value: dict, parent: Path) -> None:
         "taxonomy": ("nodes", "names", "merged", "deleted"),
         "linkage": ("uhgp90", "uhgp100"),
         "search": ("workflow",),
-        "tools": ("fragpipe", "msfragger", "philosopher", "svg_renderer"),
+        "tools": ("fragpipe",),
     }
     for group, names in groups.items():
         for name in names:
