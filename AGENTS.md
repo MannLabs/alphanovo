@@ -290,7 +290,8 @@ Use that file for journal requirements; the rules below describe project convent
 - **Panels are lettered in assembled figures.** Keep lettering as editable text
   separate from individual data panels.
 - **Minimal figure text.** Keep essential labels in the artwork; move explanations and brief
-  methodological context to separately maintained manuscript captions.
+  methodological context to separately maintained manuscript captions. Join label parts with
+  words or spacing, not separator glyphs such as ·, ⋅, • or |.
 - **Captions live outside code.** Do not store or generate manuscript figure captions in plotting
   code.
 - **One style across the full set of figures.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the
