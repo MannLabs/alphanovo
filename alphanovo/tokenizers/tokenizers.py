@@ -20,6 +20,7 @@ class Alphabet:
     """A class for tokenizing and encoding peptide sequences."""
 
     SPECIAL_TOKENS: ClassVar[tuple[str, ...]] = ("<pad>", "<unk>", "<cls>", "<sep>", "<eos>", "<mask>")
+    MASS_EQUIVALENCE_TOLERANCE_DA: ClassVar[float] = 1e-6
 
     def __init__(
         self,
@@ -173,8 +174,6 @@ class Alphabet:
         """Generate token masses from amino-acid constants and modification deltas.
 
         Includes amino acids, modifications, and zero-mass special tokens.
-        The model tensor ``token_masses`` is separately converted to float32,
-        which can round these values.
 
         Parameters
         ----------
@@ -199,9 +198,11 @@ class Alphabet:
     def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
         """Map mass-equivalent tokens to a shared representative.
 
-        Allow differences of at most one floating-point step (one ULP) so isobars
-        such as D and deamidated N map to the same representative. Compare every
-        member with its group's representative to prevent chaining nearby masses.
+        Masses within ``MASS_EQUIVALENCE_TOLERANCE_DA`` count as equal. The same
+        composition reached through different sums, such as D and deamidated N,
+        differs by floating-point rounding far below this tolerance, while
+        distinct residues and modifications differ by far more. Every token is
+        compared with group representatives only, so nearby masses cannot chain.
 
         Parameters
         ----------
@@ -213,34 +214,24 @@ class Alphabet:
         dict[str, str]
             Dictionary mapping tokens to their mass-equivalent representatives.
         """
-        assert all(math.isfinite(mass) for mass in masses.values()), "Token masses must be finite"
+        representatives: list[str] = []
         mass_equivalences = {}
-
-        mass_groups: list[tuple[float, list[str]]] = []
         for token, mass in masses.items():
-            # Skip special tokens
             if token.startswith("<") and token.endswith(">"):
                 continue
-
-            for mass_representative, tokens_group in mass_groups:
-                if math.isclose(
-                    mass,
-                    mass_representative,
-                    rel_tol=0.0,
-                    abs_tol=max(math.ulp(mass), math.ulp(mass_representative)),
-                ):
-                    tokens_group.append(token)
-                    break
+            representative = next(
+                (
+                    candidate
+                    for candidate in representatives
+                    if math.isclose(masses[candidate], mass, rel_tol=0, abs_tol=Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA)
+                ),
+                None,
+            )
+            if representative is None:
+                representatives.append(token)
             else:
-                mass_groups.append((mass, [token]))
+                mass_equivalences[token] = representative
 
-        for _, tokens_group in mass_groups:
-            if len(tokens_group) > 1:
-                representative = tokens_group[0]
-                for token in tokens_group[1:]:
-                    mass_equivalences[token] = representative
-
-        assert not mass_equivalences.keys() & set(mass_equivalences.values()), "Mass equivalences must not chain"
         return mass_equivalences
 
     @staticmethod
@@ -781,7 +772,7 @@ class Alphabet:
         token_sequences : torch.Tensor
             A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
         charges : torch.Tensor
-            A 1D tensor of charge states. Shape: (batch_size,)
+            A 1D tensor of positive charge states. Shape: (batch_size,)
 
         Returns
         -------
@@ -820,20 +811,8 @@ class Alphabet:
         """
         if isinstance(token_sequence, list):
             token_sequence = torch.tensor(token_sequence, dtype=torch.long)
-        device = token_sequence.device
-
-        valid_mask = (
-            (token_sequence != self.padding_idx) & (token_sequence != self.cls_idx) & (token_sequence != self.eos_idx)
-        )
-
-        per_token_mass = self.token_masses.to(device)[token_sequence] * valid_mask.float()
-
-        sequence_mass = per_token_mass.sum() + MASS_H2O
-
-        if charge is not None and charge != 0:
-            sequence_mass = (sequence_mass + charge * MASS_PROTON) / charge
-
-        return float(sequence_mass)
+        charges = torch.tensor([charge], device=token_sequence.device)
+        return float(self.calc_mass_batch_from_tokens(token_sequence.unsqueeze(0), charges)[0])
 
     @property
     def vocab_size(self) -> int:
