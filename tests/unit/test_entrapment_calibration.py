@@ -40,5 +40,3 @@ def test_tile_draws_the_diagonal_the_working_point_and_one_mean_curve_per_estima
     assert list(ax.lines[2].get_xdata()) == [0.5, 1.0, 2.0]
     assert list(ax.lines[2].get_ydata()) == [1.0, 2.0, 4.0]
     assert list(ax.lines[3].get_ydata()) == [0.75, 1.5, 3.0]
-
-
