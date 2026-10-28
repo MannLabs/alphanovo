@@ -61,8 +61,10 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 - Never cancel or modify jobs you did not submit.
 - Only cancel jobs that you explicitly started in the current session.
+- GPU tests may use `p.hpcl93` and `p.hpcl8`, as well as the other configured GPU partitions.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
-- Submit jobs in parallel unless explicitly told to run them sequentially.
+- Give SLURM jobs descriptive names for their purpose; do not use script filenames as job names.
+- Pack related checks into a few allocations and test representative corner cases before scaling. Maximize hardware use within allocations without overwhelming the scheduler with submissions.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with Submitit launchers from `config/hydra/launcher/` for cluster training/evaluation workflows. Keep resource configuration in YAML rather than duplicating it in Bash scripts.
 - Keep one launcher preset per cluster and partition. Use overrides for GPU types, node counts, tests, and experiment resources instead of adding launcher variants.
@@ -75,6 +77,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Use conventional commit syntax: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc., followed by a lowercase description.
   - Example: `fix: use product for peptide confidence score`.
 - Stage only files that belong to the requested change. Do not include unrelated local modifications.
+- Keep unrelated PR concerns in separate worktrees; copy shared prerequisite changes when both worktrees need them.
 - PR descriptions should be minimal: include only a summary of the changes and the motivation for the PR.
 - During rebases/merges, do not regenerate or modify `uv.lock` unless explicitly asked. Restore the original version or leave it unchanged.
 - Do not include image shields, badges, or similar visual markers advertising specific skills, workflows, agents, or tools used to produce the PR.
@@ -89,6 +92,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 ## Code style
 
+- Add defensive code only for failure modes encountered during development or in actual input files.
+
 - Use TigerStyle big-endian naming for variables introduced or renamed in the PR: put the quantity or subject first, followed by units and qualifiers in descending significance, for example `latency_ms_max`. Keep naming changes within code changed by the PR; do not perform a repository-wide naming sweep.
 - In user-facing text, name what entries represent (spectra, PSMs, peptides, samples, runs, etc.). Avoid unqualified "rows"; write the entity directly or qualify it immediately, for example "rows (one per spectrum)". Distinguish unique entities from repeated benchmark entries.
 - Keep documentation concise and direct. Remove unnecessary caveats and repeated qualifications. Avoid the words, phrases, and framing listed at https://claudisms.ai/ unless no clear alternative preserves the meaning.
@@ -102,15 +107,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
-- Use concrete types for known data contracts instead of `Any`.
-- Do not use assignment expressions (`:=`) in conditions. Assign values to named variables before checking them.
-- Use structural pattern matching to express supported cases. When unmatched values are possible, add one `case _:` that raises an error identifying the unmatched value.
-- Prefer one descriptive type of error with the full context for the failure over multiple custom errors sprinkled over the control flow.
-- Keep changes limited to the requested scope. Do not perform incidental cleanup, remove useful docstrings, or reorganize modules and scripts that the PR does not extensively change, including conversion code.
-- Apply function-order conventions only to new or extensively rewritten modules: constants and data types, public entry points, orchestration, then private helpers grouped by responsibility. Preserve existing structure elsewhere.
-- Add defensive handling only for failures encountered in development or actual inputs. Contrived inputs and synthetic tests alone do not justify a guard. Surface data and code problems instead of silently repairing or discarding them.
-- Use TigerStyle naming for variables introduced or renamed in the PR: put the subject or quantity first, followed by units and qualifiers, for example `latency_ms_max`. Keep the naming pass within the changed code.
-- When a parameter's documentation conflicts with its name or implementation, surface the conflict to the user before deciding what to change.
+- When a parameter's documentation is inaccurate, correct the docstring instead of renaming the parameter.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Edit existing implementations in place and use stable filenames and names; do not add numbered iteration suffixes or parallel versioned copies. Remove superseded iteration copies after the full benchmarking pipeline passes verification. Keep actual model, dataset and dependency versions and required schema/cache version fields.
@@ -173,7 +170,7 @@ make test-cluster                # GPU and distributed lanes on SLURM
 
 Testing guidelines:
 
-- Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults.
+- Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults. Prefer real lightweight helpers and temporary files over mocking internal call chains.
 - For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
 - Every test should assert meaningful production behavior.
 - Keep the automated test surface small. Review figure rendering, styling and layout visually; retain tests for the underlying scientific calculations, populations and data contracts.
@@ -209,6 +206,8 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - Document distributed training behavior in the metric docstring.
 
 ## Data and artifacts
+
+- Keep complete reference labels on benchmark files through preparation, conversion and inference. Prediction must ignore labels without stripping them from the saved benchmark inputs.
 
 - Benchmark workflows trust explicitly configured source and artifact paths. Keep paths in configuration and validate scientific data contracts; do not add file-authenticity inventories, source seals, hash-bound receipts, or historical execution-proof gates.
 
@@ -294,3 +293,5 @@ Use that file for journal requirements; the rules below describe project convent
 ## Logging
 
 Use `loguru` for logging. Logs should go to standard output and to a file when adding or changing logging setup.
+
+Use job arrays when head-node load is low; otherwise pack related work into a few allocations.
