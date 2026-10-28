@@ -197,7 +197,7 @@ Testing guidelines:
 
 - Put tests that import and exercise `experiments` modules in `tests/unit/experiments/` or `tests/integration/experiments/`, according to their scope. Use `metaproteomics/` for metaproteomics tests.
 - Keep tests minimal and focused on repository logic and scaffolding. Mock external systems such as Submitit and DIA-NN at their boundaries; do not retest their execution or algorithms, or snapshot resource defaults. Prefer real lightweight helpers and temporary files over mocking internal call chains.
-- Make extensive use of fixtures instead of setup/teardown blocks or repeated local setup.
+- For every test change, consolidate shared setup into fixtures and repeated test logic into `@pytest.mark.parametrize`. Preserve distinct regression cases, behavioral coverage, and assertion strength.
 - Every test should assert meaningful behavior. Avoid retesting external library implementations; test the project's integration behavior.
 - Avoid tests that only restate configuration values or repeat validation already covered elsewhere.
 - Do not add tests for figure rendering, styling, layout, exports or plotting
@@ -304,6 +304,11 @@ Use that file for journal requirements; the rules below describe project convent
   for library workflows.
 - Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
   Experiment modules supply data, labels and layout; reuse the shared styling helpers.
+- **Figure 6 is the reference appearance.** Shared styling follows the approved Figure 6;
+  Figure 3 and the DDA entrapment plots adopt it. All three are drawn first and then placed
+  with `alphanovo/utils/figures/layout.py`, which measures ticks, labels and titles and sizes
+  the boxes around them. Prefer deleting duplicate implementations to adding a plotting
+  framework, and count shared code once when reporting reductions.
 - Export editable PDFs and 300 dpi PNG previews; do not generate SVG outputs.
 - **Keep vector text editable.** `pdf.fonttype: 42` and `ps.fonttype: 42` so labels stay selectable
   text in Illustrator.
