@@ -36,7 +36,6 @@ tools:
   fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
   tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
   java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
-  svg_renderer: /fs/home/hartout/.pixi/envs/yazi/bin/rsvg-convert
 
 resources:
   cpus: 128

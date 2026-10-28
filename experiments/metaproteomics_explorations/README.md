@@ -37,7 +37,7 @@ before `prepare`, for `prepare` before `search`, and for every search before `re
 `report`, run `taxonomy` and `validation` in parallel; `render` requires both to
 finish. Each `submit` command uses `sbatch`. Resources and search concurrency must
 fit the cluster's limits. Temporary processing files use `scratch_root`.
-Rendering requires Arimo and the configured SVG renderer.
+Rendering requires Arimo.
 
 To restart validation after acquisition spectra have been saved, run
 `figure5_workflow resume-validation --config <config.yaml> --population reinjection`

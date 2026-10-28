@@ -163,7 +163,6 @@ def render(config: dict) -> None:
         reinjection_root=root / "validation" / "reinjection",
         clustering_root=root / "validation" / "pooled",
         example_data=root / "validation" / "pooled" / "summary" / "example_data.json",
-        svg_renderer=Path(config["tools"]["svg_renderer"]),
         cohort=root / "inputs" / "cohort.csv",
         output=root / "artwork",
         family="all",
