@@ -59,6 +59,8 @@ POLICY = {
     "pooled_main_c_f": "PSM-derived I/L-normalized sequences; any AlphaNovo-credited observation across runs takes precedence",
     "mass_groups": "connected components over observed I/L-normalized sequences linked by the shared mass-equivalent substitutions, including D->N and E->Q reversions",
     "mass_group_an_only": "any reference-credited member excludes that population's entire group from AN-only",
+    "mass_group_reference": "in each pooled search, a peptide-report mass group with any reference-credited member "
+    "counts as reference and every other group as appended_only",
 }
 OBSERVATION_SCHEMA = pa.schema(
     [
@@ -606,10 +608,8 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
         flags = frame.groupby("group_id")[list(SOURCE_FLAGS)].any()
         reference, appended = flags.reference_assignment, flags.appended_assignment
         result["ambiguity_groups"][arm] = {
-            "reference_only": int((reference & ~appended).sum()),
+            "reference": int(reference.sum()),
             "appended_only": int((appended & ~reference).sum()),
-            "shared_source": int((reference & appended).sum()),
-            "any_appended": int(appended.sum()),
             "total": len(flags),
         }
     _record(output / "pooled_endpoints.json", result)
