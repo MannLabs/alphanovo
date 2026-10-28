@@ -216,7 +216,6 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         _read(inputs.layout)["supplement"],
     )
     panels = {
-        "crossfit_design": {"numeric_rows": validation.crossfit_rows(folds)},
         "candidate_recovery": {"numeric_rows": recovery},
         "example_alignment": alignment,
         "example_spectrum": {
