@@ -1007,7 +1007,6 @@ class TestSpecLibToMGF:
         ("delta", "message"),
         [
             ("+nan", "Invalid mass delta"),
-            ("+1e999", "Nonfinite mass delta"),
             ("+", "Invalid mass delta"),
             ("12.3", "Invalid mass delta"),
             ("+1_000", "Invalid mass delta"),

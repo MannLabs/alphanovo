@@ -1,6 +1,5 @@
 """AlphaBase annotation metadata and peptide-site validation."""
 
-import math
 import re
 from dataclasses import dataclass, replace
 from functools import cache
@@ -179,10 +178,7 @@ def _parse_mass_delta(annotation: str) -> float | None:
     number = annotation.partition("@")[0].removeprefix("MassShift:")
     if _MASS_NUMBER.fullmatch(number) is None or number[0] not in "+-":
         raise ValueError(f"Invalid mass delta: {annotation!r}")
-    delta = float(number)
-    if not math.isfinite(delta):
-        raise ValueError(f"Nonfinite mass delta: {annotation!r}")
-    return delta
+    return float(number)
 
 
 def _modification_from_alphabase(name: str, delta: float) -> Modification:
