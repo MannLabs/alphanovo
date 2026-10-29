@@ -15,11 +15,11 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+import psutil
 from loguru import logger
 
 from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
-from experiments.metaproteomics_explorations import package_mapping_shared_state as shared_state
 
 MAPPING_ENGINE_NAME = "shared_package_indices"
 _CONFIG_ENV = "ALPHANOVO_SHARED_MAPPING_CONFIG"
@@ -99,19 +99,16 @@ def _work(
 
 
 def _allocation_memory(root: int) -> int:
-    pending, seen = [root], {os.getpid()}
-    while pending:
-        pid = pending.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        with suppress(FileNotFoundError):
-            children = Path(f"/proc/{pid}/task/{pid}/children").read_text()
-            pending.extend(map(int, children.split()))
+    try:
+        process = psutil.Process(root)
+        members = [process, *process.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return 0
     total = 0
-    for pid in seen:
-        with suppress(FileNotFoundError, ProcessLookupError):
-            total += 1024 * shared_state.process_memory(pid)["pss_kib"]
+    for member in members:
+        if member.pid != os.getpid():
+            with suppress(psutil.NoSuchProcess):
+                total += member.memory_full_info().pss
     return total
 
 
