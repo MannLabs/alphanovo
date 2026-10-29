@@ -17,19 +17,15 @@ Example
 ['PEPTIDE']
 """
 
-import multiprocessing
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from itertools import pairwise
 from typing import Literal
 
 import numpy as np
 
+from alphanovo.utils.fasta_mapping import scan_protein_slices
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-# Fork workers inherit the patterns and reference read-only instead of receiving pickled copies.
-_SHARED: tuple = ()
 
 MASS_EQUIVALENCES: list[tuple[str, str]] = [
     ("N", "GG"),  # Asparagine <-> Gly-Gly (114.04 Da)
@@ -851,13 +847,6 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
     return not_found, pattern_to_proteins, protein_to_patterns
 
 
-def _matched_patterns(bounds: tuple[int, int]) -> set[str]:
-    patterns, proteins, normalizer = _SHARED
-    start, stop = bounds
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns, dict(proteins[start:stop]), normalizer, find_any=True)
-    return set(pattern_to_proteins)
-
-
 def anchor_bag_matches(
     patterns: Iterable[str],
     fasta: dict[str, str],
@@ -891,23 +880,12 @@ def anchor_bag_matches(
     >>> sorted(anchor_bag_matches(["P[EP]TIDE", "W[AW]W"], {"P1": "MPEPTIDEK", "P2": "MPPETIDE"}, workers=2))
     ['P[EP]TIDE']
     """
-    global _SHARED  # noqa: PLW0603
-    if workers < 1:
-        raise ValueError(f"workers must be positive, got {workers}")
     patterns_list = list(dict.fromkeys(patterns))
-    proteins = list(fasta.items())
-    if not patterns_list or not proteins:
+    if not patterns_list or not fasta:
         return set()
-    edges = np.linspace(0, len(proteins), workers * 4 + 1, dtype=np.int64)
-    bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
 
-    _SHARED = (patterns_list, proteins, normalizer)
-    try:
-        if workers == 1:
-            parts = [_matched_patterns(bound) for bound in bounds]
-        else:
-            with multiprocessing.get_context("fork").Pool(workers) as pool:
-                parts = pool.map(_matched_patterns, bounds, chunksize=1)
-    finally:
-        _SHARED = ()
-    return set().union(*parts)
+    def matched_patterns(proteins: list[tuple[str, str]]) -> set[str]:
+        _, pattern_to_proteins, _ = anchor_bag_search(patterns_list, dict(proteins), normalizer, find_any=True)
+        return set(pattern_to_proteins)
+
+    return set().union(*scan_protein_slices(matched_patterns, list(fasta.items()), workers))
