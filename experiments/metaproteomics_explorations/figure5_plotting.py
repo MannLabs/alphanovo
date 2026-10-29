@@ -21,7 +21,7 @@ from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon, Rec
 from matplotlib.text import Text
 from matplotlib.ticker import MaxNLocator, MultipleLocator, StrMethodFormatter
 
-from alphanovo.utils.figures import layout
+from alphanovo.utils.figures import layout, search_yield
 from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
@@ -68,10 +68,7 @@ TREE_PHYLUM_COLORS = tuple(
 TREE_GENUS_TINT_FRACTIONS = (0.0, 0.16, 0.32, 0.48, 0.64)
 TREE_POOL_PLURALS = {"phylum": "phyla", "genus": "genera", "species": "species"}
 TREE_PARENT_RANK = {"phylum": "root", "genus": "phylum", "species": "genus"}
-YIELD_SEGMENTS = {
-    "psm": (("reference", MUTED), ("appended", BLUE)),
-    "ambiguity_groups": (("reference", MUTED), ("appended_only", BLUE)),
-}
+YIELD_CATEGORIES = {"psm": ("reference", "appended"), "ambiguity_groups": ("reference", "appended_only")}
 YIELD_SCALES = {
     "psm": (1e6, "M", "million PSMs", "PSMs"),
     "ambiguity_groups": (1e3, "k", "thousand peptide groups", "peptide groups"),
@@ -664,26 +661,11 @@ def _species_row_label(name: str) -> str:
 def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
     """Stack each search's PSMs or peptide groups by source and mark the expanded search's change."""
     unit, suffix, xlabel, ylabel = YIELD_SCALES[key]
-    labelled = []
-    for y, search in ((1, MINUS), (0, "AN+")):
-        left = 0.0
-        for category, color in YIELD_SEGMENTS[key]:
-            value = rows[search][category] / unit
-            if not value:
-                continue
-            (bar,) = ax.barh(y, value, left=left, height=BAR_HEIGHT, color=color)
-            text_color = "white" if color == BLUE else INK
-            label = ax.text(left + value / 2, y, f"{value:.2f}{suffix}", ha="center", va="center", color=text_color)
-            labelled.append((bar, label))
-            left += value
-    before, after = rows[MINUS]["total"], rows["AN+"]["total"]
-    change = "undefined" if before == 0 else f"{100 * (after / before - 1):+.1f}%"
-    ax.annotate(change, (after / unit, 0), xytext=(layout.BAR_LABEL_PAD_PT, 0), textcoords="offset points", va="center")
-    longest = max(before, after) / unit
-    ax.set_xticks([tick for tick in MaxNLocator(3).tick_values(0, longest) if tick <= longest])
-    ax.set_yticks([1, 0], ["reference-only", "expanded"])
-    ax.set(ylim=(-0.5, 1.5), xlabel=xlabel, ylabel=ylabel)
-    return labelled
+    reference_only, expanded = (
+        [rows[search][category] for category in YIELD_CATEGORIES[key]] for search in (MINUS, "AN+")
+    )
+    ax.set(xlabel=xlabel, ylabel=ylabel)
+    return search_yield.draw_search_yield(ax, reference_only, expanded, unit, suffix)
 
 
 def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) -> Legend:
@@ -716,7 +698,7 @@ def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) 
 
 def _yield_key(ax: Axes) -> Legend:
     """Key the yield sources inside the top of the PSM axes."""
-    return key(ax, (("reference", MUTED), ("AlphaNovo", BLUE)))
+    return key(ax, search_yield.SOURCES)
 
 
 def reserve_key(ax: Axes, key: Legend, rows: int) -> None:
@@ -738,16 +720,9 @@ def reserve_key(ax: Axes, key: Legend, rows: int) -> None:
 
 def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], key: Legend | None) -> None:
     """Make room for the change label and the key, then require every segment label to fit its bar."""
-    renderer = ax.figure.canvas.get_renderer()
-    padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
-    change = next(text for text in ax.texts if text not in {label for _, label in labelled})
-    total = change.xy[0]
-    ax.set_xlim(0, total / (1 - (change.get_window_extent(renderer).width + 2 * padding) / ax.bbox.width))
+    search_yield.fit_search_yield(ax, labelled)
     if key is not None:
         reserve_key(ax, key, 2)
-    for bar, label in labelled:
-        if label.get_window_extent(renderer).width + 2 * padding > bar.get_window_extent(renderer).width:
-            raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
 
 
 def draw_fold_grid(ax: Axes, width: float, height: float, title: str, folds: dict[str, list[int]]) -> None:
