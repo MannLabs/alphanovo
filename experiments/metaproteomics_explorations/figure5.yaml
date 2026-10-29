@@ -4,6 +4,16 @@ cohort: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5/source_inp
 output_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5
 scratch_root: /scratch/figure5-${oc.env:USER}
 
+selection:
+  min_score: ${discovery.score_min}
+  min_length: 9
+  min_resolved: 9
+
+folds:
+  A: [1, 4, 7, 10]
+  B: [2, 5, 8, 11]
+  C: [3, 6, 9, 12]
+
 discovery:
   score_min: 0.9
   use_anchor_bags: true

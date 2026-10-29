@@ -22,20 +22,9 @@ from alphanovo.utils.data import (
 )
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.manuscript import (
-    FOLDS,
-    PEPTIDE_LENGTH_MIN,
-    PREDICTION_SCORE_MIN,
-    RESOLVED_RESIDUE_COUNT_MIN,
-)
 
 GROUPS = {"Technical": 12, "Workflow": 15, "Intra": 11, "Inter": 10}
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
-SELECTION = {
-    "min_score": PREDICTION_SCORE_MIN,
-    "min_length": PEPTIDE_LENGTH_MIN,
-    "min_resolved": RESOLVED_RESIDUE_COUNT_MIN,
-}
 RETENTION = "retain a normalized sequence only when no eligible discovery prediction is excluded by the configured extend_fasta filters; preserve all ambiguity patterns, literal forms and acquisition assignments"
 PREDICTION_COLUMNS = frozenset(
     {
@@ -191,7 +180,7 @@ def read_cohort(path: Path) -> list[dict]:
     return sorted(rows, key=lambda row: row["sample"])
 
 
-def cohort_folds(rows: list[dict]) -> dict:
+def cohort_folds(rows: list[dict], folds: dict[str, list[int]]) -> dict:
     """Return splits with eight discovery injections and four held-out injections."""
     technical = sorted((row for row in rows if row["group"] == "Technical"), key=lambda row: row["injection"])
     return {
@@ -199,14 +188,14 @@ def cohort_folds(rows: list[dict]) -> dict:
             "discovery": [row["sample"] for row in technical if row["injection"] not in injections],
             "heldout": [row["sample"] for row in technical if row["injection"] in injections],
         }
-        for fold, injections in FOLDS.items()
+        for fold, injections in folds.items()
     }
 
 
-def search_populations(rows: list[dict]) -> list[dict]:
+def search_populations(rows: list[dict], folds: dict[str, list[int]]) -> list[dict]:
     """List the eleven independent MSFragger searches and rescoring runs."""
     all_runs = [row["sample"] for row in rows]
-    folds = cohort_folds(rows)
+    folds = cohort_folds(rows, folds)
     searches = [
         {
             "name": f"pooled_{condition}",
@@ -230,7 +219,7 @@ def search_populations(rows: list[dict]) -> list[dict]:
     return searches
 
 
-def extract_observations(row: dict, fold: str = "physical") -> pd.DataFrame:
+def extract_observations(row: dict, selection: dict, fold: str = "physical") -> pd.DataFrame:
     """Select eligible predictions and retain each prediction's spectrum identifier.
 
     Each saved prediction must pass the score, length and resolved-position
@@ -252,8 +241,8 @@ def extract_observations(row: dict, fold: str = "physical") -> pd.DataFrame:
         .notna()
         .all(axis=1)
     )
-    eligible &= normalized.str.fullmatch(r"[A-Z]+", na=False) & normalized.str.len().ge(PEPTIDE_LENGTH_MIN)
-    eligible &= resolved.ge(RESOLVED_RESIDUE_COUNT_MIN) & frame[PREDICTION_COLUMN_SCORE].ge(PREDICTION_SCORE_MIN)
+    eligible &= normalized.str.fullmatch(r"[A-Z]+", na=False) & normalized.str.len().ge(selection["min_length"])
+    eligible &= resolved.ge(selection["min_resolved"]) & frame[PREDICTION_COLUMN_SCORE].ge(selection["min_score"])
 
     frame = frame.loc[eligible].copy()
     frame["sequence"] = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
@@ -285,7 +274,7 @@ def prepare_inputs(config: dict) -> Path:
 
     for row in rows:
         row["prediction"] = row.pop("prediction_csv")
-        frame = extract_observations(row)
+        frame = extract_observations(row, config["selection"])
         target = destination / "observations" / (row["sample"] + ".parquet")
         frame.to_parquet(target, index=False)
         row["observations"] = str(target)
@@ -300,12 +289,12 @@ def prepare_inputs(config: dict) -> Path:
         "status": "complete",
         "sources": sources,
         "runs": rows,
-        "folds": cohort_folds(rows),
-        "selection": SELECTION,
+        "folds": cohort_folds(rows, config["folds"]),
+        "selection": config["selection"],
         "discovery": config["discovery"],
         "acceptance": REPORTED_PSM_ACCEPTANCE,
         "retention": RETENTION,
-        "searches": search_populations(rows),
+        "searches": search_populations(rows, config["folds"]),
     }
 
     relations.atomic_complete(destination / "COMPLETE.json", value, exclusive=True)
@@ -443,7 +432,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         "searches": prepared_rows,
         "candidate_populations": candidates,
         "acceptance": REPORTED_PSM_ACCEPTANCE,
-        "selection": SELECTION,
+        "selection": config["selection"],
     }
 
     relations.atomic_complete(root / "PREPARED.json", record, exclusive=True)

@@ -39,6 +39,8 @@ class RenderInputs:
         Selected example JSON with ``example``, ``pairs`` and ``loci`` fields.
     cohort : Path
         Explicit acquisition sample/group CSV, including runs without accepted peptides.
+    inputs_record : Path
+        Completed inputs record whose ``folds`` name each fold's held-out acquisitions.
     layout : Path
         Page geometry and named-food display choices, without scientific counts.
     food_catalogue : Path | None
@@ -51,6 +53,7 @@ class RenderInputs:
     clustering_root: Path
     example_data: Path
     cohort: Path
+    inputs_record: Path
     layout: Path = DEFAULT_LAYOUT
     food_catalogue: Path | None = None
 
@@ -102,6 +105,7 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         "pooled_observations": str(observations),
         "layout": str(inputs.layout),
         "cohort": str(inputs.cohort),
+        "inputs_record": str(inputs.inputs_record),
     }
     endpoints, yields = (_read(path) for path in endpoint_paths.values())
     _validate_endpoints(endpoints, yields)
@@ -111,6 +115,11 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
     foods = _food_display(pd.read_csv(food_path), layout)
     cohort = pd.read_csv(inputs.cohort, usecols=["sample", "group"])
     counts = plotting.run_counts(cohort)
+    injections = pd.read_csv(inputs.cohort, usecols=["sample", "injection"]).set_index("sample").injection
+    folds = {
+        fold: sorted(int(injections[sample]) for sample in split["heldout"])
+        for fold, split in _read(inputs.inputs_record)["folds"].items()
+    }
     pairs, coverage = genus_psm_braycurtis(observations, lca, cohort)
     if int(coverage["accepted_psms"].sum()) != endpoints["psm"]["AN+"]["total"]:
         raise ValueError("Genus composition does not cover every accepted AN+ PSM")
@@ -121,6 +130,7 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         output,
         endpoints,
         yields,
+        folds,
         pairs,
         plotting.rank_assignments(micro),
         len(micro),
@@ -261,6 +271,7 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
     clustering_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
     example_data: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     cohort: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    inputs_record: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     output: Annotated[Path, typer.Option()],
     layout: Annotated[Path, typer.Option(exists=True, dir_okay=False)] = Path(__file__).with_name(
         "figure5_layout.json"
@@ -274,8 +285,8 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
     ----------
     results_root, taxonomy_root, reinjection_root, clustering_root : Path
         Completed scientific tables from the raw-input analysis pipeline.
-    example_data, cohort, layout, food_catalogue : Path
-        Selected measured evidence, static geometry and optional food count table.
+    example_data, cohort, inputs_record, layout, food_catalogue : Path
+        Selected measured evidence, acquisition folds, static geometry and optional food count table.
     output : Path
         New destination containing successful completion markers for each family.
     family : str
@@ -293,6 +304,7 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
         clustering_root,
         example_data,
         cohort,
+        inputs_record,
         layout,
         food_catalogue,
     )
