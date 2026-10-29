@@ -39,11 +39,11 @@ __all__ = [
     "matched_peptides",
     "parse_fasta",
     "peptide_search",
+    "scan_protein_slices",
     "validate_fasta_format",
 ]
 
-# Fork workers inherit the automaton and reference read-only instead of receiving pickled copies.
-_SHARED: tuple = ()
+_FORKED_SCAN: tuple = ()
 
 
 def _identity(value: str) -> str:
@@ -232,13 +232,55 @@ def peptide_search(
     return not_found, peptide_to_proteins, protein_to_peptides
 
 
-def _matched_indices(bounds: tuple[int, int]) -> np.ndarray:
-    automaton, normalizer, sequences = _SHARED
+def _scan_slice(bounds: tuple[int, int]) -> object:
+    scan, proteins = _FORKED_SCAN
     start, stop = bounds
-    found: set[int] = set()
-    for sequence in sequences[start:stop]:
-        found.update(index for _end, index in automaton.iter(normalizer(sequence)))
-    return np.fromiter(found, dtype=np.int64, count=len(found))
+    return scan(proteins[start:stop])
+
+
+def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers: int) -> list:
+    """Apply a scan to disjoint slices of a protein reference in forked processes.
+
+    Forked workers inherit ``scan`` and ``proteins`` from the parent instead of
+    receiving pickled copies, so ``scan`` can be a closure over large read-only
+    state such as an Aho-Corasick automaton. With more than one worker the
+    reference is cut into four slices per worker to balance uneven slices.
+
+    Parameters
+    ----------
+    scan : Callable[[list], object]
+        Function applied to each slice of ``proteins``.
+    proteins : list
+        Protein sequences or (ID, sequence) pairs.
+    workers : int
+        Processes scanning slices; one scans the whole list in this process.
+
+    Returns
+    -------
+    list
+        One result per slice, in slice order.
+
+    Example
+    -------
+    >>> from alphanovo.utils.fasta_mapping import scan_protein_slices
+    >>> scan_protein_slices(len, ["MPEPTIDEK", "ACDIKM", "GGG"], workers=1)
+    [3]
+    >>> sum(scan_protein_slices(sum, list(range(10)), workers=2))
+    45
+    """
+    global _FORKED_SCAN  # noqa: PLW0603
+    if workers < 1:
+        raise ValueError(f"workers must be positive, got {workers}")
+    if workers == 1:
+        return [scan(proteins)]
+    edges = np.linspace(0, len(proteins), workers * 4 + 1, dtype=np.int64)
+    bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
+    _FORKED_SCAN = (scan, proteins)
+    try:
+        with multiprocessing.get_context("fork").Pool(workers) as pool:
+            return pool.map(_scan_slice, bounds, chunksize=1)
+    finally:
+        _FORKED_SCAN = ()
 
 
 def matched_peptides(
@@ -275,9 +317,6 @@ def matched_peptides(
     >>> sorted(matched_peptides(["ACD", "XYZ", "LKM"], {"P1": "ACDIKM"}, str.upper, workers=2))
     ['ACD']
     """
-    global _SHARED  # noqa: PLW0603
-    if workers < 1:
-        raise ValueError(f"workers must be positive, got {workers}")
     normalized_to_original: dict[str, list[str]] = defaultdict(list)
     for peptide in dict.fromkeys(peptides):
         normalized_to_original[normalizer(peptide)].append(peptide)
@@ -289,19 +328,11 @@ def matched_peptides(
     for index, key in enumerate(keys):
         automaton.add_word(key, index)
     automaton.make_automaton()
-    sequences = list(fasta.values())
-    slices = max(1, workers * 8)
-    edges = np.linspace(0, len(sequences), slices + 1, dtype=np.int64)
-    bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
 
-    _SHARED = (automaton, normalizer, sequences)
-    try:
-        if workers == 1:
-            parts = [_matched_indices(bound) for bound in bounds]
-        else:
-            with multiprocessing.get_context("fork").Pool(workers) as pool:
-                parts = pool.map(_matched_indices, bounds, chunksize=1)
-    finally:
-        _SHARED = ()
+    def matched_indices(sequences: list[str]) -> np.ndarray:
+        found = {index for sequence in sequences for _end, index in automaton.iter(normalizer(sequence))}
+        return np.fromiter(found, dtype=np.int64, count=len(found))
+
+    parts = scan_protein_slices(matched_indices, list(fasta.values()), workers)
     matched = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
     return {peptide for index in matched for peptide in normalized_to_original[keys[index]]}
