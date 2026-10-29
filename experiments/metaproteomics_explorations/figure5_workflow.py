@@ -164,6 +164,7 @@ def render(config: dict) -> None:
         clustering_root=root / "validation" / "pooled",
         example_data=root / "validation" / "pooled" / "summary" / "example_data.json",
         cohort=root / "inputs" / "cohort.csv",
+        inputs_record=root / "inputs" / "COMPLETE.json",
         output=root / "artwork",
         family="all",
         layout=rendering.DEFAULT_LAYOUT,
@@ -231,7 +232,7 @@ def run_cli(  # noqa: PLR0913
 def check_cli(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
     """Check configured input paths, acquisition splits and requested resources."""
     configuration = inputs.load_config(config)
-    populations = inputs.search_populations(inputs.read_cohort(Path(configuration["cohort"])))
+    populations = inputs.search_populations(inputs.read_cohort(Path(configuration["cohort"])), configuration["folds"])
     for population in populations:
         typer.echo(
             f"{population['name']}: {len(population['run_stems'])} acquisitions; candidates={population['candidates']}"

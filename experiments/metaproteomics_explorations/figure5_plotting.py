@@ -26,7 +26,6 @@ from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, BasePal
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 from experiments.metaproteomics_explorations.figure5_composition import COHORT_GROUPS
-from experiments.metaproteomics_explorations.manuscript import FOLDS
 
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
@@ -751,7 +750,7 @@ def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], key: Legend | N
             raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
 
 
-def draw_fold_grid(ax: Axes, width: float, height: float, title: str) -> None:
+def draw_fold_grid(ax: Axes, width: float, height: float, title: str, folds: dict[str, list[int]]) -> None:
     """Mark, for each fold, the injections it discovers candidates on and the held-out injections it searches.
 
     Columns name the four technical injections that each fold holds out. The axes spans its box in
@@ -765,18 +764,19 @@ def draw_fold_grid(ax: Axes, width: float, height: float, title: str) -> None:
         Box size in points.
     title : str
         Panel title, set again after clearing.
+    folds : dict of str to list of int
+        Held-out injection numbers of each fold.
     """
     ax.clear()
     ax.set_axis_off()
     ax.set(xlim=(0, width), ylim=(height, 0))
     renderer = ax.figure.canvas.get_renderer()
-    folds = list(FOLDS)
     cell_width = width / len(folds)
     headers = [
         ax.text(
             (column + 0.5) * cell_width,
             0,
-            f"{fold}\n{', '.join(map(str, FOLDS[fold]))}",
+            f"{fold}\n{', '.join(map(str, folds[fold]))}",
             ha="center",
             va="top",
         )
@@ -1059,6 +1059,7 @@ def render(  # noqa: PLR0913
     output: Path,
     endpoints: dict,
     yields: dict,
+    folds: dict[str, list[int]],
     pairs: pd.DataFrame,
     ranks: pd.DataFrame,
     denominator: int,
@@ -1074,6 +1075,8 @@ def render(  # noqa: PLR0913
         Directory receiving ``fig5.pdf`` and its 300 dpi ``fig5.png`` preview.
     endpoints, yields : dict
         Pooled PSM and peptide-group counts per search and source; per-fold additional peptide-group yields.
+    folds : dict of str to list of int
+        Held-out injection numbers of each fold.
     pairs : pandas.DataFrame
         Within-series acquisition pairs with ``group`` and ``braycurtis``.
     ranks : pandas.DataFrame
@@ -1123,7 +1126,7 @@ def render(  # noqa: PLR0913
         boxes, _ = _layout(fig, axes, settings, key, rows)
         for name, ax in axes.items():
             ax.set_position(layout.page_rect(fig, *boxes[name]))
-        draw_fold_grid(axes["design"], *boxes["design"][2:], fold_title)
+        draw_fold_grid(axes["design"], *boxes["design"][2:], fold_title, folds)
         _draw_replicates(axes["replicates"], *boxes["replicates"][2:])
         _draw_taxonomy(axes["taxonomy"], root, settings)
         for name in ("psm", "groups"):
