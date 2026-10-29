@@ -6,12 +6,9 @@ unresolved interval with known residue counts but unknown order. The shared
 mass-equivalent replacements. A match from any discovery prediction excludes the
 peptide. Held-out predictions do not affect discovery selection.
 
-Outputs are the retained peptide FASTAs, retention tables and filter counts.
-A separate helper builds the Python reference mass index after identification;
-that index supports the later comparison with measured spectra."""
+Outputs are the retained peptide FASTAs, retention tables and filter counts."""
 
 import json
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,55 +16,9 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 from loguru import logger
 
-from alphanovo.cli import dda_search, extend_fasta
-from experiments.metaproteomics_explorations import reinjection_index as indexes
+from alphanovo.cli import extend_fasta
 from experiments.metaproteomics_explorations.figure5_inputs import PREDICTION_COLUMNS, read_json, write_json
-from experiments.metaproteomics_explorations.reinjection_screen_workflow import settings as workflow_settings
 from experiments.metaproteomics_explorations.validation import require
-
-
-def _reference_part(task: tuple) -> int:
-    partitioning, shard, root, settings, memory_bytes = task
-    stage = root / "partitions" / str(shard)
-    stage.mkdir(parents=True)
-    indexes.build_partition(partitioning, shard, stage / "reference.json", settings, memory_bytes=memory_bytes)
-    return shard
-
-
-def prepare_reference(config: dict) -> Path:
-    """Digest the search reference and index its peptide masses for spectrum checks.
-
-    Parameters
-    ----------
-    config : dict
-        Analysis directory, configured digestion settings and available CPUs/memory.
-
-    Returns
-    -------
-    Path
-        JSON file listing the reference peptide indexes and search settings."""
-    root = Path(config["output_root"]) / "validation" / "reference"
-    root.mkdir(parents=True, exist_ok=False)
-    prepared = read_json(Path(config["output_root"]) / "PREPARED.json")
-    # The configured template lacks the per-search overrides; digest with the settings actually searched.
-    searched = {row["name"]: row for row in prepared["searches"]}["pooled_augmented"]["prepared"]["workflow"]
-    workflow = dda_search._workflow_fields(Path(searched))[1]
-    settings = workflow_settings({"settings": {"workflow": workflow}})
-    common = Path(prepared["common_reference"])
-
-    indexes.prepare_partitions(common, root, config["resources"]["reference_partitions"])
-    partitioning = root / "PARTITIONS.json"
-    workers = min(config["resources"]["workers"], config["resources"]["reference_partitions"])
-    # Reserve the remaining stage memory for Python digestion and worker runtimes.
-    memory_bytes = config["resources"]["memory_gb"] * 1024**3 // (2 * workers)
-    tasks = [
-        (partitioning, shard, root, settings, memory_bytes)
-        for shard in range(config["resources"]["reference_partitions"])
-    ]
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        for shard in pool.map(_reference_part, tasks, chunksize=1):
-            logger.info("Completed reference partition {}", shard)
-    return indexes.merge_partitions(partitioning, root, settings)
 
 
 def population_candidates(  # noqa: PLR0913

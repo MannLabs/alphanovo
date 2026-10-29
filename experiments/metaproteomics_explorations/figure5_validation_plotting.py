@@ -12,7 +12,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
-from matplotlib.legend import Legend
 from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 
 from alphanovo.utils.figures import layout, spectra
@@ -23,9 +22,7 @@ from experiments.metaproteomics_explorations import figure5_plotting as plotting
 
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
-COMPATIBLE = plotting.tint(BLUE, 0.6)
 PAIRED_BAR_HEIGHT = 0.38
-RECOVERY_SERIES = (("same sequence", BLUE), ("another peptide reported, spectrum fits", COMPATIBLE))
 ALIGNMENT_LABELS = ("identified peptide", "UHGP-100 member", "UHGP-90 representative")
 ATTRIBUTION_ASSIGNMENTS = (("All-hit LCA", MUTED), ("Human first", BLUE))
 ATTRIBUTION_KEYS = {"All-hit LCA": "common ancestor of all matches", "Human first": "human if any match is human"}
@@ -47,50 +44,38 @@ CLUSTERING_STAGES = (
     "Appended-assigned AN+",
     "Exact full-baseline absence (eligible)",
     "Verified omission (at least one)",
-    "Strongest supported subset",
-    "Reference-compatible explanation",
 )
 CLUSTERING_ROWS = (
     ("eligible", "not in searched references"),
     ("omission", "not in the UHGP-90\nrepresentative"),
-    ("strongest", "fragments rule out\nthe representative"),
 )
 
 
 def recovery_rows(table: pd.DataFrame, folds: dict) -> list[dict]:
-    """Split each fold's full-length recovery into exact and compatible-only support.
+    """Express each fold's same-sequence recovery as a share of all its candidates.
 
     Parameters
     ----------
     table : pandas.DataFrame
-        Per-fold frozen candidates and their exact and total full-length recovery.
+        Per-fold ``candidates`` and ``recovered`` counts.
     folds : dict
         Folds to report, in sorted order.
 
     Returns
     -------
     list of dict
-        Counts and percentages of all frozen candidates, ``None`` when a fold froze none.
+        Counts and the recovered percentage of each fold's candidates.
     """
     table = table.set_index("fold")
-    rows = []
-    for fold in sorted(folds):
-        row = table.loc[fold]
-        denominator = int(row["frozen_candidate_denominator"])
-        exact = int(row["exact_full_length_recovered"])
-        total = int(row["full_length_recovered_at_least_once"])
-        rows.append(
-            {
-                "fold": fold,
-                "frozen_candidate_denominator": denominator,
-                "exact_full_length_recovered": exact,
-                "additional_compatible_only": total - exact,
-                "full_length_recovered_at_least_once": total,
-                "exact_percent": 100 * exact / denominator if denominator else None,
-                "total_percent": 100 * total / denominator if denominator else None,
-            }
-        )
-    return rows
+    return [
+        {
+            "fold": fold,
+            "candidates": int(table.loc[fold, "candidates"]),
+            "recovered": int(table.loc[fold, "recovered"]),
+            "percent": 100 * int(table.loc[fold, "recovered"]) / int(table.loc[fold, "candidates"]),
+        }
+        for fold in sorted(folds)
+    ]
 
 
 def clustering_values(table: pd.DataFrame) -> dict:
@@ -118,7 +103,7 @@ def clustering_values(table: pd.DataFrame) -> dict:
     }
     values = dict(
         zip(
-            ("appended", "eligible", "omission", "strongest", "reference_compatible"),
+            ("appended", "eligible", "omission"),
             (selected[stage]["peptides"] for stage in CLUSTERING_STAGES),
             strict=True,
         )
@@ -130,7 +115,6 @@ def clustering_values(table: pd.DataFrame) -> dict:
         "display_percentage_denominator": values["eligible"],
         "population_scope": "Separate pooled all-accession appended-assigned PSM-derived I/L-normalized peptides; not main search-yield peptide-report groups or technical holdout folds",
         "interpretation": "Connected nested descriptive evidence tiers; no formal causal decomposition or addition-specific/subset FDR",
-        "reference_compatible_policy": "Separate category; not subtracted from the strongest supported subset",
     }
 
 
@@ -197,24 +181,6 @@ def mapping_rows(mapping_counts: pd.DataFrame, definition: str, denominator: int
     ]
 
 
-def example_ion(example: dict) -> dict:
-    """Select the measured distinguishing fragment shown in the example spectrum.
-
-    Parameters
-    ----------
-    example : dict
-        Selected example with its peaks and local distinguishing ions.
-
-    Returns
-    -------
-    dict
-        The lowest measured distinguishing ion by type, number and m/z.
-    """
-    peaks = np.asarray(example["peak_mz"])
-    ions = [ion for form in example["local_distinguishing_ions"] for ion in form["ions"] if ion["observed_mz"] in peaks]
-    return min(ions, key=lambda item: (item["ion_type"], item["ion_number"], item["observed_mz"]))
-
-
 def example_peaks(example: dict) -> pd.DataFrame:
     """Normalize the example's measured peaks to the tallest one.
 
@@ -240,7 +206,7 @@ def example_fragments(example: dict) -> pd.DataFrame:
     Parameters
     ----------
     example : dict
-        Selected example whose ``source_ions`` record each fragment's ``observed_mz``.
+        Selected example whose ``fragments`` record each annotated peak's ``observed_mz``.
 
     Returns
     -------
@@ -249,33 +215,22 @@ def example_fragments(example: dict) -> pd.DataFrame:
         peak of a fragment matched to several.
     """
     peaks = example_peaks(example).set_index("mz").intensity
-    rows = []
-    for ion in example["source_ions"]:
-        if ion["observed_mz"] is None:
-            continue
-        series, charge = ion["ion_type"].split("_z")
-        rows.append(
-            {
-                "series": series,
-                "number": int(ion["ion_number"]),
-                "charge": int(charge),
-                "mz": ion["observed_mz"],
-                "intensity": float(peaks.loc[ion["observed_mz"]]),
-            }
-        )
-    fragments = pd.DataFrame(rows)
+    fragments = pd.DataFrame(example["fragments"])[["series", "number", "charge", "observed_mz"]]
+    fragments = fragments.rename(columns={"observed_mz": "mz"}).assign(
+        intensity=lambda frame: peaks.loc[frame.mz].to_numpy()
+    )
     return fragments.sort_values("intensity").drop_duplicates(["series", "number", "charge"], keep="last")
 
 
-def differing_residues(alignment: dict, ion: dict) -> tuple[str, str]:
+def differing_residues(alignment: dict, window: dict) -> tuple[str, str]:
     """Return the member and representative residues that a fragment spans where the two differ.
 
     Parameters
     ----------
     alignment : dict
         Member and representative spellings of the selected locus.
-    ion : dict
-        Fragment with ``ion_type`` and the ``cut0`` cleavage it ends at.
+    window : dict
+        Fragment ``series`` and ``number``.
 
     Returns
     -------
@@ -283,40 +238,28 @@ def differing_residues(alignment: dict, ion: dict) -> tuple[str, str]:
         Member residues and representative residues, in sequence order.
     """
     member, representative = alignment["member_sequence"], alignment["representative_sequence"]
-    cut = int(ion["cut0"])
-    span = range(cut) if ion["ion_type"].startswith("b") else range(cut, len(member))
+    number = int(window["number"])
+    span = range(number) if window["series"] == "b" else range(len(member) - number, len(member))
     positions = [index for index in span if member[index] != representative[index]]
     if not positions:
         raise ValueError("The distinguishing fragment spans no residue where member and representative differ")
     return "".join(member[index] for index in positions), "".join(representative[index] for index in positions)
 
 
-def _draw_recovery(ax: Axes, rows: list[dict]) -> Legend:
-    """Stack same-sequence and spectrum-compatible recovery per held-out fold and key them above the bars."""
+def _draw_recovery(ax: Axes, rows: list[dict]) -> None:
+    """Bar the share of each fold's candidates whose sequence the held-out search reports."""
     positions = np.arange(len(rows))[::-1]
-    for y, row in zip(positions, rows, strict=True):
-        exact, total = row["exact_percent"], row["total_percent"]
-        ax.barh(y, exact or 0.0, height=plotting.BAR_HEIGHT, color=BLUE)
-        ax.barh(y, (total or 0.0) - (exact or 0.0), left=exact or 0.0, height=plotting.BAR_HEIGHT, color=COMPATIBLE)
-        ax.text(
-            (exact or 0.0) / 2,
-            y,
-            "n/a" if exact is None else f"{exact:.1f}%",
-            ha="center",
-            va="center",
-            color="white",
-        )
-        ax.annotate(
-            "n/a" if total is None else f"{total:.1f}% of {row['frozen_candidate_denominator']:,}",
-            (total or 0.0, y),
-            xytext=(layout.BAR_LABEL_PAD_PT, 0),
-            textcoords="offset points",
-            va="center",
-        )
+    bars = ax.barh(positions, [row["percent"] for row in rows], height=plotting.BAR_HEIGHT, color=BLUE)
+    labels = [f"{row['percent']:.1f}% of {row['candidates']:,}" for row in rows]
+    ax.bar_label(bars, labels=labels, padding=layout.BAR_LABEL_PAD_PT)
     ax.set_yticks(positions, [f"fold {row['fold']}" for row in rows])
-    ax.set(xlim=(0, 100), xticks=[0, 50, 100], xlabel="% of candidates from discovery injections")
+    ax.set(
+        xlim=(0, 100),
+        ylim=(-0.5, len(rows) - 0.5),
+        xticks=[0, 50, 100],
+        xlabel="% of candidates from discovery injections",
+    )
     ax.set_title("candidates recovered in held-out injections")
-    return plotting.key(ax, RECOVERY_SERIES)
 
 
 def _alignment_grid() -> tuple[float, float]:
@@ -354,14 +297,14 @@ def _draw_alignment(ax: Axes, width: float, height: float, spellings: tuple[str,
     ax.set_title("example omitted by UHGP-90 clustering")
 
 
-def _draw_window(ax: Axes, peaks: pd.DataFrame, ion: dict, residues: tuple[str, str]) -> None:
-    """Show the measured fragment beside the empty position the representative's residue would move it to.
+def _draw_window(ax: Axes, peaks: pd.DataFrame, window: dict, residues: tuple[str, str]) -> None:
+    """Show the measured fragment beside the position the representative's residues would move it to.
 
     Intensities are scaled to the measured fragment, so the window has no intensity axis.
     """
-    series, charge = ion["ion_type"].split("_z")
-    name = spectra.ion_label(series, int(ion["ion_number"]), int(charge))
-    observed, alternative = ion["observed_mz"], ion["reference_nearest_mz"]
+    series = window["series"]
+    name = spectra.ion_label(series, int(window["number"]), int(window["charge"]))
+    observed, alternative = window["observed_mz"], window["representative_mz"]
     low, high = sorted((observed, alternative))
     margin = 0.6 * (high - low)
     inside = peaks.loc[peaks.mz.between(low - margin, high + margin)]
@@ -499,7 +442,7 @@ def render(  # noqa: PLR0913
     recovery : list of dict
         Rows from :func:`recovery_rows`.
     example : dict
-        Selected pooled example with its measured peaks and distinguishing ions.
+        Selected pooled example with its measured peaks, annotated fragments and window fragment.
     alignment : dict
         Accepted, member and representative spellings of the selected locus.
     clustering : dict
@@ -520,8 +463,8 @@ def render(  # noqa: PLR0913
     page_w, page_h = layout.page_size_pt(fig)
     names = ("recovery", "mapping", "alignment", "clustering", "spectrum", "window", "attribution")
     axes = {name: fig.add_axes(layout.page_rect(fig, 0, 0, page_w / 2, page_h / 2)) for name in names}
-    keys = {"recovery": _draw_recovery(axes["recovery"], recovery)}
-    peaks, ion = example_peaks(example), example_ion(example)
+    _draw_recovery(axes["recovery"], recovery)
+    peaks, window = example_peaks(example), example["window"]
     coverage = spectra.draw_spectrum(
         axes["spectrum"],
         peaks,
@@ -530,13 +473,13 @@ def render(  # noqa: PLR0913
         settings["fragment_label_offsets_pt"],
     )
     axes["spectrum"].set_title(f"measured spectrum of {example['source_sequence']}")
-    _draw_window(axes["window"], peaks, ion, differing_residues(alignment, ion))
+    _draw_window(axes["window"], peaks, window, differing_residues(alignment, window))
     _draw_omissions(axes["clustering"], clustering)
     _draw_census(
         axes["mapping"], mapping, (("Peptides", BLUE),), denominator, f"match to {MAPPING_DEFINITIONS['any_reference']}"
     )
     _draw_census(axes["attribution"], attribution, ATTRIBUTION_ASSIGNMENTS, denominator, "taxonomic source")
-    keys["attribution"] = plotting.key(
+    attribution_key = plotting.key(
         axes["attribution"], [(ATTRIBUTION_KEYS[name], color) for name, color in ATTRIBUTION_ASSIGNMENTS], ncols=1
     )
     spellings = (alignment["accepted_sequence"], alignment["member_sequence"], alignment["representative_sequence"])
@@ -549,8 +492,7 @@ def render(  # noqa: PLR0913
         _draw_alignment(axes["alignment"], *boxes["alignment"][2:], spellings)
         spectra.fit_spectrum_headroom(axes["spectrum"], coverage)
         spectra.fit_spectrum_headroom(axes["window"])
-        plotting.reserve_key(axes["recovery"], keys["recovery"], len(recovery))
-        plotting.reserve_key(axes["attribution"], keys["attribution"], len(attribution))
+        plotting.reserve_key(axes["attribution"], attribution_key, len(attribution))
         for name in ("mapping", "clustering", "attribution"):
             layout.fit_bar_labels(axes[name])
         return [value for box in boxes.values() for value in box]

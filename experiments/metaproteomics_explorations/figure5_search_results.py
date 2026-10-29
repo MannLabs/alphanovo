@@ -10,9 +10,11 @@ peptide groups linked by the shared mass-equivalent replacement rules. Observed
 peptides connect groups; unseen intermediate sequences do not. Search-level
 confidence estimates do not establish an error rate for an AlphaNovo-only subset."""
 
+import csv
 import json
 import math
 import multiprocessing
+import sys
 import time
 from array import array
 from collections import Counter
@@ -32,7 +34,7 @@ from omegaconf import OmegaConf
 from alphanovo.cli.dda_search import APPENDED_PREFIX
 from alphanovo.utils import mass_equivalent, peptides, relations
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
-from experiments.metaproteomics_explorations import reinjection_results as reports
+from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 REPORT_FORMAT = "figure5_report"
@@ -46,14 +48,34 @@ EXPECTED_SEARCHES = (
     *(f"crossfit_{fold}_{arm}" for fold in "ABC" for arm in ("standard", "augmented")),
     *(f"all12_{fold}" for fold in "ABC"),
 )
+JOIN_POLICY = {
+    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
+    "probability_comparator": ">=",
+    "probability_field": "Probability",
+    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 in every target search condition before counting or peptide deduplication",
+    "psm": "target membership in independently Philosopher-filtered psm.tsv with reported Probability >= 0.99",
+    "peptide": "literal Peptide membership in independently Philosopher-filtered peptide.tsv",
+    "ion": "literal sequence, modified form and charge membership in independently Philosopher-filtered ion.tsv",
+    "thresholds": {"psm": 0.01, "ion": 0.01, "peptide": 0.01},
+    "target_only": True,
+    "target_owners": "nonempty union of Protein and Mapped Proteins with at least one non-decoy accession, independent of primary ordering",
+    "spectrum_unit": "acquisition run plus integer native scan; charge excluded",
+}
+SOURCE_POLICY = {
+    "fields": ["Protein", "Mapped Proteins"],
+    "rule": "AlphaNovo if every target protein is an appended a| entry; reference if any target protein is a reference protein",
+    "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
+    "categories": "reference_shared if any observation is reference-credited; otherwise an_only",
+    "shared_assignments": "any reference-credited AND any AlphaNovo-credited observation of the same sequence",
+}
 POLICY = {
     "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
     "probability_comparator": ">=",
     "probability_field": "Probability",
     "probability_aggregation": "inclusive reported PSM Probability >= 0.99 before counting or peptide deduplication",
     "probability_population": "every target search arm before peptide deduplication",
-    "reinjection_acceptance": reports.JOIN_POLICY,
-    "sources": reports.SOURCE_POLICY,
+    "reinjection_acceptance": JOIN_POLICY,
+    "sources": SOURCE_POLICY,
     "pooled_acceptance": "target PSM membership with reported Probability >= 0.99; the independently filtered peptide-report endpoint requires qualifying target PSM support",
     "pooled_main_b": "qualifying target PSM counts and independently filtered peptide-report mass groups with qualifying PSM support",
     "pooled_main_c_f": "PSM-derived I/L-normalized sequences; any AlphaNovo-credited observation across runs takes precedence",
@@ -105,6 +127,51 @@ PEPTIDE_SCHEMA = pa.schema(
 )
 WORKER_SEQUENCE_INDEX: dict[str, int] = {}
 WORKER_MASS_REPLACEMENTS: dict[str, tuple[str, ...]] = {}
+
+
+def _rows(path: Path, required: set[str]) -> Iterator[dict[str, str]]:
+    csv.field_size_limit(sys.maxsize)
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        if required - set(reader.fieldnames or ()):
+            raise ValueError(f"{path}: missing fields {sorted(required - set(reader.fieldnames or ()))}")
+        yield from reader
+
+
+def _proteins(row: dict) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            part.strip().split()[0]
+            for value in (row["Protein"], row["Mapped Proteins"])
+            for part in (value or "").split(",")
+            if part.strip()
+        )
+    )
+
+
+def _target(row: dict) -> bool:
+    return any(not owner.startswith("rev_") for owner in _proteins(row))
+
+
+def _ion_key(row: dict, *, psm: bool) -> tuple[str, str, int]:
+    sequence = row["Peptide" if psm else "Peptide Sequence"]
+    modified = row["Modified Peptide" if psm else "Modified Sequence"] or sequence
+    charge = int(row["Charge"])
+    _require(not charge < 1, "Nonpositive ion charge")
+    return sequence, modified, charge
+
+
+def _spectrum_identity(row: dict, runs: set[str]) -> tuple[str, int, int]:
+    parts = row["Spectrum"].rsplit(".", 3)
+    if len(parts) != 4:
+        raise ValueError(f"Malformed Spectrum {row['Spectrum']}")
+    run, first, last, charge = parts
+    if run not in runs or not all(part.isdigit() for part in (first, last, charge)):
+        raise ValueError(f"Unexpected run/scan/charge {row['Spectrum']}")
+    scan, final_scan, charge = int(first), int(last), int(charge)
+    if scan < 1 or scan != final_scan or charge != int(row["Charge"]):
+        raise ValueError(f"Unexpected run/scan/charge {row['Spectrum']}")
+    return run, scan, charge
 
 
 @dataclass(frozen=True)
@@ -180,7 +247,7 @@ def sources(row: dict) -> dict:
     >>> sources({"Protein": "a|alphanovo_pooled_PEPTLDEK", "Mapped Proteins": ""})["appended_assignment"]
     True
     """
-    targets = [protein for protein in reports._proteins(row) if not protein.startswith("rev_")]
+    targets = [protein for protein in _proteins(row) if not protein.startswith("rev_")]
     appended = all(protein.startswith(APPENDED_PREFIX) for protein in targets)
     return {"reference_assignment": not appended, "appended_assignment": appended, "protein_ids": json.dumps(targets)}
 
@@ -194,8 +261,8 @@ def _flush(writer: pq.ParquetWriter, rows: list[dict], schema: pa.Schema) -> Non
 def _supported_peptides(path: Path) -> set[str]:
     return {
         row["Peptide"]
-        for row in reports._rows(path, {"Peptide", "Protein", "Mapped Proteins", "Probability"})
-        if reports._target(row) and passes_percolator_probability(row["Probability"])
+        for row in _rows(path, {"Peptide", "Protein", "Mapped Proteins", "Probability"})
+        if _target(row) and passes_percolator_probability(row["Probability"])
     }
 
 
@@ -204,9 +271,9 @@ def _write_peptide_report(inputs: SearchInputs, output: Path, supporting: set[st
     _, condition, arm = _search_population(inputs.row["name"])
     required = {"Peptide", "Protein", "Mapped Proteins", "Assigned Modifications", "Probability"}
     with pq.ParquetWriter(output / "peptide_report.parquet", PEPTIDE_SCHEMA, compression="zstd") as writer:
-        for ordinal, row in enumerate(reports._rows(Path(inputs.reports["peptide"]), required), 2):
+        for ordinal, row in enumerate(_rows(Path(inputs.reports["peptide"]), required), 2):
             counts["peptide_report_rows"] += 1
-            if not reports._target(row):
+            if not _target(row):
                 continue
             if row["Peptide"] not in supporting:
                 counts["peptide_rows_without_qualifying_psm"] += 1
@@ -235,7 +302,7 @@ def _write_peptide_report(inputs: SearchInputs, output: Path, supporting: set[st
 
 def _ion_members(path: Path) -> set[tuple[str, str, int]]:
     required = {"Peptide Sequence", "Modified Sequence", "Charge", "Protein", "Mapped Proteins"}
-    return {reports._ion_key(row, psm=False) for row in reports._rows(path, required) if reports._target(row)}
+    return {_ion_key(row, psm=False) for row in _rows(path, required) if _target(row)}
 
 
 def _mass_fields(row: dict) -> dict:
@@ -255,8 +322,8 @@ def _mass_fields(row: dict) -> dict:
 
 def _observation(inputs: SearchInputs, ordinal: int, row: dict, member: tuple) -> dict:
     fold, condition, arm = _search_population(inputs.row["name"])
-    run, scan, charge = reports._spectrum_identity(row, set(inputs.row["run_stems"]))
-    sequence, modified, _ = reports._ion_key(row, psm=True)
+    run, scan, charge = _spectrum_identity(row, set(inputs.row["run_stems"]))
+    sequence, modified, _ = _ion_key(row, psm=True)
     return {
         "observation_id": f"{inputs.row['name']}:{run}:{scan}:{charge}",
         "search_name": inputs.row["name"],
@@ -304,17 +371,17 @@ def _stream_observations(inputs: SearchInputs, output: Path, members: tuple[set,
         "Protein Start",
     }
     with pq.ParquetWriter(output / "accepted.parquet", OBSERVATION_SCHEMA, compression="zstd") as writer:
-        for ordinal, row in enumerate(reports._rows(Path(inputs.reports["psm"]), required), 2):
+        for ordinal, row in enumerate(_rows(Path(inputs.reports["psm"]), required), 2):
             counts["psm_report_rows"] += 1
-            owner = reports._spectrum_identity(row, runs)
+            owner = _spectrum_identity(row, runs)
             if owner in seen:
                 raise ValueError(f"Duplicate report-owned spectrum/charge: {owner}")
             seen.add(owner)
             observed_runs.add(owner[0])
-            key = reports._ion_key(row, psm=True)
+            key = _ion_key(row, psm=True)
             membership = key[0] in peptide_members, key in ion_members
             accepted = (
-                reports._target(row)
+                _target(row)
                 and passes_percolator_probability(row["Probability"])
                 and (inputs.row["name"].startswith("pooled_") or all(membership))
             )

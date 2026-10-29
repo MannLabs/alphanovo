@@ -12,34 +12,6 @@ from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from experiments.metaproteomics_explorations import figure5_search_results as reports
 from experiments.metaproteomics_explorations import figure5_validation as validation
 
-WORKFLOW = {
-    "msfragger.precursor_mass_units": "1",
-    "msfragger.fragment_mass_units": "1",
-    "msfragger.fragment_ion_series": "b,y",
-    "msfragger.max_fragment_charge": "2",
-    "msfragger.isotope_error": "0/1/2/3",
-    "msfragger.num_enzyme_termini": "2",
-    "msfragger.search_enzyme_cut_1": "KR",
-    "msfragger.search_enzyme_nocut_1": "",
-    "msfragger.search_enzyme_sense_1": "C",
-    "msfragger.search_enzyme_cut_2": "",
-    "msfragger.calibrate_mass": "0",
-    "msfragger.override_charge": "false",
-    "msfragger.misc.fragger.precursor-charge-lo": "1",
-    "msfragger.misc.fragger.precursor-charge-hi": "4",
-    "msfragger.precursor_mass_lower": "-20",
-    "msfragger.precursor_mass_upper": "20",
-    "msfragger.fragment_mass_tolerance": "20",
-    "msfragger.table.fix-mods": "57.02146,C (cysteine),true,-1",
-    "msfragger.table.var-mods": "15.9949,M,true,3; 42.0106,[^,false,1",
-    "msfragger.digest_min_length": "7",
-    "msfragger.digest_max_length": "30",
-    "msfragger.misc.fragger.digest-mass-lo": "500",
-    "msfragger.misc.fragger.digest-mass-hi": "5000",
-    "msfragger.allowed_missed_cleavage_1": "1",
-    "msfragger.max_variable_mods_per_peptide": "1",
-}
-
 
 def _write_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,9 +22,6 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
     """Build native reports; ``all`` makes every accepted table empty."""
     root.mkdir(parents=True, exist_ok=True)
     run_root, output = root / "native", root / "validation"
-    reference = root / "reference.faa"
-    reference.write_text(">reference\nPEPTIDEK\n")
-    _write_json(run_root / "validation/reference/screen_reference.json", {"inputs": [str(reference)]})
     runs = [
         {"run": f"run{number}", "group": "Technical", "mzml": str(root / f"run{number}.mzML")} for number in range(12)
     ]
@@ -85,7 +54,7 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
         populations[fold] = {"retention": str(retention_path)}
         for arm in ("standard", "augmented"):
             name = f"crossfit_{fold}_{arm}"
-            searches.append({"name": name, "run_stems": heldout, "settings": WORKFLOW})
+            searches.append({"name": name, "run_stems": heldout})
             completion = run_root / f"searches/{name}/COMPLETE.json"
             _write_json(completion, {"status": "complete", "search_name": name, "run_stems": heldout})
             report_dir = run_root / "reporting/searches" / name
@@ -175,15 +144,10 @@ def validation_workspace(tmp_path):
 @pytest.mark.parametrize("empty_search", [None, "crossfit_A_augmented", "all"])
 def test_prepare_validation_inputs_preserves_frozen_population_and_heldout_owners(tmp_path, empty_search):
     workspace = _validation_workspace(tmp_path, empty_search=empty_search)
-    record = validation.prepare_validation_inputs(workspace["run_root"], workspace["output"])
-    assert record["folds"] == workspace["folds"]
-    candidates = pd.read_parquet(record["outputs"]["candidates"])
-    observations = pd.read_parquet(record["outputs"]["observations"])
+    heldout, observations, candidates = validation.prepare_validation_inputs(workspace["run_root"])
+    assert heldout["folds"] == workspace["folds"]
     assert set(candidates.candidate_id) == {f"{fold}-{label}" for fold in "ABC" for label in ("observed", "unobserved")}
     assert candidates.groupby("fold").size().to_dict() == dict.fromkeys("ABC", 2)
-    assert candidates.set_index("candidate_id").full_length_searchable.to_dict() == {
-        f"{fold}-{label}": label == "observed" for fold in "ABC" for label in ("observed", "unobserved")
-    }
     assert json.loads(candidates.set_index("candidate_id").loc["A-observed", "literal_sequences"]) == [
         "PEPTIDEK",
         "PEPTLDEK",
@@ -207,7 +171,19 @@ def test_prepare_validation_inputs_rejects_an_observation_from_another_fold(vali
     observations.loc[observations.search_name.eq("crossfit_A_augmented"), "run"] = workspace["folds"]["B"]["heldout"][0]
     observations.to_parquet(workspace["source"], index=False)
     with pytest.raises(ValueError, match="another acquisition cohort"):
-        validation.prepare_validation_inputs(workspace["run_root"], workspace["output"])
+        validation.prepare_validation_inputs(workspace["run_root"])
+
+
+@pytest.mark.parametrize("empty_search", [None, "crossfit_A_standard", "crossfit_A_augmented"])
+def test_recovery_counts_every_candidate_and_only_expanded_matches(tmp_path, empty_search):
+    workspace = _validation_workspace(tmp_path, empty_search=empty_search)
+    record = json.loads(validation.run_reinjection(workspace["run_root"], workspace["output"]).read_text())
+    per_fold = pd.read_csv(record["outputs"]["per_fold"]).set_index("fold")
+    assert per_fold.candidates.to_dict() == dict.fromkeys("ABC", 2)
+    assert per_fold.recovered.to_dict() == {fold: int(empty_search != f"crossfit_{fold}_augmented") for fold in "ABC"}
+    recovery = pd.read_parquet(record["outputs"]["candidate_recovery"]).set_index("candidate_id")
+    assert recovery.loc["B-observed", "recovered_runs"].tolist() == [workspace["folds"]["B"]["heldout"][0]]
+    assert not recovery.loc["B-unobserved", "recovered"]
 
 
 def test_heldout_inputs_preserve_disjoint_eight_four_folds():
@@ -220,11 +196,7 @@ def test_heldout_inputs_preserve_disjoint_eight_four_folds():
     raw = {"runs": runs, "folds": folds}
     prepared = {
         "searches": [
-            {
-                "name": f"crossfit_{fold}_{mode}",
-                "run_stems": split["heldout"],
-                "settings": WORKFLOW,
-            }
+            {"name": f"crossfit_{fold}_{mode}", "run_stems": split["heldout"]}
             for fold, split in folds.items()
             for mode in ("standard", "augmented")
         ]
@@ -236,17 +208,3 @@ def test_heldout_inputs_preserve_disjoint_eight_four_folds():
     folds["A"]["discovery"][0] = folds["A"]["heldout"][0]
     with pytest.raises(ValueError, match="eight/four split"):
         validation._heldout_inputs(prepared, raw)
-
-
-@pytest.mark.parametrize(("memory_gb", "requested", "expected"), [(1, 8, 1), (2, 8, 2), (16, 4, 4)])
-def test_assessment_workers_share_one_stage_pool_budget(memory_gb, requested, expected):
-    memory_bytes = memory_gb * 1024**3
-    plan = validation._worker_memory_plan(memory_bytes, requested, 2048)
-    assert plan["workers"] == expected
-    assert plan["pool_bytes_per_worker"] > 0
-    assert (
-        plan["coordinator_bytes"] + plan["workers"] * (plan["worker_base_bytes"] + plan["pool_bytes_per_worker"])
-        <= memory_bytes
-    )
-    with pytest.raises(MemoryError, match="cannot fit"):
-        validation._worker_memory_plan(256 * 1024**2, requested, 2048)
