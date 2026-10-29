@@ -47,6 +47,12 @@ tools:
   tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
   java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
 
+validation:
+  example:
+    observation_id: "pooled_augmented:20181231_QX7_PhGe_LC95_SA_WorkflowReplicates_1_190101200553:79445:2"
+    locus_id: '["DFYVSQQQK","MGYG000008498_01143",59602972,117,126,"MGYG000025434_00520"]'
+    window_fragment: {series: y, number: 2, charge: 1}
+
 resources:
   cpus: 128
   memory_gb: 800
@@ -54,8 +60,6 @@ resources:
   ram_gb: 400
   timeout_minutes: 1440
   native_threads: 1
-  reference_partitions: 32
-  owner_block_size: 2048
 
 slurm:
   partition: p.hpcl94c

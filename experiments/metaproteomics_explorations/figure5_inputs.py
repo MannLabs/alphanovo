@@ -123,8 +123,6 @@ def validate_resources(resources: dict) -> None:
         "inventory_workers",
         "inventory_heap_gb",
         "native_threads",
-        "reference_partitions",
-        "owner_block_size",
     ):
         if type(resources[name]) is not int or resources[name] < 1:
             raise ValueError(f"resources.{name} must be a positive integer")
