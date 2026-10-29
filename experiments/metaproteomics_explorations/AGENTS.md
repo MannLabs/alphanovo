@@ -1,0 +1,65 @@
+# Figure 5 metaproteome workflow
+
+`README.md` introduces the analysis and its commands. This file records the rules the code
+implements, so changes keep the manuscript numbers reproducible.
+
+## Configuration and stage records
+
+`figure5.yaml` holds input paths, the prediction selection (`selection`), the held-out folds
+(`folds`), the discovery filters (`discovery`), the supplementary spectrum example
+(`validation.example`), compute limits and tools. FragPipe search settings
+come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's
+`Default.workflow`. Configured paths and stage outputs are trusted: each stage writes a
+`COMPLETE.json` with its input and output paths, settings and counts, and stage order is enforced
+by dependencies, not by re-reading or re-validating earlier outputs. Stage outputs are written
+once; a rerun of a stage writes to a new directory.
+
+## Candidates
+
+A prediction is eligible with score ≥ `selection.min_score`, length ≥ `selection.min_length` and
+at least `selection.min_resolved` residues outside ambiguity bags. Repeated predictions stay
+separate when checking whether a candidate has any reference explanation.
+
+Discovery uses the shared `extend_fasta` filter: exact I/L-equivalent substrings, ambiguity bags
+with resolved ends, and mass-equivalent alternatives with up to two substitutions, including
+D→N/E→Q reversions and alternatives involving carbamidomethylated cysteine. A candidate is
+excluded when any of its predictions matches a reference under these rules.
+
+## Searches and counting
+
+AN− searches `references.microbial`, `references.human` and `references.contaminant`; AN+ also
+searches the retained candidates. MSFragger digests reference proteins and appended candidates
+with the same rule, so a candidate with internal cleavage sites is searched as its pieces.
+
+- A PSM is credited to AlphaNovo only when every target protein it maps to is an appended entry;
+  otherwise it is credited to the reference.
+- Accepted target PSMs require reported `Probability >= 0.99`; FragPipe writes it as one minus the
+  Percolator PEP. Peptide-report membership also requires a qualifying PSM.
+- A peptide group (`ambiguity_groups` in the tables) joins observed sequences connected by the
+  mass-equivalent replacement rules; unseen intermediates do not connect groups. A group is
+  AlphaNovo-only when no member is credited to the reference in the search being counted.
+- Groups, distinct peptides and PSMs are reported separately.
+
+## Held-out recovery
+
+Each fold searches its four held-out technical injections with candidates from the other eight,
+and again with candidates from all twelve. Yield is the number of AlphaNovo-only peptide groups
+with eight-injection candidates divided by the number with twelve-injection candidates. Candidate
+recovery counts every discovery candidate in the denominator; a candidate is recovered when an
+accepted held-out PSM carries its I/L-normalized sequence, and only candidates the digestion
+keeps whole can be recovered. Technical injections are not biological replicates.
+
+## Taxonomy and catalogue omissions
+
+Taxonomy uses peptides with completed UniRef100 hits. Genus composition counts accepted AN+ PSMs
+with named-genus assignments, divided by each acquisition's total of such PSMs. A catalogue
+omission is a peptide that occurs in UHGP-100, is absent from every searched reference, and whose
+UHGP-90 representative lacks it. The supplementary example spectrum is annotated with alphabase
+b/y fragments at the expanded search's fragment tolerance.
+
+## Outputs
+
+Under `output_root`: `inputs/` (eligible predictions, cohort and folds), `sequence_preparation/`
+(discovery filtering), `search_inputs/` and `searches/`, `reporting/summary/` (search yields),
+`taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and
+`artwork/{main,supplement}/`. Temporary files go under `scratch_root`.
