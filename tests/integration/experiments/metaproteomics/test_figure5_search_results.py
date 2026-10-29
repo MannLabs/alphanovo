@@ -313,7 +313,7 @@ def source_report(tmp_path):
     return build
 
 
-def test_source_categories_credit_alphanovo_only_without_reference_proteins(source_report):
+def test_assignments_credit_alphanovo_only_without_reference_proteins(source_report):
     rows = [
         _psm("PEPTIDE", 1),
         _psm("PEPTIDE", 2, protein=AN),
@@ -324,19 +324,16 @@ def test_source_categories_credit_alphanovo_only_without_reference_proteins(sour
         _psm("MISSING", 7, protein=""),
     ]
     frame = source_report(rows)
-    literal = results.reports.source_summary(frame, "sequence").set_index("sequence")
-    normalized = results.reports.source_summary(frame, "normalized_sequence").set_index("normalized_sequence")
     assert frame.scan.tolist() == [1, 2, 3, 4, 5]
-    assert literal.source_category.to_dict() == {
-        "ALTERNATE": "reference_shared",
-        "ANONLY": "an_only",
-        "PEPTIDE": "reference_shared",
-        "PEPTLDE": "an_only",
+    flags = frame.set_index("scan")[["reference_assignment", "appended_assignment"]]
+    assert {scan: tuple(row) for scan, row in flags.iterrows()} == {
+        1: (True, False),
+        2: (False, True),
+        3: (False, True),
+        4: (True, False),
+        5: (False, True),
     }
-    assert literal.loc["PEPTIDE", "shared_source"]
-    assert not literal.loc["ALTERNATE", "shared_source"]
     assert json.loads(frame.set_index("scan").loc[5, "protein_ids"]) == [AN, "a|alphanovo_2"]
-    assert normalized.loc["PEPTIDE", "shared_source"]
 
 
 @pytest.mark.parametrize("ion_present", [False, True])

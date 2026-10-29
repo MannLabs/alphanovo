@@ -185,9 +185,9 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
     """
     lca_path = inputs.taxonomy_root / "data/fig5_peptide_lca.parquet"
     paths = {
-        "reinjection_complete": str(inputs.reinjection_root / "results/report/COMPLETE.json"),
+        "reinjection_complete": str(inputs.reinjection_root / "COMPLETE.json"),
         "clustering_complete": str(inputs.clustering_root / "summary/COMPLETE.json"),
-        "per_fold": str(inputs.reinjection_root / "results/report/per_fold.csv"),
+        "per_fold": str(inputs.reinjection_root / "per_fold.csv"),
         "population_flow": str(inputs.clustering_root / "summary/population_flow.csv"),
         "example_data": str(inputs.example_data),
         "peptide_lca": str(lca_path),
@@ -199,7 +199,7 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
     output.mkdir(parents=True)
     data = output / "data"
     data.mkdir()
-    shutil.copyfile(inputs.reinjection_root / "results/report/per_fold.csv", data / "per_fold.csv")
+    shutil.copyfile(inputs.reinjection_root / "per_fold.csv", data / "per_fold.csv")
     shutil.copyfile(inputs.clustering_root / "summary/population_flow.csv", data / "population_flow.csv")
     shutil.copyfile(inputs.example_data, data / "example_data.json")
     source_counts.to_csv(data / "source_assignments.csv", index=False)
@@ -230,9 +230,8 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         "example_alignment": alignment,
         "example_spectrum": {
             "observation_id": example["observation_id"],
-            "displayed_excluding_ions": [validation.example_ion(example)],
+            "window": example["window"],
             "raw_peak_count": len(example["peak_mz"]),
-            "global_status": example["global_status"],
         },
         "clustering_evidence": clustering_values,
         "human_attribution": {
@@ -255,9 +254,7 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         "inputs": paths,
         "panels": panels,
         "artwork": artwork,
-        "selected_example": {
-            key: example[key] for key in ("norm", "observation_id", "pair_id", "locus_id", "global_status")
-        },
+        "selected_example": {key: example[key] for key in ("norm", "observation_id", "pair_id", "locus_id")},
     }
     _write(output / "COMPLETE.json", record)
     return record

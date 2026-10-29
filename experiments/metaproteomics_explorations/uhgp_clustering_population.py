@@ -86,7 +86,5 @@ PEPTIDE_SCHEMA = pa.schema(
         ("accepted_psms_an_plus", pa.int64()),
         ("literal_sequences", pa.list_(pa.string())),
         ("baseline_exact_status", pa.string()),
-        ("baseline_spectrum_status", pa.string()),
-        ("incomplete_screening", pa.bool_()),
     ]
 )

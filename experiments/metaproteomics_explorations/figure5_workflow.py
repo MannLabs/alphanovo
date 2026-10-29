@@ -2,7 +2,7 @@
 
 The configured steps select discovery peptides, run reference-only and expanded
 searches, count accepted matches, assign taxonomy, check held-out recovery and
-reference explanations, then draw the main figure and supplement. Large steps
+UHGP-90 clustering omissions, then draw the main figure and supplement. Large steps
 run inside SLURM jobs; the same configuration supplies their paths and resources.
 
 Run from the repository root::
@@ -45,13 +45,6 @@ class Stage(StrEnum):
     TAXONOMY = "taxonomy"
     VALIDATION = "validation"
     RENDER = "render"
-
-
-class ValidationPopulation(StrEnum):
-    """Independent populations whose spectra receive reference comparisons."""
-
-    REINJECTION = "reinjection"
-    POOLED = "pooled"
 
 
 def allocation(config: dict) -> None:
@@ -147,10 +140,9 @@ def map_taxonomy(config: dict) -> None:
 
 
 def validate(config: dict) -> None:
-    """Check held-out peptide recovery and reference explanations for AlphaNovo matches."""
+    """Check held-out peptide recovery and UHGP-90 clustering omissions for AlphaNovo matches."""
     root = Path(config["output_root"])
-    screening.prepare_reference(config)
-    validation.run_reinjection(config, root, output=root / "validation" / "reinjection")
+    validation.run_reinjection(root, root / "validation" / "reinjection")
     clustering.run(config, _raw(config), output=root / "validation" / "pooled")
 
 
@@ -237,26 +229,6 @@ def check_cli(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]
         typer.echo(
             f"{population['name']}: {len(population['run_stems'])} acquisitions; candidates={population['candidates']}"
         )
-
-
-@app.command("resume-validation")
-def resume_validation(
-    config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
-    population: Annotated[ValidationPopulation, typer.Option()],
-    from_step: Annotated[validation.ValidationStep, typer.Option()] = validation.ValidationStep.SPECTRA,
-) -> None:
-    """Resume one validation population from saved spectra or grouped spectrum blocks."""
-    configuration = inputs.load_config(config)
-    allocation(configuration)
-    root = Path(configuration["output_root"])
-    scratch = Path(configuration["scratch_root"])
-    scratch.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=f"figure5-{population}-", dir=scratch) as temporary:
-        configuration = {**configuration, "scratch_root": temporary}
-        if population == ValidationPopulation.REINJECTION:
-            validation.run_reinjection(configuration, root, start_at=from_step)
-        else:
-            clustering.run(configuration, _raw(configuration), start_at=from_step)
 
 
 @app.command("submit")
