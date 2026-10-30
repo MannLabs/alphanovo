@@ -26,8 +26,8 @@ class BaseSpectrumConverter(ABC):
     This class contains shared functionality for processing spectrum files
     and converting them to HDF spectral library format.
 
-    ``labeled`` conversion requires valid peptide labels for every spectrum and is
-    the default. ``spectra-only`` conversion discards all peptide annotations.
+    Default ``labeled`` conversion preserves valid peptide labels and clears unusable
+    annotations. ``spectra-only`` conversion discards all peptide annotations.
     Labels preserve chemistry independently of the model vocabulary.
 
     Attributes
@@ -91,7 +91,13 @@ class BaseSpectrumConverter(ABC):
         return fragment_start_idx, fragment_stop_idx
 
     @staticmethod
-    def label_columns(seq: str | None, *, mode: ConversionMode = ConversionMode.LABELED) -> dict[str, str | int]:
+    def label_columns(
+        seq: str | None,
+        *,
+        mode: ConversionMode = ConversionMode.LABELED,
+        source: str | None = None,
+        spectrum: str | int | None = None,
+    ) -> dict[str, str | int]:
         """
         Convert a spectrum's peptide label into spectral-library label columns.
 
@@ -100,8 +106,12 @@ class BaseSpectrumConverter(ABC):
         seq : str | None
             Modified peptide from the spectrum file.
         mode : ConversionMode, optional
-            Ignore annotations in ``spectra-only`` mode or require valid chemistry
+            Ignore annotations in ``spectra-only`` mode or preserve valid chemistry
             in the default ``labeled`` mode.
+        source : str | None, optional
+            Input path included when warning about a malformed annotation.
+        spectrum : str | int | None, optional
+            Spectrum identifier included in annotation warnings.
 
         Returns
         -------
@@ -111,20 +121,23 @@ class BaseSpectrumConverter(ABC):
             resolve to the closest site-compatible default-vocabulary modification
             within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
             conversion returns empty strings and ``nAA`` 0 without parsing the label.
-
-        Raises
-        ------
-        ValueError
-            If labeled conversion receives an absent, empty, or invalid annotation.
+            Missing or malformed labels also produce empty label columns; only malformed
+            nonempty labels emit a warning.
         """
         mode = ConversionMode(mode)
-        if not mode.labels_required:
-            return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
-        if not seq or not seq.strip():
-            raise ValueError("A nonempty peptide label is required in labeled mode")
-        sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
-        for index, (name, site) in enumerate(zip(mods, mod_sites, strict=True)):
-            mods[index], mod_sites[index] = _resolve_mass_shift(sequence, name, site)
+        labels_empty = {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
+        if not mode.preserves_labels or not seq or not seq.strip():
+            return labels_empty
+        try:
+            sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
+            for index, (name, site) in enumerate(zip(mods, mod_sites, strict=True)):
+                mods[index], mod_sites[index] = _resolve_mass_shift(sequence, name, site)
+        except ValueError as error:
+            context = f" in {source}" if source is not None else ""
+            if spectrum is not None:
+                context += f", spectrum {spectrum}"
+            logger.warning("Clearing invalid peptide label {!r}{}: {}", seq, context, error)
+            return labels_empty
         names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
         return {
@@ -278,8 +291,8 @@ class BaseSpectrumConverter(ABC):
         n_jobs : int
             Number of parallel jobs to run
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
+            reference chemistry independently of the model vocabulary and clears unusable labels.
 
         Raises
         ------
@@ -336,8 +349,8 @@ class BaseSpectrumConverter(ABC):
         cls : type["BaseSpectrumConverter"]
             The converter class
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
+            reference chemistry independently of the model vocabulary and clears unusable labels.
 
         Returns
         -------
@@ -392,8 +405,8 @@ class BaseSpectrumConverter(ABC):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
+            reference chemistry independently of the model vocabulary and clears unusable labels.
 
         Returns
         -------
@@ -423,8 +436,8 @@ class BaseSpectrumConverter(ABC):
         n_jobs : int
             Number of parallel jobs to run
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
+            reference chemistry independently of the model vocabulary and clears unusable labels.
         """
         files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
 
@@ -479,7 +492,7 @@ class BaseSpectrumConverter(ABC):
             *,
             mode: Annotated[
                 ConversionMode,
-                typer.Option("--mode", help="Keep valid labels for every spectrum or discard all labels"),
+                typer.Option("--mode", help="Preserve usable peptide labels or discard all labels"),
             ] = ConversionMode.LABELED,
         ) -> None:
             """Convert files to HDF spectral library format with parallel processing."""

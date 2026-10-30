@@ -174,8 +174,8 @@ class MGFParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
+            reference chemistry independently of the model vocabulary and clears unusable labels.
 
         Returns
         -------
@@ -185,7 +185,7 @@ class MGFParser(BaseSpectrumConverter):
         Notes
         -----
         Invalid spectrum data stops conversion before writing the output file in either
-        mode. Labeled conversion also stops on missing or invalid peptide labels.
+        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
 
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``
@@ -207,13 +207,9 @@ class MGFParser(BaseSpectrumConverter):
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
             scan_id = cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
-            try:
-                label = cls.label_columns(sequence, mode=mode)
-            except ValueError as error:
-                raise ValueError(
-                    f"Invalid peptide label {sequence!r} in {file_path}, spectrum {scan_id} "
-                    f"(index {spectrum_index}): {error}"
-                ) from error
+            label = cls.label_columns(
+                sequence, mode=mode, source=str(file_path), spectrum=f"{scan_id} (index {spectrum_index})"
+            )
 
             try:
                 isolation_window = cls._extract_isolation_window_info(params)

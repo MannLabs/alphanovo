@@ -361,10 +361,6 @@ def test_stored_metadata_follows_conversion_mode(
         }
 
 
-@pytest.mark.parametrize(
-    "label",
-    [None, ("", "", ""), ("PEPXIDE", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")],
-)
 @pytest.mark.parametrize("mode", [None, ConversionMode.LABELED], ids=["default", "labeled"])
 def test_stored_conversion_retains_unusable_labels(
     stored_label_conversion, converter_label_case, sample_data, mode, caplog

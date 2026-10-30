@@ -176,8 +176,8 @@ class MzMLParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
-            reference chemistry for every spectrum, independently of the model vocabulary.
+            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
+            reference chemistry independently of the model vocabulary and clears unusable labels.
 
         Returns
         -------
@@ -187,7 +187,7 @@ class MzMLParser(BaseSpectrumConverter):
         Notes
         -----
         Invalid spectrum data stops conversion before writing the output file in either
-        mode. Labeled conversion also stops on missing or invalid peptide labels.
+        mode. Missing or invalid peptide labels leave the spectrum unlabeled.
 
         Spectrum identifiers are stored as numeric ``spec_idx`` scan numbers, or
         zero-based file positions when the mzML ID contains no scan number.
@@ -205,13 +205,9 @@ class MzMLParser(BaseSpectrumConverter):
                     continue
                 sequence = spectrum.get("seq")
                 spectrum_id = spectrum.get("id", spectrum_index)
-                try:
-                    label = cls.label_columns(sequence, mode=mode)
-                except ValueError as error:
-                    raise ValueError(
-                        f"Invalid peptide label {sequence!r} in {file_path}, spectrum {spectrum_id!r} "
-                        f"(index {spectrum_index}): {error}"
-                    ) from error
+                label = cls.label_columns(
+                    sequence, mode=mode, source=str(file_path), spectrum=f"{spectrum_id!r} (index {spectrum_index})"
+                )
 
                 try:
                     precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)

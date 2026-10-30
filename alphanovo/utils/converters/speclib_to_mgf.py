@@ -30,7 +30,7 @@ def convert_speclib_to_mgf(
     output_mgf : Path
         Path for the output MGF file.
     mode : ConversionMode, optional
-        Preserve complete valid labels by default, or omit all peptide
+        Preserve usable labels by default, or omit all peptide
         annotations in ``spectra-only`` mode.
 
     Notes
@@ -84,7 +84,7 @@ def convert_speclib_to_mgf(
                 outfile.write(f"CHARGE={int(charge)}+\n")
             if rt > 0:
                 outfile.write(f"RTINSECONDS={rt}\n")
-            if mode.labels_required:
+            if mode.preserves_labels:
                 formatted_seq = format_sequence_with_mods(sequence, mods, mod_sites)
                 outfile.write(f"SEQ={formatted_seq}\n")
             for name in ISOLATION_WINDOW_COLUMNS:
