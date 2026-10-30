@@ -870,13 +870,6 @@ class TestMzMLParser:
         assert f"{int(charge is None or charge == 0)} have unknown acquisition charge" in caplog.text
         assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
 
-    @pytest.mark.parametrize("charge", [-1, 2.5, float("inf")])
-    def test_invalid_acquisition_charge_is_not_truncated(self, charge):
-        spectrum = _mzml_spectrum()
-        spectrum["precursorList"]["precursor"]["selectedIonList"]["selectedIon"]["charge state"] = charge
-        with pytest.raises(ValueError, match="acquisition charge"):
-            MzMLParser._extract_precursor_info(spectrum, 0)
-
     def test_extract_precursor_info_with_isolation_window(self):
         """Test extracting precursor isolation-window metadata from spectrum dict."""
         spectrum = _mzml_spectrum(

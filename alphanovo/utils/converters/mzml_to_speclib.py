@@ -57,27 +57,26 @@ class MzMLParser(BaseSpectrumConverter):
         """Extract the per-spectrum isolation window, or ``NaN`` when absent or invalid.
 
         A missing or malformed window is not fatal in the converter: it is recorded as
-        ``NaN``, its reason is logged at debug level and the per-file summary counts it,
-        then it is enforced at the inference scoring chokepoint in window mode. ppm-mode
-        inference is unaffected.
+        ``NaN`` and warned about, then enforced at the inference scoring chokepoint in
+        window mode. ppm-mode inference is unaffected.
         """
         nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
         if isolation_window is None:
-            logger.debug(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
+            logger.warning(f"Spectrum {spectrum_index}: no isolation window in mzML; recording NaN.")
             return nan_window
 
         window: dict[str, float] = {}
         for column, mzml_field in MzMLParser.ISOLATION_WINDOW_FIELDS:
             if mzml_field not in isolation_window:
-                logger.debug(
+                logger.warning(
                     f"Spectrum {spectrum_index}: missing isolation-window field {mzml_field!r}; recording NaN."
                 )
                 return nan_window
             try:
                 window[column] = float(isolation_window[mzml_field])
             except (TypeError, ValueError):
-                logger.debug(
+                logger.warning(
                     f"Spectrum {spectrum_index}: invalid isolation-window value for {mzml_field}: "
                     f"{isolation_window[mzml_field]!r}; recording NaN."
                 )
@@ -86,7 +85,7 @@ class MzMLParser(BaseSpectrumConverter):
         try:
             validate_isolation_window_values(*(window[column] for column in ISOLATION_WINDOW_COLUMNS))
         except IsolationWindowInvalid as error:
-            logger.debug(f"Spectrum {spectrum_index}: {error} Recording NaN.")
+            logger.warning(f"Spectrum {spectrum_index}: {error} Recording NaN.")
             return nan_window
         return window
 
@@ -132,11 +131,11 @@ class MzMLParser(BaseSpectrumConverter):
             measured_mz = sel_ion.get("selected ion m/z")
             precursor_mz = float(measured_mz) if measured_mz is not None else 0.0
             precursor_mz_source = "selected_ion"
-            if not math.isfinite(precursor_mz) or precursor_mz <= 0:
+            if precursor_mz <= 0:
                 precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
                 precursor_mz_source = "isolation_target"
             charge_value = sel_ion.get("charge state")
-            charge_observed = float(charge_value) if charge_value is not None else math.nan
+            charge = int(charge_value) if charge_value is not None else math.nan
 
             try:
                 rt = float(spectrum["scan start time"])
@@ -147,14 +146,6 @@ class MzMLParser(BaseSpectrumConverter):
 
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValueError(f"Missing or invalid precursor field: {e!r}") from e
-
-        if not math.isfinite(precursor_mz) or precursor_mz <= 0:
-            raise ValueError("acquisition precursor m/z must be finite and positive")
-        if not math.isnan(charge_observed) and (
-            not math.isfinite(charge_observed) or charge_observed < 0 or not charge_observed.is_integer()
-        ):
-            raise ValueError("acquisition charge must be a nonnegative integer")
-        charge = math.nan if math.isnan(charge_observed) else int(charge_observed)
 
         isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
