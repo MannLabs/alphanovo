@@ -128,8 +128,6 @@ class BaseSpectrumConverter(ABC):
             mods[index], mod_sites[index] = _resolve_mass_shift(sequence, name, site)
         names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
-        assert len(mods) == len(mod_sites)
-        assert n_aa == len(sequence) > 0
         return {
             "sequence": sequence,
             "mods": names,

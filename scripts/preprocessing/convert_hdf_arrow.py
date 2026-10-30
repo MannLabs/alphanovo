@@ -40,8 +40,6 @@ _COLUMNS_EXCLUDED_FROM_ARROW = {
 }
 
 _STRING_COLUMNS = {
-    "source_file",
-    "source_spectrum_id",
     "sequence",
     "mods",
     "mod_sites",
