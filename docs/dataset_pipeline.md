@@ -23,7 +23,7 @@ Run from the repository root; adjust workers, caches, scratch paths, and shard c
 uv run python scripts/preprocessing/filter_annotate_split.py \
   --input-root "$SOURCE" \
   --output-root "$DATASET_ROOT/_build/gathered" \
-  --validation-hdf-dir "$DATASET_ROOTALIDATION_HDF" \
+  --validation-hdf-dir "$VALIDATION_HDF" \
   --holdout "benchmark_holdout=sequences:$BENCHMARK_POOL:10" \
   --holdout "pxd006939_holdout=projects:PXD006939" \
   --holdout "ptm_holdout=sequences:$PTM_POOL:100"
