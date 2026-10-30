@@ -56,9 +56,8 @@ class MzMLParser(BaseSpectrumConverter):
     def _extract_isolation_window_info(precursor_info: dict, spectrum_index: int) -> dict[str, float]:
         """Extract the per-spectrum isolation window, or ``NaN`` when absent or invalid.
 
-        A missing or malformed window is not fatal in the converter: it is recorded as
-        ``NaN`` and warned about, then enforced at the inference scoring chokepoint in
-        window mode. ppm-mode inference is unaffected.
+        Record missing or malformed windows as ``NaN`` and log a warning.
+        Window-mode inference requires valid windows; ppm-mode inference does not.
         """
         nan_window = dict.fromkeys(ISOLATION_WINDOW_COLUMNS, float("nan"))
         isolation_window = precursor_info.get("isolationWindow")
@@ -176,8 +175,8 @@ class MzMLParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
-            reference chemistry independently of the model vocabulary and clears unusable labels.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
         -------

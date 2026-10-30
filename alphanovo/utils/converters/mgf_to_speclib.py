@@ -164,8 +164,7 @@ class MGFParser(BaseSpectrumConverter):
         *,
         mode: ConversionMode = ConversionMode.LABELED,
     ) -> int:
-        """
-        Process a single MGF file and save the result.
+        """Process a single MGF file and save the result.
 
         Parameters
         ----------
@@ -174,8 +173,8 @@ class MGFParser(BaseSpectrumConverter):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
-            reference chemistry independently of the model vocabulary and clears unusable labels.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
         -------

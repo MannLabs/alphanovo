@@ -23,9 +23,6 @@ from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 class BaseSpectrumConverter(ABC):
     """Abstract base class for converting spectrum files to HDF spectral libraries.
 
-    This class contains shared functionality for processing spectrum files
-    and converting them to HDF spectral library format.
-
     Default ``labeled`` conversion preserves valid peptide labels and clears unusable
     annotations. ``spectra-only`` conversion discards all peptide annotations.
     Labels preserve chemistry independently of the model vocabulary.
@@ -291,8 +288,8 @@ class BaseSpectrumConverter(ABC):
         n_jobs : int
             Number of parallel jobs to run
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
-            reference chemistry independently of the model vocabulary and clears unusable labels.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Raises
         ------
@@ -337,8 +334,7 @@ class BaseSpectrumConverter(ABC):
         *,
         mode: ConversionMode = ConversionMode.LABELED,
     ) -> list[tuple[Path, Exception]]:
-        """
-        Process a batch of files and convert them to HDF format.
+        """Process a batch of files and convert them to HDF format.
 
         Parameters
         ----------
@@ -349,8 +345,8 @@ class BaseSpectrumConverter(ABC):
         cls : type["BaseSpectrumConverter"]
             The converter class
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
-            reference chemistry independently of the model vocabulary and clears unusable labels.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
         -------
@@ -405,8 +401,8 @@ class BaseSpectrumConverter(ABC):
         output_folder : Path
             The folder to save the output files
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
-            reference chemistry independently of the model vocabulary and clears unusable labels.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
 
         Returns
         -------
@@ -436,8 +432,8 @@ class BaseSpectrumConverter(ABC):
         n_jobs : int
             Number of parallel jobs to run
         mode : ConversionMode, optional
-            ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode preserves valid
-            reference chemistry independently of the model vocabulary and clears unusable labels.
+            Preserve valid labels and clear unusable labels in the default
+            ``labeled`` mode; discard all labels in ``spectra-only`` mode.
         """
         files = BaseSpectrumConverter.resolve_file_patterns(file_patterns)
 
