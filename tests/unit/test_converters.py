@@ -202,9 +202,7 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
     df = library.precursor_df
     assert df["spec_idx"].tolist() == expected_ids
     assert df["source_file"].tolist() == [path.name] * len(expected_ids)
-    assert df["source_spectrum_id"].tolist() == [
-        str(index) if converter is MGFParser else f"scan={index}" for index in expected_ids
-    ]
+    assert "source_spectrum_id" not in df
     assert df["precursor_mz"].tolist() == [500.0] * len(expected_ids)
     assert df["charge"].tolist() == [2] * len(expected_ids)
     assert df["rt"].tolist() == [100.0] * len(expected_ids)
@@ -293,6 +291,7 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
     arrow_to_hdf(arrow_root / "validation", tmp_path / "roundtrip.hdf")
     restored = SpecLibFlat()
     restored.load_hdf(str(tmp_path / "roundtrip.hdf"))
+    assert "source_spectrum_id" not in restored.precursor_df
     columns = [
         "sequence",
         "mods",
@@ -300,7 +299,6 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
         "nAA",
         "spec_idx",
         "source_file",
-        "source_spectrum_id",
         "spectrum_title",
         "charge",
         "precursor_mz",

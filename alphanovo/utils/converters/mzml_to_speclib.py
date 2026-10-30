@@ -188,6 +188,9 @@ class MzMLParser(BaseSpectrumConverter):
         -----
         Invalid spectrum data stops conversion before writing the output file in either
         mode. Labeled conversion also stops on missing or invalid peptide labels.
+
+        Spectrum identifiers are stored as numeric ``spec_idx`` scan numbers, or
+        zero-based file positions when the mzML ID contains no scan number.
         """
         mode = ConversionMode(mode)
         precursor_list = []
@@ -214,7 +217,6 @@ class MzMLParser(BaseSpectrumConverter):
                     precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)
 
                     precursor_data["source_file"] = file_path.name
-                    precursor_data["source_spectrum_id"] = str(spectrum["id"])
 
                     mz_array = spectrum.get("m/z array", [])
                     intensity_array = spectrum.get("intensity array", [])

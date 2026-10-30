@@ -205,10 +205,6 @@ class MGFParser(BaseSpectrumConverter):
         ):
             params = spectrum.get("params", {})
             scan_value = str(params.get("scans", params.get("title", spectrum_index)))
-            identity = {
-                "source_file": str(params.get("source_file", file_path.name)),
-                "source_spectrum_id": str(params.get("source_spectrum_id", scan_value)),
-            }
             scan_id = cls._parse_scan_number(scan_value, spectrum_index)
             sequence = params.get("seq")
             try:
@@ -241,7 +237,7 @@ class MGFParser(BaseSpectrumConverter):
                     "flat_frag_start_idx": fragment_start_idx,
                     "flat_frag_stop_idx": fragment_stop_idx,
                     "spec_idx": scan_id,
-                    **identity,
+                    "source_file": str(params.get("source_file", file_path.name)),
                     "spectrum_title": str(params.get("title", scan_value)),
                     **isolation_window,
                 }
