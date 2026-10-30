@@ -208,6 +208,7 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 ## Data and artifacts
 
 - Keep complete reference labels on benchmark files through preparation, conversion and inference. Prediction must ignore labels without stripping them from the saved benchmark inputs.
+- Reference chemistry and external-model predictions must not be constrained to AlphaNovo's training alphabet.
 
 - Benchmark workflows trust explicitly configured source and artifact paths. Keep paths in configuration and validate scientific data contracts; do not add file-authenticity inventories, source seals, hash-bound receipts, or historical execution-proof gates.
 

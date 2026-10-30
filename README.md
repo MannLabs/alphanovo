@@ -1,10 +1,11 @@
 # AlphaNovo
 
 De novo peptide sequencing with a shared spectrum encoder and two directional
-peptide decoders. The [benchmark guide](experiments/benchmark/README.md) covers
-curated inference inputs, scoring model predictions and generating figures.
-Shared benchmark preparation lives under `experiments/benchmark/`. Model execution
-and model-specific prediction formatting live in the private
+peptide decoders. Start with the [benchmark overview](docs/benchmark-overview.md)
+for the flow from source spectra to model comparisons and figures. The
+[benchmark guide](experiments/benchmark/README.md) provides commands and configuration.
+Shared benchmark preparation lives under `experiments/benchmark/`. External model
+execution and model-specific prediction formatting live in the private
 [baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
 
 ## Setup
@@ -52,8 +53,10 @@ uv run python scripts/inference.py \
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
 beam search yields several candidates per spectrum, ranked by `beam_rank`.
-The `pred_masses` column records exact residue masses from the producing model. `source_file` and
-`source_spectrum_id` identify the original spectrum as strings, `sequence_with_bags` marks
+Native predictions retain token IDs in `peptide_prediction` and native
+`source_file`/`spec_idx` identifiers. The private benchmark formatter uses the
+prepared-file mapping and saved vocabulary to derive benchmark entry IDs and
+exact residue masses. `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
@@ -103,6 +106,12 @@ uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
 ```
 
 Benchmark MGF/HDF/Arrow files retain complete labels. Raw acquisition conversion may use `--mode spectra-only` before reference labels are available. Invalid spectrum data fails in either mode; training token selection runs separately with `scripts/preprocessing/prepare_training_labels.py`.
+
+Labeled MGF exports use ProForma UniMod accessions and signed mass deltas.
+MGF/mzML imports resolve nearby numeric deltas to compatible default modifications;
+prediction formatting retains producer masses. Missing precursor charges remain
+missing in saved files and are skipped by inference. See the
+[dataset pipeline](docs/dataset_pipeline.md) for these contracts.
 
 ## Tests
 

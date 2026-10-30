@@ -116,7 +116,7 @@ class MzMLParser(BaseSpectrumConverter):
         -----
         Use the measured selected-ion m/z, or the instrument isolation target
         when the selected-ion measurement is unavailable. Missing acquisition
-        charge remains zero; search annotations never supply precursor fields.
+        charge remains missing as ``NaN``; search annotations never supply precursor fields.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
@@ -136,7 +136,7 @@ class MzMLParser(BaseSpectrumConverter):
                 precursor_mz = float(precursor_info["isolationWindow"]["isolation window target m/z"])
                 precursor_mz_source = "isolation_target"
             charge_value = sel_ion.get("charge state")
-            charge_observed = float(charge_value) if charge_value is not None else 0.0
+            charge_observed = float(charge_value) if charge_value is not None else math.nan
 
             try:
                 rt = float(spectrum["scan start time"])
@@ -150,9 +150,11 @@ class MzMLParser(BaseSpectrumConverter):
 
         if not math.isfinite(precursor_mz) or precursor_mz <= 0:
             raise ValueError("acquisition precursor m/z must be finite and positive")
-        if not math.isfinite(charge_observed) or charge_observed < 0 or not charge_observed.is_integer():
+        if not math.isnan(charge_observed) and (
+            not math.isfinite(charge_observed) or charge_observed < 0 or not charge_observed.is_integer()
+        ):
             raise ValueError("acquisition charge must be a nonnegative integer")
-        charge = int(charge_observed)
+        charge = math.nan if math.isnan(charge_observed) else int(charge_observed)
 
         isolation_window_data = MzMLParser._extract_isolation_window_info(precursor_info, spectrum_index)
 
@@ -253,7 +255,7 @@ class MzMLParser(BaseSpectrumConverter):
             "{}: {} spectra use the instrument isolation target; {} have unknown acquisition charge",
             file_path.name,
             sum(precursor["precursor_mz_source"] == "isolation_target" for precursor in precursor_list),
-            sum(precursor["charge"] == 0 for precursor in precursor_list),
+            sum(precursor["charge"] == 0 or math.isnan(precursor["charge"]) for precursor in precursor_list),
         )
 
         output_filename = file_path.stem + ".hdf"

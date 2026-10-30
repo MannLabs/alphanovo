@@ -12,8 +12,8 @@ import typer
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
-from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
-from alphanovo.peptides.masses import reference_residue_masses
+from alphanovo.constants import INSTRUMENT_MASS_TOL_DA, MODIFICATION_ALIASES, MODIFICATIONS, normalize_mod_names
+from alphanovo.peptides.annotations import modification_metadata, normalize_modification_site
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.data import distribute_function, make_chunks
@@ -108,7 +108,9 @@ class BaseSpectrumConverter(ABC):
         -------
         dict[str, str | int]
             ``sequence``, semicolon-separated ``mods`` and ``mod_sites``, and ``nAA``. Modification
-            names use alphabase spellings (``MODIFICATION_ALIASES``). Spectra-only
+            names use alphabase spellings (``MODIFICATION_ALIASES``). Numeric deltas
+            resolve to the closest site-compatible default-vocabulary modification
+            within ``INSTRUMENT_MASS_TOL_DA``; unmatched deltas retain their supplied text. Spectra-only
             conversion returns empty strings and ``nAA`` 0 without parsing the label.
 
         Raises
@@ -117,14 +119,15 @@ class BaseSpectrumConverter(ABC):
             If labeled conversion receives an absent, empty, or invalid annotation.
         """
         mode = ConversionMode(mode)
-        if mode == ConversionMode.SPECTRA_ONLY:
+        if not mode.labels_required:
             return {"sequence": "", "mods": "", "mod_sites": "", "nAA": 0}
         if not seq or not seq.strip():
             raise ValueError("A nonempty peptide label is required in labeled mode")
         sequence, mods, mod_sites, n_aa = parse_modified_sequence(seq)
+        for index, (name, site) in enumerate(zip(mods, mod_sites, strict=True)):
+            mods[index], mod_sites[index] = _resolve_mass_shift(sequence, name, site)
         names = normalize_mod_names(";".join(mods), aliases=MODIFICATION_ALIASES)
         sites = ";".join(map(str, mod_sites))
-        reference_residue_masses(sequence, names, sites)
         assert len(mods) == len(mod_sites)
         assert n_aa == len(sequence) > 0
         return {
@@ -280,6 +283,14 @@ class BaseSpectrumConverter(ABC):
         mode : ConversionMode, optional
             ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
             reference chemistry for every spectrum, independently of the model vocabulary.
+
+        Raises
+        ------
+        ValueError
+            If no input files are provided.
+        ExceptionGroup
+            If any conversions fail, after all files have finished. Includes the failed
+            input paths and each file's original exception.
         """
         if not input_files:
             raise ValueError("No input files provided")
@@ -287,8 +298,7 @@ class BaseSpectrumConverter(ABC):
         logger.info(f"Found {len(input_files)} files to process")
 
         if n_jobs == 1:
-            for file_path in input_files:
-                cls.process_single_file(file_path, output_folder, mode=mode)
+            failures = cls.process_file_worker(input_files, output_folder, cls, mode=mode)
         else:
             chunks = make_chunks(input_files, n=10)
             failures_by_chunk = distribute_function(
@@ -316,7 +326,7 @@ class BaseSpectrumConverter(ABC):
         cls: type["BaseSpectrumConverter"],
         *,
         mode: ConversionMode = ConversionMode.LABELED,
-    ) -> None:
+    ) -> list[tuple[Path, Exception]]:
         """
         Process a batch of files and convert them to HDF format.
 
@@ -331,10 +341,20 @@ class BaseSpectrumConverter(ABC):
         mode : ConversionMode, optional
             ``spectra-only`` ignores peptide annotations; the default ``labeled`` mode requires valid
             reference chemistry for every spectrum, independently of the model vocabulary.
+
+        Returns
+        -------
+        list[tuple[Path, Exception]]
+            Failed input paths and their exceptions, collected after attempting every file.
         """
         failures = []
         for file_path in files:
-            cls.process_single_file(file_path, output_folder, mode=mode)
+            try:
+                cls.process_single_file(file_path, output_folder, mode=mode)
+            except Exception as error:  # noqa: BLE001 # Defer failures until all HDF writers finish.
+                error.add_note(f"Input file: {file_path}")
+                failures.append((file_path, error))
+        return failures
 
     @classmethod
     def validate_precursor_data(cls, precursor_data: dict) -> None:

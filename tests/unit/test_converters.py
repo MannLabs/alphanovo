@@ -34,6 +34,7 @@ from typer.testing import CliRunner
 
 from alphanovo.constants.constants import MODIFICATIONS
 from alphanovo.peptides import format_sequence_with_mods, modification_metadata
+from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter, ConversionMode
@@ -126,24 +127,31 @@ def converted_mzml(tmp_path_factory) -> tuple[Path, int]:
 @pytest.fixture
 def valid_labels():
     return [
-        "M(+15.99)PEP",
+        "M[+15.99]PEP",
         "C[Carbamidomethyl][Ammonia-loss]HEGGQSYK",
         "AK[Label:13C(6)15N(2)+Acetyl]A",
-        "M[MassShift:+1.125]PEP",
+        "M[+1.125]PEP",
         "PEPTIDE",
     ]
 
 
-def _write_label_mgf(path, labels, *, missing_peaks=False):
+@pytest.fixture
+def converter_batch_files(tmp_path):
+    return [tmp_path / f"input_{index}.mgf" for index in range(12)]
+
+
+def _write_label_mgf(path, labels, *, missing_peaks=False, charges=None):
+    charges = [2] * len(labels) if charges is None else charges
     path.write_text(
         "".join(
-            f"BEGIN IONS\nSCANS={index}\nPEPMASS=500.0\nCHARGE=2+\nRTINSECONDS=100\n"
+            f"BEGIN IONS\nSCANS={index}\nPEPMASS=500.0\nRTINSECONDS=100\n"
+            + (f"CHARGE={charge}+\n" if charge is not None else "")
             + (f"SEQ={label}\n" if label is not None else "")
             + "ISOLATION_WINDOW_TARGET_MZ=500.0\nISOLATION_WINDOW_LOWER_OFFSET=0.7\n"
             + "ISOLATION_WINDOW_UPPER_OFFSET=0.7\n"
             + (f"{100.0 + index} 10.0\n{200.0 + index} 20.0\n" if not missing_peaks or index == 10 else "")
             + "END IONS\n"
-            for index, label in enumerate(labels, start=10)
+            for index, (label, charge) in enumerate(zip(labels, charges, strict=True), start=10)
         )
     )
 
@@ -218,6 +226,38 @@ def test_conversion_label_modes(label_source, valid_labels, tmp_path, mode):
 
 
 @pytest.mark.parametrize(
+    ("label", "sequence", "mods", "sites", "mods_encoded"),
+    [
+        ("C+57.021PEP", "CPEP", "Carbamidomethyl@C", "1", "Carbamidomethyl@C"),
+        ("C+57.04PEP", "CPEP", "Carbamidomethyl@C", "1", "Carbamidomethyl@C"),
+        ("M[+15.995]PEP", "MPEP", "Oxidation@M", "1", "Oxidation@M"),
+        ("AN+0.984Q+0.984", "ANQ", "Deamidated@N;Deamidated@Q", "2;3", "Deamidated@N;Deamidated@Q"),
+        ("-17.027QPEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1", "Gln->pyro-Glu@Q^Any_N-term"),
+        ("Q[-17.027]PEP", "QPEP", "Gln->pyro-Glu@Q^Any_N-term", "1", "Gln->pyro-Glu@Q^Any_N-term"),
+        ("-18.011EPEP", "EPEP", "Glu->pyro-Glu@E^Any_N-term", "1", "Glu->pyro-Glu@E^Any_N-term"),
+        ("+42.011M+15.995PEP", "MPEP", "Acetyl@Any_N-term;Oxidation@M", "0;1", "Acetyl@Any_N-term;Oxidation@M"),
+        ("PEP-[-0.984]", "PEP", "Amidated@Any_C-term", "-1", "Amidated@Any_C-term"),
+        ("K+114.036PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("K+114.040PEP", "KPEP", "GG@K", "1", "GG@K"),
+        ("K[Gluratylation]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("K[Glutarylation]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+        ("K[UNIMOD:1848]PEP", "KPEP", "Glutarylation@K", "1", "Gluratylation@K"),
+    ],
+)
+def test_converted_modifications_encode(label_source, tmp_path, alphabet, label, sequence, mods, sites, mods_encoded):
+    converter, path = label_source([label])
+    assert converter.process_single_file(path, tmp_path) == 1
+    library = SpecLibFlat()
+    library.load_hdf(str(path.with_suffix(".hdf")))
+    row = library.precursor_df.iloc[0]
+
+    assert (row["sequence"], row["mods"], row["mod_sites"]) == (sequence, mods, sites)
+    assert alphabet.encode(row["sequence"], row["mods"], row["mod_sites"]) == alphabet.encode(
+        sequence, mods_encoded, sites
+    )
+
+
+@pytest.mark.parametrize(
     ("label", "reason"),
     [(None, "nonempty peptide label"), ("", "nonempty peptide label"), ("M[Unresolved]PEP", "Unknown modifications")],
 )
@@ -278,7 +318,7 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
 @pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), *ConversionMode])
 def test_mode_cli_reaches_file_workers(tmp_path, names, jobs, mode):
     for name in names:
-        _write_label_mgf(tmp_path / f"{name}.mgf", ["PEPTIDE", "M[MassShift:+1.125]PEP"])
+        _write_label_mgf(tmp_path / f"{name}.mgf", ["PEPTIDE", "M[+1.125]PEP"])
     app = BaseSpectrumConverter.create_cli_app("MGF", "*.mgf", MGFParser)
     arguments = [str(tmp_path / "*.mgf"), "--output", str(tmp_path), "--jobs", str(jobs)]
     if mode is not None:
@@ -384,6 +424,23 @@ class TestBaseSpectrumConverter:
 
     @pytest.mark.parametrize(
         ("label", "mods", "sites"),
+        [
+            ("M[+1.12500]PEP", "MassShift:+1.12500@M", "1"),
+            ("C+57.05PEP", "MassShift:+57.05@C", "1"),
+            ("A+57.021PEP", "MassShift:+57.021@A", "1"),
+            ("AQ-17.027PEP", "MassShift:-17.027@Q", "2"),
+            ("AM-29.992806M", "MassShift:-29.992806@M", "2"),
+            ("+43.006-17.027QPEP", "MassShift:+43.006@Any_N-term;Gln->pyro-Glu@Q^Any_N-term", "0;1"),
+            ("M[+15.995][-1.125]PEP", "Oxidation@M;MassShift:-1.125@M", "1;1"),
+            ("-17.027C+57.021HEGGQSYK", "Ammonia-loss@C^Any_N-term;Carbamidomethyl@C", "1;1"),
+        ],
+    )
+    def test_mass_matching_preserves_unmatched_and_stacked_annotations(self, label, mods, sites):
+        columns = BaseSpectrumConverter.label_columns(label)
+        assert (columns["mods"], columns["mod_sites"]) == (mods, sites)
+
+    @pytest.mark.parametrize(
+        ("label", "reason"),
         [
             ("AM[Met->Hse]A", "Unknown modifications"),
             ("M[Undefined]", "Unknown modifications"),
@@ -511,15 +568,21 @@ class TestModifiedSequenceParsing:
             ("", "", [], []),
             ("-17.027C+57.021HEGGQSYK", "CHEGGQSYK", ["MassShift:-17.027@Any_N-term", "MassShift:+57.021@C"], [0, 1]),
             ("+43.006-17.027QPEP", "QPEP", ["MassShift:+43.006@Any_N-term", "MassShift:-17.027@Any_N-term"], [0, 0]),
-            ("[+43.006-17.027]QPEP", "QPEP", ["MassShift:+43.006@Any_N-term", "MassShift:-17.027@Any_N-term"], [0, 0]),
+            (
+                "[+43.006][-17.027]QPEP",
+                "QPEP",
+                ["MassShift:+43.006@Any_N-term", "MassShift:-17.027@Any_N-term"],
+                [0, 0],
+            ),
             ("[Acetyl][Carbamyl]-PEP", "PEP", ["Acetyl@Any_N-term", "Carbamyl@Any_N-term"], [0, 0]),
             ("[Acetyl]-[Carbamyl]-PEP", "PEP", ["Acetyl@Any_N-term", "Carbamyl@Any_N-term"], [0, 0]),
             ("[Acetyl]PEP", "PEP", ["Acetyl@Any_N-term"], [0]),
             ("M[+15.995][-1.125]PEP", "MPEP", ["MassShift:+15.995@M", "MassShift:-1.125@M"], [1, 1]),
             ("M[UNIMOD:35]PEP", "MPEP", ["Oxidation@M"], [1]),
-            ("K[U:121]PEP", "KPEP", ["GG@K"], [1]),
+            ("K[UNIMOD:121]PEP", "KPEP", ["GG@K"], [1]),
             ("K[GlyGly]PEP", "KPEP", ["GG@K"], [1]),
             ("K[UNIMOD:836]PEP", "KPEP", ["Label:13C(6)15N(2)+Acetyl@K"], [1]),
+            ("D[Cation:Fe[II]]PEP", "DPEP", ["Cation:Fe[II]@D"], [1]),
             ("PEPM[Met->Hse]", "PEPM", ["Met->Hse@M^Any_C-term"], [4]),
             ("[Gln->pyro-Glu]-QPEP", "QPEP", ["Gln->pyro-Glu@Q^Any_N-term"], [1]),
             ("[Ammonia-loss]-QPEP", "QPEP", ["Gln->pyro-Glu@Q^Any_N-term"], [1]),
@@ -530,9 +593,9 @@ class TestModifiedSequenceParsing:
                 [1, 1],
             ),
             ("PEP-[Amidated][Amidated]", "PEP", ["Amidated@Any_C-term", "Amidated@Any_C-term"], [-1, -1]),
-            ("M[MassShift:+12.345678901234567]PEP", "MPEP", ["MassShift:+12.345678901234567@M"], [1]),
-            ("M(+.98)(-2.50)PEP", "MPEP", ["MassShift:+.98@M", "MassShift:-2.50@M"], [1, 1]),
-            ("M[+1e-9]PEP", "MPEP", ["MassShift:+1e-9@M"], [1]),
+            ("M[+12.345678901234567]PEP", "MPEP", ["MassShift:+12.345678901234567@M"], [1]),
+            ("M[+.98][-2.50]PEP", "MPEP", ["MassShift:+.98@M", "MassShift:-2.50@M"], [1, 1]),
+            ("PEPC+57.021E+1K", "PEPCEK", ["MassShift:+57.021@C", "MassShift:+1@E"], [4, 5]),
         ],
     )
     def test_annotations(self, label, sequence, mods, sites):
@@ -540,7 +603,7 @@ class TestModifiedSequenceParsing:
         formatted = format_sequence_with_mods(sequence, ";".join(mods), ";".join(map(str, sites)))
         assert parse_modified_sequence(formatted) == (sequence, mods, sites, len(sequence))
 
-    @pytest.mark.parametrize("notation", ["M+15.995PEP", "M(+15.995)PEP", "M[+15.995]PEP"])
+    @pytest.mark.parametrize("notation", ["M+15.995PEP", "M[+15.995]PEP"])
     def test_numeric_notations_preserve_mass_deltas(self, notation):
         assert parse_modified_sequence(notation) == ("MPEP", ["MassShift:+15.995@M"], [1], 4)
 
@@ -550,12 +613,20 @@ class TestModifiedSequenceParsing:
             "PEP@TIDE",
             "PEP[TIDE",
             "PEP[]TIDE",
+            "M(+15.99)PEP",
+            "M(Oxidation)PEP",
             "M(+15.99PER",
             "MC+57.02)PEPR",
             "PEP()TIDE",
             "M[UNIMOD:999999]",
             "A[UNIMOD:35]",
             "M[Formula:O]",
+            "[+43.006-17.027]QPEP",
+            "M[MassShift:+1.125]PEP",
+            "M[MassShift:+1.125@M]PEP",
+            "M[Oxidation@M]PEP",
+            "[Acetyl@Any_N-term]-PEP",
+            "K[U:121]PEP",
             "M[MassShift:+1.5@K]",
             "M[MassShift:+1.5@Any_N-term]",
             "AM[Met->Hse]A",
@@ -570,20 +641,21 @@ class TestModifiedSequenceParsing:
             "+42.011",
             "M+1.2.3",
             "M[MassShift:+nan]",
+            "C[160]PEPM[147]K",
+            "M[35]PEP",
+            "57.021CPEP",
+            "C57.021PEP",
+            "C(57.021)PEP",
+            "C[57.021]PEP",
+            "M+1e-9PEP",
+            "M[+1e-9]PEP",
+            "M(+1E-9)PEP",
         ],
     )
     def test_invalid_labels_include_original_text(self, label):
         with pytest.raises(ValueError) as error:
             parse_modified_sequence(label)
         assert repr(label) in "".join(traceback.format_exception_only(error.value))
-
-    def test_optional_charge_suffix(self):
-        assert parse_modified_sequence("M[+15.995]PEP/2", allow_charge=True) == (
-            "MPEP",
-            ["MassShift:+15.995@M"],
-            [1],
-            4,
-        )
 
 
 class TestMGFParser:
@@ -789,9 +861,13 @@ class TestMzMLParser:
         library.load_hdf(str(tmp_path / "acquired.hdf"))
         precursor = library.precursor_df.iloc[0]
         assert precursor.precursor_mz == expected_mz
-        assert precursor.charge == (charge or 0)
+        if charge is None:
+            assert np.isnan(precursor.charge)
+        else:
+            assert precursor.charge == charge
         assert precursor.precursor_mz_source == source
         assert f"{int(source == 'isolation_target')} spectra use the instrument isolation target" in caplog.text
+        assert f"{int(charge is None or charge == 0)} have unknown acquisition charge" in caplog.text
         assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
 
     @pytest.mark.parametrize("charge", [-1, 2.5, float("inf")])
@@ -903,11 +979,11 @@ class TestSpecLibToMGF:
         ("sequence", "modifications", "sites", "expected"),
         [
             ("PEPTIDE", "", "", "PEPTIDE"),
-            ("PEPTMIDE", "Oxidation@M", "5", "PEPTM[Oxidation@M]IDE"),
-            ("PEPTIDE", "Acetyl@Any_N-term", "0", "[Acetyl@Any_N-term]-PEPTIDE"),
-            ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "[Acetyl@Any_N-term]-PEPTM[Oxidation@M]IDE"),
-            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP[Pro->(2S,4R)-4-fluoroproline@P]NSALR"),
-            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "[Glc-TA@Any_N-term]-TKPEKLELK"),
+            ("PEPTMIDE", "Oxidation@M", "5", "PEPTM[UNIMOD:35]IDE"),
+            ("PEPTIDE", "Acetyl@Any_N-term", "0", "[UNIMOD:1]-PEPTIDE"),
+            ("PEPTMIDE", "Acetyl@Any_N-term;Oxidation@M", "0;5", "[UNIMOD:1]-PEPTM[UNIMOD:35]IDE"),
+            ("KPNSALR", "Pro->(2S,4R)-4-fluoroproline@P", "2", "KP[+17.9905781305]NSALR"),
+            ("TKPEKLELK", "Glc-TA@Any_N-term", "0", "[+236.03545927858]-TKPEKLELK"),
         ],
     )
     def test_format_sequence_with_mods(self, sequence, modifications, sites, expected):
@@ -916,8 +992,8 @@ class TestSpecLibToMGF:
     @pytest.mark.parametrize(
         ("sequence", "modification", "site", "expected"),
         [
-            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q[Gln->pyro-Glu@Q^Any_N-term]TSEFLPSLF"),
-            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E[Glu->pyro-Glu@E^Any_N-term]TAAKIW"),
+            ("QTSEFLPSLF", "Gln->pyro-Glu@Q^Any_N-term", "0", "Q[UNIMOD:28]TSEFLPSLF"),
+            ("ETAAKIW", "Glu->pyro-Glu@E^Any_N-term", "1", "E[UNIMOD:27]TAAKIW"),
         ],
     )
     def test_residue_terminal_export_preserves_mass_and_annotations(self, sequence, modification, site, expected):
@@ -927,7 +1003,7 @@ class TestSpecLibToMGF:
         assert parse_modified_sequence(result) == (sequence, [modification], [1], len(sequence))
 
     @pytest.mark.parametrize("annotation", [token.strip("[]") for token in MODIFICATIONS])
-    def test_named_annotation_roundtrip_preserves_every_declared_identity(self, annotation):
+    def test_named_annotation_roundtrip_preserves_accessions_sites_and_mass(self, annotation):
         location = annotation.partition("@")[2]
         if "^Any_N-term" in location:
             sequence, site = location.partition("^")[0] + "AA", 1
@@ -942,8 +1018,22 @@ class TestSpecLibToMGF:
 
         formatted = format_sequence_with_mods(sequence, annotation, str(site))
 
-        assert f"[{annotation}]" in formatted
-        assert parse_modified_sequence(formatted) == (sequence, [annotation], [site], len(sequence))
+        metadata = modification_metadata(annotation)
+        parsed_sequence, parsed_mods, parsed_sites, residue_count = parse_modified_sequence(formatted)
+        assert (parsed_sequence, parsed_sites, residue_count) == (sequence, [site], len(sequence))
+        parsed_metadata = modification_metadata(parsed_mods[0])
+        match metadata:
+            case Modification(kind="unimod", unimod_id=int(accession)):
+                assert f"[UNIMOD:{accession}]" in formatted
+                assert parsed_metadata.kind == "unimod"
+                assert parsed_metadata.unimod_id == accession
+            case Modification(kind="alphabase"):
+                assert metadata.unimod_id is None
+                assert "UNIMOD:" not in formatted
+                assert parsed_metadata.kind == "mass_delta"
+            case _:
+                pytest.fail(f"Expected catalogue metadata for {annotation!r}, got {metadata!r}")
+        assert parsed_metadata.mass_shift == metadata.mass_shift
 
     @pytest.mark.parametrize(
         ("sequence", "modifications", "sites", "message"),
@@ -976,7 +1066,7 @@ class TestSpecLibToMGF:
         sequence = "AMGIMNSFVNDIFER"
         modifications = ["Carbamidomethyl@M", "MassShift:-29.992806@M", "Deamidated@N"]
         formatted = format_sequence_with_mods(sequence, ";".join(modifications), "2;5;6")
-        assert "M[MassShift:-29.992806]" in formatted
+        assert "M[-29.992806]" in formatted
         parsed = parse_modified_sequence(formatted)
         assert parsed == (sequence, modifications, [2, 5, 6], len(sequence))
         assert modification_metadata(modifications[1]).mass_shift == -29.992806
@@ -1001,22 +1091,14 @@ class TestSpecLibToMGF:
         ]
         formatted = format_sequence_with_mods("PEPTMIDE", ";".join(modifications), "0;5;-1")
         assert parse_modified_sequence(formatted) == ("PEPTMIDE", modifications, [0, 5, -1], 8)
-        assert "[MassShift:+12.345678901234567]" in formatted
+        assert "[+12.345678901234567]" in formatted
 
-    @pytest.mark.parametrize(
-        ("delta", "message"),
-        [
-            ("+nan", "Invalid mass delta"),
-            ("+", "Invalid mass delta"),
-            ("12.3", "Invalid mass delta"),
-            ("+1_000", "Invalid mass delta"),
-        ],
-    )
-    def test_invalid_mass_delta_fails_export_and_parse(self, delta, message):
-        with pytest.raises(ValueError, match=message):
+    @pytest.mark.parametrize("delta", ["+nan", "+", "12.3", "+1_000", "+1e-9", "+1E-9"])
+    def test_invalid_mass_delta_fails_export_and_parse(self, delta):
+        with pytest.raises(ValueError, match="Invalid mass delta"):
             format_sequence_with_mods("MPEPTIDE", f"MassShift:{delta}@M", "1")
-        with pytest.raises(ValueError, match=message):
-            parse_modified_sequence(f"M[MassShift:{delta}]PEPTIDE")
+        with pytest.raises(ValueError, match="Unknown modifications"):
+            parse_modified_sequence(f"M[{delta}]PEPTIDE")
 
 
 class TestIntegratedConversions:

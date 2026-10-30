@@ -112,6 +112,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         load_isolation_windows: bool = False,  # only needed at inference
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        skip_unavailable_charge: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = Path(root_dir)
@@ -121,6 +122,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._load_isolation_windows = load_isolation_windows
         self._alphabet = alphabet
         self._max_length = max_length
+        self._skip_unavailable_charge = skip_unavailable_charge
         self._context_lookup = ContextLookup(context_path, context_dim=context_dim) if context_path else None
         self._peak_field_columns = peak_field_columns
         self._preprocessing = preprocessing
@@ -150,6 +152,9 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         )
 
         self._validate_schema()
+        self._base_iterable = self._base_iterable.select_columns(
+            list(dict.fromkeys([*self._columns, "mzs", "intensities", *self._peak_field_columns]))
+        )
 
     def _validate_schema(self) -> None:
         available = set(self._base_iterable.column_names)

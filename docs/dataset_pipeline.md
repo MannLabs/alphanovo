@@ -23,7 +23,7 @@ Run from the repository root; adjust workers, caches, scratch paths, and shard c
 uv run python scripts/preprocessing/filter_annotate_split.py \
   --input-root "$SOURCE" \
   --output-root "$DATASET_ROOT/_build/gathered" \
-  --validation-hdf-dir "$VALIDATION_HDF" \
+  --validation-hdf-dir "$DATASET_ROOTALIDATION_HDF" \
   --holdout "benchmark_holdout=sequences:$BENCHMARK_POOL:10" \
   --holdout "pxd006939_holdout=projects:PXD006939" \
   --holdout "ptm_holdout=sequences:$PTM_POOL:100"
@@ -74,14 +74,14 @@ uv run python scripts/preprocessing/filter_validation_arrow.py \
   --by-species
 ```
 
-TTO contexts are offline PeptDeep inputs, not AlphaNovo training inputs. AlphaNovo context conditioning remains disabled.
-
 ## Targets during inference
 
-`ModelController.predict()` ignores attached peptide labels. Evaluation follows
-`inference.compute_metrics`: disabling metrics also disables target tokenization,
-coverage selection and target-length filtering through `include_targets=False`.
-Labels stay in the input files and loaded records. Decoder length remains unchanged.
+`ModelController.predict()` excludes reference peptide columns from dataset loading.
+Evaluation follows `inference.compute_metrics`: disabling metrics also excludes
+`sequence`, `mods`, `mod_sites` and `nAA` and disables coverage selection and
+target-length filtering through `include_targets=False`. The collator returns
+`gt_tokens=None` when target columns are absent. Labels stay in the input files.
+Decoder length remains unchanged.
 Training and metrics-enabled evaluation retain target filtering and tokenization.
 
 Native prediction CSVs use `(source_file, spec_idx)` and `beam_rank`. In-memory
@@ -96,14 +96,34 @@ precision. Generic numeric deltas are literal; named and UniMod annotations use
 catalogue metadata and aliases. Private formatters decode native predictions using
 the saved producer vocabulary and preserve its exact masses for benchmark scoring.
 
+## Spectrum labels
+
+### Conversion
+
+- **`--mode labeled` (default):** require valid labels for every spectrum; invalid files fail before output.
+- **`--mode spectra-only`:** discard labels without parsing and remove derived annotations. Omit MGF `SEQ`; clear HDF/Arrow `sequence`, `mods`, `mod_sites`; set `nAA=0`. Preserve peaks, acquisition metadata and provenance; HDF regenerates empty-label hashes.
+- **Charges:** preserve supplied values (`NaN` if missing); omit missing/zero MGF `CHARGE`.
+- **Batch errors:** attempt all MGF/mzML files before reporting failures together.
+
+### Modifications
+
+- **Import:** accept signed/bracketed deltas, names and UniMod IDs. MGF/mzML imports resolve deltas to the closest residue/terminal-compatible default modification within 0.02 Da; unmatched deltas retain precision. The general parser preserves all numeric deltas.
+- **Export:** ProForma `SEQ` with UniMod IDs or signed deltas; preserve precision, sites and multiplicity. Names without accessions become catalogue deltas; source names remain.
+
+### Loading and scoring
+
+- **Inference:** test/prediction loaders skip and log missing/zero charges; no usable charges means no prediction file. Keep skipped benchmark references as recall misses. Output metrics cover retained entries; training/validation remain strict.
+- **Benchmark scoring:** require complete reference labels and explicit producer `pred_masses`. Private adapters translate producer spellings through their recorded vocabulary and the shared literal parser. Missing predictions abstain; unresolved emissions retain precision errors. Annotations outside the training alphabet fail target encoding.
+- **Training:** encoding/length filtering use stored `mod_sites`, even if catalogue terminal positions differ. Check residues and bounds; parsing/conversion enforce terminal specificity.
+
 ## Validation
 
-Before using a rebuilt corpus, verify that validation has zero overlap with every training corpus after trimming, uppercasing, and I/L normalization; validation `spec_idx` values are globally unique across species; the dropout table contains every required fragment-type/intensity-bin pair with finite probabilities; final row count equals observed rows plus planned synthetic copies; and sampled spectra preserve aligned, sorted peak and audit arrays.
+Before use, verify:
 
 - Zero validation overlap with every training corpus after trimming, uppercasing and I/L normalization.
 - Globally unique validation `spec_idx` across species.
 - Finite dropout probabilities for every required fragment-type/intensity-bin pair.
-- Final row count equals observed rows plus planned synthetic copies.
+- Final PSM count equals observed PSMs plus planned synthetic copies.
 - Sampled peak/audit arrays remain aligned and sorted.
 
 Stage directories contain logs; split metadata records row counts. Summaries:

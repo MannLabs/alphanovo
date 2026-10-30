@@ -19,7 +19,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
-from alphanovo.utils.converters.labels import LABEL_COLUMNS, ConversionMode, apply_label_mode
+from alphanovo.utils.converters.labels import LABEL_COLUMNS, ConversionMode
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.window_metadata import (
     ISOLATION_WINDOW_COLUMNS,
@@ -56,7 +56,6 @@ _STRING_COLUMNS = {
 _INTEGER_COLUMNS = {
     "spec_idx",
     "nAA",
-    "charge",
 }
 
 
@@ -158,7 +157,7 @@ def hdf_to_arrow(  # noqa: PLR0913
         precursor_grp = f["library"]["precursor_df"]
         fragment_grp = f["library"]["fragment_df"]
 
-        all_cols = [k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW]
+        all_cols = mode.input_columns(k for k in precursor_grp if k not in _COLUMNS_EXCLUDED_FROM_ARROW)
         if not validate_hdf_precursor_group_isolation_windows(precursor_grp, where=str(hdf_path)):
             all_cols = [col for col in all_cols if col not in ISOLATION_WINDOW_COLUMNS]
         logger.info(f"Precursor columns to convert: {sorted(all_cols)}")
@@ -170,9 +169,7 @@ def hdf_to_arrow(  # noqa: PLR0913
         frag_intensity = fragment_grp["intensity"][:]
         n_precursors = len(start_idx)
 
-        precursor_data = {
-            col: precursor_grp[col][:] for col in all_cols if mode == ConversionMode.LABELED or col not in LABEL_COLUMNS
-        }
+        precursor_data = {col: precursor_grp[col][:] for col in all_cols}
         labels = pd.DataFrame(
             {
                 col: [_decode_bytes(value) for value in precursor_data[col]]
@@ -181,7 +178,7 @@ def hdf_to_arrow(  # noqa: PLR0913
             },
             index=range(n_precursors),
         )
-        labels = apply_label_mode(labels, source=str(hdf_path), mode=mode)
+        labels = mode.apply_labels(labels, source=str(hdf_path))
         for col in LABEL_COLUMNS:
             precursor_data[col] = labels[col].to_numpy()
             if col not in all_cols:
@@ -231,8 +228,7 @@ def hdf_to_arrow(  # noqa: PLR0913
 def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFrame:
     """Drop columns that are entirely null and absent from the source HDF.
 
-    Isolation-window columns are exempt because complete windows are validated
-    before this cleanup step.
+    Charge and isolation-window columns preserve missing acquisition values.
 
     Parameters
     ----------
@@ -245,7 +241,9 @@ def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFram
         The frame without its all-null non-isolation columns.
     """
     all_null_cols = [
-        c for c in precursor_df.columns if precursor_df[c].isna().all() and c not in ISOLATION_WINDOW_COLUMNS
+        c
+        for c in precursor_df.columns
+        if precursor_df[c].isna().all() and c not in {"charge", *ISOLATION_WINDOW_COLUMNS}
     ]
     if all_null_cols:
         logger.warning(f"Dropping all-null columns (not in source HDF): {all_null_cols}")
@@ -300,13 +298,12 @@ def arrow_to_hdf(
                 mzs_col = batch.column(reader.schema.get_field_index("mzs"))
                 int_col = batch.column(reader.schema.get_field_index("intensities"))
 
-                precursor_col_names = [
+                precursor_col_names = mode.input_columns(
                     column
                     for column in col_names
                     if column not in ("mzs", "intensities")
                     and (has_isolation_windows or column not in ISOLATION_WINDOW_COLUMNS)
-                    and (mode == ConversionMode.LABELED or column not in LABEL_COLUMNS)
-                ]
+                )
                 col_arrays = {
                     c: batch.column(reader.schema.get_field_index(c)).to_pylist() for c in precursor_col_names
                 }
@@ -327,7 +324,7 @@ def arrow_to_hdf(
 
     logger.info(f"Read {len(precursor_rows)} precursors, {frag_offset} fragments total")
 
-    precursor_df = apply_label_mode(pd.DataFrame(precursor_rows), source=str(arrow_dir), mode=mode)
+    precursor_df = mode.apply_labels(pd.DataFrame(precursor_rows), source=str(arrow_dir))
     validate_isolation_window_metadata(precursor_df, where=str(arrow_dir))
     precursor_df = _drop_empty_non_isolation_columns(precursor_df)
 

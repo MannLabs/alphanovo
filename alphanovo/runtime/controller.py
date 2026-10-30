@@ -356,7 +356,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         This method requires annotated data (ground truth peptide sequences) to compute
         performance metrics. With ``inference.compute_metrics=false``, labels are
-        ignored and target filtering and tokenization are disabled.
+        excluded from loading and target filtering and tokenization are disabled.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the

@@ -212,6 +212,7 @@ class InMemoryDataset(BaseSpectraDataset):
         load_isolation_windows: bool = False,
         alphabet: Alphabet | None = None,
         max_length: int | None = None,
+        skip_unavailable_charge: bool = False,
     ) -> None:
         super().__init__()
         self.root_dir = root_dir

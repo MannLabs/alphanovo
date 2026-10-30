@@ -189,7 +189,8 @@ class MGFParser(BaseSpectrumConverter):
 
         Supply acquisition charge upstream in the MGF's ``CHARGE`` field;
         search-engine assignments can differ. Conversion preserves ``CHARGE``
-        as ``charge`` and ``PEPMASS`` as ``precursor_mz``.
+        as ``charge`` and ``PEPMASS`` as ``precursor_mz``. An absent ``CHARGE``
+        remains missing as ``NaN`` in HDF.
         """
         mode = ConversionMode(mode)
         precursor_list = []
