@@ -5,11 +5,11 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
-import math
 from collections.abc import Sequence
 from itertools import takewhile
 from typing import ClassVar, cast
 
+import numpy as np
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
@@ -782,20 +782,12 @@ class Alphabet:
         """Calculate neutral peptide masses without changing token precision."""
         token_sequences, _ = self.trim_after_eos(token_sequences)
         device = token_sequences.device
-        valid_tokens_mask = (
-            (token_sequences != self.padding_idx)
-            & (token_sequences != self.cls_idx)
-            & (token_sequences != self.eos_idx)
-        )
-
         token_masses = self.token_masses.to(device)[token_sequences]
-
-        token_masses = token_masses * valid_tokens_mask.float()
         sequence_masses = token_masses.sum(dim=1)
         sequence_masses += MASS_H2O
         return sequence_masses
 
-    def get_residue_masses_batch(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
+    def get_residue_masses(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
         """Return residue masses with terminal shifts folded into adjacent residues.
 
         Parameters

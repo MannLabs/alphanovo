@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import pytest
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
@@ -48,6 +49,43 @@ def make_mass_batch(request):
 )
 def mass_device(request):
     return request.param
+
+
+@pytest.fixture(
+    params=[(4,), (4, 4), (2, 2, 4), (0,), (2, 0), (2, 3, 0), (0, 4)],
+    ids=["single", "batch", "beams", "empty-single", "empty-sequences", "empty-beams", "empty-batch"],
+)
+def eos_prefix_case(request, alphabet, mass_device):
+    shape = request.param
+    if math.prod(shape) == 0:
+        tokens = torch.empty(shape, dtype=torch.long, device=mass_device)
+        return tokens, tokens.clone(), torch.empty(shape, dtype=torch.bool, device=mass_device)
+
+    token_a, token_g = alphabet.tok_to_idx["A"], alphabet.tok_to_idx["G"]
+    eos, pad = alphabet.eos_idx, alphabet.padding_idx
+    tokens = torch.tensor(
+        [
+            [token_a, token_g, pad, pad],
+            [eos, token_a, token_g, eos],
+            [token_a, eos, token_g, eos],
+            [token_a, token_g, pad, eos],
+        ],
+        dtype=torch.long,
+        device=mass_device,
+    )
+    tokens_expected = torch.tensor(
+        [[token_a, token_g, pad, pad], [eos, pad, pad, pad], [token_a, eos, pad, pad], [token_a, token_g, pad, eos]],
+        dtype=torch.long,
+        device=mass_device,
+    )
+    mask_expected = torch.tensor(
+        [[True, True, True, True], [True, False, False, False], [True, True, False, False], [True, True, True, True]],
+        dtype=torch.bool,
+        device=mass_device,
+    )
+    if len(shape) == 1:
+        return tokens[2], tokens_expected[2], mask_expected[2]
+    return tokens.reshape(shape), tokens_expected.reshape(shape), mask_expected.reshape(shape)
 
 
 class TestAlphabetTokenMapping:
@@ -106,6 +144,27 @@ class TestAlphabetTokenMapping:
 
         assert Alphabet._generate_mass_equivalences(masses) == {}
         assert masses == {"A": 100.00001, "B": 100.00002}
+
+    @pytest.mark.parametrize(
+        ("masses", "expected"),
+        [
+            ({}, []),
+            ({"<pad>": 0.0, "A": 0.0, "B": 0.0}, [("B", "A")]),
+            ({"A": 0.0, "B": 2.0, "C": 2.0, "D": 0.0}, [("C", "B"), ("D", "A")]),
+            (
+                {
+                    "A": 0.0,
+                    "B": Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA,
+                    "C": np.nextafter(Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA, np.inf),
+                },
+                [("B", "A")],
+            ),
+            ({"A": np.inf, "B": np.inf, "C": np.nan, "D": np.nan}, [("B", "A")]),
+        ],
+        ids=["empty", "special", "insertion-order", "absolute-boundary", "nonfinite"],
+    )
+    def test_mass_equivalences_preserve_order_and_boundaries(self, masses, expected):
+        assert list(Alphabet._generate_mass_equivalences(masses).items()) == expected
 
     @pytest.mark.parametrize(
         ("token_order", "expected"),
@@ -625,7 +684,7 @@ class TestAlphabetMassCalculations:
         expected[0] += 12.345678901
         expected[-1] += -2.123456789
 
-        masses = alphabet.get_residue_masses_batch(make_mass_batch([tokens], alphabet))
+        masses = alphabet.get_residue_masses(make_mass_batch([tokens], alphabet))
 
         assert masses == [expected]
 
@@ -651,7 +710,7 @@ class TestAlphabetMassCalculations:
         ]
         if not multiple:
             sequences, expected = sequences[:1], expected[:1]
-        masses = alphabet.get_residue_masses_batch(make_mass_batch(sequences, alphabet))
+        masses = alphabet.get_residue_masses(make_mass_batch(sequences, alphabet))
 
         assert len(masses) == len(expected)
         for peptide_masses, peptide_expected in zip(masses, expected, strict=True):
@@ -665,7 +724,7 @@ class TestAlphabetMassCalculations:
         alphabet = alphabet_terminal_masses
         terminal_n = alphabet.tok_to_idx["[MassShift:+12.345678901@Any_N-term]"]
         terminal_c = alphabet.tok_to_idx["[MassShift:-2.123456789@Any_C-term]"]
-        masses = alphabet.get_residue_masses_batch(make_mass_batch([[terminal_n], [terminal_n, terminal_c]], alphabet))
+        masses = alphabet.get_residue_masses(make_mass_batch([[terminal_n], [terminal_n, terminal_c]], alphabet))
 
         assert len(masses) == 2
         assert all(len(peptide) == 1 and math.isnan(peptide[0]) for peptide in masses)
@@ -673,7 +732,7 @@ class TestAlphabetMassCalculations:
     @pytest.mark.parametrize("shape", [(0, 3), (2, 0), None])
     def test_residue_mass_batch_accepts_empty_batches_and_sequences(self, alphabet, shape):
         batch = [] if shape is None else torch.empty(shape, dtype=torch.long)
-        assert alphabet.get_residue_masses_batch(batch) == ([[], []] if shape == (2, 0) else [])
+        assert alphabet.get_residue_masses(batch) == ([[], []] if shape == (2, 0) else [])
 
     @pytest.mark.parametrize("terminus", ["N-term", "C-term"])
     def test_residue_mass_batch_validates_residue_specific_terminal_placement(self, terminus, make_mass_batch):
@@ -682,7 +741,7 @@ class TestAlphabetMassCalculations:
         terminal = alphabet.tok_to_idx[f"[{annotation}]"]
         glycine = alphabet.tok_to_idx["G"]
         tokens = [terminal, glycine] if terminus == "N-term" else [glycine, terminal]
-        masses = alphabet.get_residue_masses_batch(make_mass_batch([tokens, tokens[::-1]], alphabet))
+        masses = alphabet.get_residue_masses(make_mass_batch([tokens, tokens[::-1]], alphabet))
 
         assert all(math.isfinite(mass) for mass in masses[0])
         assert any(math.isnan(mass) for mass in masses[1])
@@ -732,7 +791,7 @@ class TestAlphabetMassCalculations:
         torch.testing.assert_close(alphabet.calc_mass_batch_from_tokens(tokens, charges), expected, rtol=0, atol=0)
         assert alphabet.get_sequence_mass(tokens[0], charge) == expected.item()
         assert alphabet.get_sequence_mass(tokens[0].tolist(), charge) == expected.item()
-        assert alphabet.get_residue_masses_batch(tokens) == [[alphabet.idx_to_mass[token_a]]]
+        assert alphabet.get_residue_masses(tokens) == [[alphabet.idx_to_mass[token_a]]]
         torch.testing.assert_close(tokens, original, rtol=0, atol=0)
 
     def test_get_sequence_mass_simple(self, alphabet):
