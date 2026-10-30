@@ -28,8 +28,7 @@ class BaseSpectrumConverter(ABC):
 
     ``labeled`` conversion requires valid peptide labels for every spectrum and is
     the default. ``spectra-only`` conversion discards all peptide annotations.
-    Labels preserve chemistry independently of the model vocabulary. Select
-    model-encodable training targets separately after conversion.
+    Labels preserve chemistry independently of the model vocabulary.
 
     Attributes
     ----------

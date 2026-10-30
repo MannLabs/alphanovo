@@ -105,7 +105,9 @@ uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output 
 uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
 ```
 
-Benchmark MGF/HDF/Arrow files retain complete labels. Raw acquisition conversion may use `--mode spectra-only` before reference labels are available. Invalid spectrum data fails in either mode; training token selection runs separately with `scripts/preprocessing/prepare_training_labels.py`.
+Benchmark MGF/HDF/Arrow files retain complete labels. Raw acquisition conversion
+may use `--mode spectra-only` before reference labels are available. Invalid
+spectrum data fails in either mode.
 
 Labeled MGF exports use ProForma UniMod accessions and signed mass deltas.
 MGF/mzML imports resolve nearby numeric deltas to compatible default modifications;
