@@ -13,6 +13,7 @@ This module contains comprehensive tests for all converter functionality includi
 import re
 import shutil
 import subprocess
+import sys
 import traceback
 from array import array
 from concurrent.futures import ThreadPoolExecutor
@@ -37,7 +38,8 @@ from alphanovo.peptides import format_sequence_with_mods, modification_metadata
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.parsing import parse_modified_sequence
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.converters.base_converter import BaseSpectrumConverter, ConversionMode
+from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
+from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import (
@@ -306,6 +308,88 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
     ]
     pd.testing.assert_frame_equal(library.precursor_df[columns], restored.precursor_df[columns], check_dtype=False)
     pd.testing.assert_frame_equal(library.fragment_df, restored.fragment_df, check_dtype=False)
+
+
+@pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
+    converter, source = label_source(valid_labels)
+    converter.process_single_file(source, tmp_path)
+    library = SpecLibFlat()
+    library.load_hdf(str(source.with_suffix(".hdf")))
+    output = tmp_path / "export.mgf"
+    options = {} if mode is None else {"mode": mode}
+    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, **options)
+    assert "SOURCE_SPECTRUM_ID=" not in output.read_text()
+    spectra = _parse_mgf_content(output)
+    assert len(spectra) == len(library.precursor_df)
+    if mode == ConversionMode.SPECTRA_ONLY:
+        assert all("sequence" not in spectrum for spectrum in spectra)
+    else:
+        assert [spectrum["sequence"] for spectrum in spectra] == [
+            format_sequence_with_mods(row.sequence, row.mods, row.mod_sites)
+            for row in library.precursor_df.itertuples()
+        ]
+    for spectrum, start, stop in zip(
+        spectra,
+        library.precursor_df["flat_frag_start_idx"],
+        library.precursor_df["flat_frag_stop_idx"],
+        strict=True,
+    ):
+        np.testing.assert_array_equal(spectrum["peaks"], library.fragment_df.iloc[start:stop][["mz", "intensity"]])
+
+
+@pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
+@pytest.mark.parametrize(
+    "label",
+    [None, ("", "", ""), ("PEPXIDE", "", ""), ("MPEPTIDE", "Unknown@M", "1"), ("MPEPTIDE", "Oxidation@M", "2")],
+)
+def test_mgf_export_rejects_invalid_labels_before_writing(label_source, tmp_path, label):
+    converter, source = label_source(["PEPTIDE", "PEPTIDE"])
+    converter.process_single_file(source, tmp_path)
+    hdf = source.with_suffix(".hdf")
+    library = SpecLibFlat()
+    library.load_hdf(str(hdf))
+    if label is None:
+        library._precursor_df = library.precursor_df.drop(columns=["sequence", "mods", "mod_sites", "nAA"])
+    else:
+        library.precursor_df.loc[1, ["sequence", "mods", "mod_sites"]] = label
+    library.save_hdf(str(hdf))
+    output = tmp_path / "export.mgf"
+    with pytest.raises(ValueError, match=f"index {0 if label is None else 1}"):
+        convert_speclib_to_mgf(hdf, output)
+    assert not output.exists()
+    convert_speclib_to_mgf(hdf, output, mode=ConversionMode.SPECTRA_ONLY)
+    spectra = _parse_mgf_content(output)
+    assert len(spectra) == 2
+    assert all("sequence" not in spectrum for spectrum in spectra)
+
+
+@pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
+@pytest.mark.parametrize("folder", [False, True], ids=["file", "folder"])
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
+def test_mgf_export_cli_modes(label_source, tmp_path, folder, mode):
+    converter, source = label_source(["PEPTIDE", "M[+1.125]PEP"])
+    converter.process_single_file(source, tmp_path)
+    output = tmp_path / "exported"
+    result = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "alphanovo.utils.converters.speclib_to_mgf",
+            str(tmp_path if folder else source.with_suffix(".hdf")),
+            str(output),
+            *([] if mode is None else ["--mode", mode.value]),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    spectra = _parse_mgf_content(output / "labels.mgf")
+    assert len(spectra) == 2
+    assert all("sequence" in spectrum for spectrum in spectra) == (mode != ConversionMode.SPECTRA_ONLY)
 
 
 @pytest.mark.parametrize(
@@ -1033,20 +1117,20 @@ class TestSpecLibToMGF:
             ("M", "", "1", "must both be supplied"),
             ("MM", "Oxidation@M;Oxidation@M", "1", "Modification/site count differs"),
             ("MM", "Oxidation@M", "1;2", "Modification/site count differs"),
-            ("AM", "Oxidation@M", "1", "does not match site"),
-            ("M", "Acetyl@Any_N-term", "1", "does not match site"),
-            ("M", "Amidated@Any_C-term", "1", "does not match site"),
-            ("EPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "0", "does not match site"),
-            ("QPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1", "does not match site"),
-            ("AQPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "2", "does not match site"),
-            ("AMA", "Met->Hse@M^Any_C-term", "-1", "does not match site"),
-            ("AMM", "Met->Hse@M^Any_C-term", "2", "does not match site"),
-            ("MPEPTIDE", "MassShift:+3.5@M", "0", "does not match site"),
-            ("MPEPTIDE", "MassShift:+3.5@M", "-1", "does not match site"),
-            ("MPEPTIDE", "MassShift:+3.5@M", "99", "does not match site"),
+            ("AM", "Oxidation@M", "1", "does not match site 1 of peptide 'AM'"),
+            ("M", "Acetyl@Any_N-term", "1", "does not match site 1 of peptide 'M'"),
+            ("M", "Amidated@Any_C-term", "1", "does not match site 1 of peptide 'M'"),
+            ("EPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "0", "does not match site 0 of peptide 'EPEPTIDE'"),
+            ("QPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1", "does not match site 1 of peptide 'QPEPTIDE'"),
+            ("AQPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "2", "does not match site 2 of peptide 'AQPEPTIDE'"),
+            ("AMA", "Met->Hse@M^Any_C-term", "-1", "does not match site -1 of peptide 'AMA'"),
+            ("AMM", "Met->Hse@M^Any_C-term", "2", "does not match site 2 of peptide 'AMM'"),
+            ("MPEPTIDE", "MassShift:+3.5@M", "0", "does not match site 0 of peptide 'MPEPTIDE'"),
+            ("MPEPTIDE", "MassShift:+3.5@M", "-1", "does not match site -1 of peptide 'MPEPTIDE'"),
+            ("MPEPTIDE", "MassShift:+3.5@M", "99", "does not match site 99 of peptide 'MPEPTIDE'"),
             ("QM", "MassShift:+3.5@M^Typo", "2", "Unknown modification site"),
-            ("QM", "MassShift:+3.5", "2", "Unknown modification site"),
-            ("QM", "MassShift:+3.5@", "2", "Unknown modification site"),
+            ("QM", "MassShift:+3.5", "2", "Unknown modification site ''"),
+            ("QM", "MassShift:+3.5@", "2", "Unknown modification site ''"),
         ],
     )
     def test_export_rejects_invalid_annotations(self, sequence, modifications, sites, message):
@@ -1234,16 +1318,19 @@ class TestErrorHandling:
         [([0], {"charge": 0}), (slice(None), {"precursor_mz": 123.456, "charge": 5})],
         ids=["unknown-charge", "supplied-precursors"],
     )
-    def test_hdf_export_uses_library_precursors(self, tmp_path, converted_mgf, rows, values):
+    @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
+    def test_hdf_export_uses_library_precursors(self, tmp_path, label_source, rows, values):
+        converter, source = label_source(["PEPTIDE", "M[Oxidation]PEP"])
+        converter.process_single_file(source, tmp_path)
         library = SpecLibFlat()
-        library.load_hdf(str(converted_mgf.hdf_path))
+        library.load_hdf(str(source.with_suffix(".hdf")))
         for column, value in values.items():
             library.precursor_df.loc[rows, column] = value
         input_hdf = tmp_path / "library_precursors.hdf"
         library.save_hdf(str(input_hdf))
         output = tmp_path / "library_precursors.mgf"
 
-        convert_speclib_to_mgf(input_hdf, output, mode=ConversionMode.SPECTRA_ONLY)
+        convert_speclib_to_mgf(input_hdf, output)
 
         spectra = _parse_mgf_content(output)
         assert len(spectra) == len(library.precursor_df)
@@ -1251,7 +1338,10 @@ class TestErrorHandling:
         assert [spectrum.get("charge") for spectrum in spectra] == [
             int(charge) if charge > 0 else None for charge in library.precursor_df["charge"]
         ]
-        assert all("sequence" not in spectrum for spectrum in spectra)
+        assert [spectrum["sequence"] for spectrum in spectra] == [
+            format_sequence_with_mods(precursor.sequence, precursor.mods, precursor.mod_sites)
+            for precursor in library.precursor_df.itertuples()
+        ]
 
     def test_mgf_parser_malformed_spectrum(self, tmp_path):
         """Test MGF parser raises ValueError for malformed spectrum."""
