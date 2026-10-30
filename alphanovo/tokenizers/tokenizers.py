@@ -756,26 +756,31 @@ class Alphabet:
         raise TypeError("tokens must be a Tensor or list of Tensors")
 
     def calc_mass_batch_from_tokens(self, token_sequences: torch.Tensor, charges: torch.Tensor) -> torch.Tensor:
-        """
-        Calculate masses for a batch of token sequences.
+        """Calculate precursor m/z for a batch of token sequences.
 
         Parameters
         ----------
         token_sequences : torch.Tensor
-            A 2D tensor of token IDs. Shape: (batch_size, max_seq_length)
+            Token IDs of shape ``(batch_size, sequence_length)``. Tokens after
+            the first EOS are ignored; sequences without EOS use all tokens.
         charges : torch.Tensor
             A 1D tensor of positive charge states. Shape: (batch_size,)
 
         Returns
         -------
         torch.Tensor
-            A 1D tensor of calculated masses (m/z values). Shape: (batch_size,)
+            Precursor m/z values of shape ``(batch_size,)``, including water and
+            charge contributions, computed on the token device using float32
+            token masses.
         """
+        assert token_sequences.ndim == 2, "precursor masses require a batch of token sequences"
+        assert charges.shape == token_sequences.shape[:1], "each peptide requires one precursor charge"
         sequence_masses = self._neutral_sequence_masses(token_sequences)
         return (sequence_masses + charges * MASS_PROTON) / charges
 
     def _neutral_sequence_masses(self, token_sequences: torch.Tensor) -> torch.Tensor:
         """Calculate neutral peptide masses without changing token precision."""
+        token_sequences, _ = self.trim_after_eos(token_sequences)
         device = token_sequences.device
         valid_tokens_mask = (
             (token_sequences != self.padding_idx)
@@ -790,14 +795,37 @@ class Alphabet:
         sequence_masses += MASS_H2O
         return sequence_masses
 
-    def residue_mass_rows(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
+    def get_residue_masses_batch(self, token_sequences: torch.Tensor | list[torch.Tensor]) -> list[list[float]]:
         """Return residue masses with terminal shifts folded into adjacent residues.
 
-        Unresolved tokens retain NaN positions; empty emissions return empty lists.
-        """
-        return [self.get_residue_masses(self._strip_special_tokens(row.tolist())) for row in token_sequences]
+        Parameters
+        ----------
+        token_sequences : torch.Tensor | list[torch.Tensor]
+            Peptide token IDs in N-to-C order, as a rectangular 2D tensor or a
+            list of 1D tensors. Tokens after the first EOS are ignored; sequences
+            without EOS use all supplied tokens. Pass a batch of one for a
+            single peptide.
 
-    def get_residue_masses(self, tokens: Sequence[int]) -> list[float]:
+        Returns
+        -------
+        list[list[float]]
+            Precise residue masses without water or charge contributions.
+            Unknown and misplaced terminal tokens retain NaN positions. Empty
+            or framing-only emissions return empty lists; terminal-only
+            emissions return one NaN.
+        """
+        if isinstance(token_sequences, torch.Tensor):
+            assert token_sequences.ndim == 2, "residue masses require a batch of token sequences"
+            tokens_trimmed, _ = self.trim_after_eos(token_sequences)
+            return [self._fold_residue_masses(tokens) for tokens in tokens_trimmed.tolist()]
+        masses = []
+        for tokens in token_sequences:
+            assert tokens.ndim == 1, "ragged batches require one tensor per peptide"
+            tokens_trimmed, _ = self.trim_after_eos(tokens)
+            masses.append(self._fold_residue_masses(tokens_trimmed.tolist()))
+        return masses
+
+    def _fold_residue_masses(self, tokens: Sequence[int]) -> list[float]:
         """Convert peptide token IDs to residue masses.
 
         Generic N- and C-terminal modification deltas fold into the first and
@@ -819,10 +847,9 @@ class Alphabet:
 
         Notes
         -----
-        PAD, CLS, EOS, and MASK tokens are filtered wherever they occur. Callers
-        interpreting native emissions must first select the emitted prefix and
-        map unresolved tokens according to their input contract. Nonempty NaN
-        masses let metrics retain invalid emitted predictions in denominators.
+        Input has already been trimmed after EOS. PAD, CLS, EOS, and MASK tokens
+        are filtered. Nonempty NaN masses let metrics retain invalid emitted
+        predictions in denominators.
         """
         row = [token for token in tokens if token == self.unk_idx or token not in self.special_indices]
         if not row:

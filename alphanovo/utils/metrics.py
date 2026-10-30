@@ -935,7 +935,7 @@ class MassAUC(MassMetrics):
 
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         return self.compute_masses(
-            self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf
+            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets), conf
         )
 
     def compute_masses(self, preds: list[list[float]], targets: list[list[float]], conf: torch.Tensor) -> float:
@@ -1022,7 +1022,7 @@ class MassRecallAtFDR(MassMetrics):
     ) -> dict[str, float]:
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         return self.compute_masses(
-            self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf
+            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets), conf
         )
 
     def compute_masses(
@@ -1115,7 +1115,7 @@ class MassPrecisionRecall(MassMetrics):
     ) -> dict[str, float]:
         preds, targets = self.pad_and_stack_sequences(preds, targets)
         return self.compute_masses(
-            self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets), conf
+            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets), conf
         )
 
     def compute_masses(
@@ -1155,7 +1155,7 @@ class MassPrecisionRecallBatched(MassMetrics):
     -----
     All six counts are registered TorchMetrics states with sum reduction.
     Updates retain the metric device; distributed compute reduces counts
-    before calculating ratios. Token inputs use ``Alphabet.residue_mass_rows``;
+    before calculating ratios. Token inputs use ``Alphabet.get_residue_masses_batch``;
     explicit masses use the same core without vocabulary checks.
     """
 
@@ -1199,7 +1199,9 @@ class MassPrecisionRecallBatched(MassMetrics):
         prec_charge: torch.Tensor | list[torch.Tensor] | None = None,
         conf: torch.Tensor | list[float] | None = None,
     ) -> None:
-        self._update_masses(self.alphabet.residue_mass_rows(preds), self.alphabet.residue_mass_rows(targets))
+        self._update_masses(
+            self.alphabet.get_residue_masses_batch(preds), self.alphabet.get_residue_masses_batch(targets)
+        )
 
     def update_masses(
         self, preds: list[list[float]], targets: list[list[float]], *, conf: torch.Tensor | None = None
@@ -1380,7 +1382,7 @@ class MassMatchesPrecursor(MassMetrics):
                 )
             )
 
-        seq_mz = self._mass(seq, charge=prec_charge)
+        seq_mz = self.alphabet.get_sequence_mass(seq, charge=prec_charge)
         delta_mass_ppm = [
             self._calc_mass_error(seq_mz, prec_mz, prec_charge, isotope)
             for isotope in range(
@@ -1408,14 +1410,6 @@ class MassMatchesPrecursor(MassMetrics):
             matches.append(matches_seq)
             delta_mass_ppm.append(delta_mass_ppm_seq)
         return torch.tensor(matches), torch.tensor(delta_mass_ppm)
-
-    def _mass(self, gt_tokens: torch.Tensor, charge: int) -> float:
-        """Calculate a peptide's m/z from a 1D tensor of token indices."""
-        gt_tokens_batch = gt_tokens.unsqueeze(0)
-        charges_tensor = torch.tensor([charge], dtype=torch.long, device=gt_tokens.device)
-
-        mz_value_tensor = self.alphabet.calc_mass_batch_from_tokens(gt_tokens_batch, charges_tensor)
-        return float(mz_value_tensor.item())
 
     def _calc_mass_error(
         self,
@@ -1548,7 +1542,7 @@ class PrecursorMatchRate(MassMetrics):
         )
         matched = ((calc_mz[:, None] >= lower_bounds) & (calc_mz[:, None] <= upper_bounds)).any(dim=1)
         resolved = torch.tensor(
-            [bool(row) and np.isfinite(row).all() for row in self.alphabet.residue_mass_rows(preds)],
+            [bool(row) and np.isfinite(row).all() for row in self.alphabet.get_residue_masses_batch(preds)],
             device=preds.device,
         )
         matched &= resolved
