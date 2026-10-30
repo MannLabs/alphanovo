@@ -217,7 +217,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         self,
         config: DictConfig,
     ) -> None:
-        """Initialize a ModelController with WandB support.
+        """Initialize the controller with configured loggers and callbacks.
 
         Parameters
         ----------
@@ -321,7 +321,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         valid_peak_path: Iterable[str],
         resume_from_checkpoint: str | None = None,
     ) -> None:
-        """Train the model with WandB logging enabled.
+        """Train the model with the configured loggers and checkpoint resumption.
 
         Checkpoint resumption behavior:
         - If resume_from_checkpoint is a path, use that checkpoint
@@ -354,9 +354,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
     def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
-        This method requires annotated data (ground truth peptide sequences) to compute
-        performance metrics. With ``inference.compute_metrics=false``, labels are
-        excluded from loading and target filtering and tokenization are disabled.
+        Metrics require reference peptide labels. With
+        ``inference.compute_metrics=false``, labels are neither loaded nor tokenized,
+        and target-based filtering is disabled.
 
         In DDP, each rank only holds predictions for its own data shard. This
         method gathers predictions from all ranks so that rank 0 can build the
@@ -367,7 +367,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         ----------
         peak_path : iterable of str or Path
             The path with MS data files for predicting peptide sequences.
-            The data must include ground truth peptide sequence annotations.
+            Reference peptide labels are required only when computing metrics.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
 

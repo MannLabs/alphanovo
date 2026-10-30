@@ -20,11 +20,7 @@ from alphanovo.tokenizers import Alphabet
 
 @pytest.fixture
 def minimal_config(tmp_path):
-    """Load test config from YAML files using Hydra.
-
-    This fixture uses the test.yaml config and its dependencies from the config/ folder,
-    which provides a cleaner and more maintainable way to manage test configurations.
-    """
+    """Load the shared test configuration and its Hydra dependencies."""
     # Get the absolute path to the config directory
     config_dir = str(here() / "config")
 
