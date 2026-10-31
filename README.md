@@ -1,47 +1,89 @@
-# AlphaNovo
+# alphanovo
 
-De novo peptide sequencing with a shared spectrum encoder and two directional
-peptide decoders. Start with the [benchmark overview](docs/benchmark-overview.md)
-for the flow from source spectra to model comparisons and figures. The
-[benchmark guide](experiments/benchmark/README.md) provides commands and configuration.
-Shared benchmark preparation lives under `experiments/benchmark/`. External model
-execution and model-specific prediction formatting live in the private
-[baselines repository](https://github.com/BorgwardtLab/alphanovo_baselines).
+## Development - to get started
 
-## Setup
+Here're the instructions for getting this project to run for now:
 
-With `uv` installed, run from the repository root:
+### Option 1: Using uv (Recommended)
 
+1. Install `uv` if you haven't already:
 ```bash
-uv sync --extra dev
-uv run pre-commit install
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Python requirements and dependencies are defined in [pyproject.toml](pyproject.toml).
-Dataset paths and cluster settings are configured under `config/`; override them
-for your installation.
-
-## Training
-
+2. Clone the repo and change the directory:
 ```bash
-uv run python scripts/train.py
+git clone https://github.com/MannLabs/alphanovo.git && cd alphanovo
 ```
 
-Training evaluates the shared encoder once per batch and minimizes the mean of
-the N-to-C and C-to-N decoder losses. Validation reports both directions and fused
-metrics. Set `training.gradient_cosine_interval` to a step interval to log shared
-encoder gradient similarity, or `null` to disable it.
-
-For a cluster run, select a [Submitit launcher](config/hydra/launcher/README.md):
-
+3. Create and activate a virtual environment with Python 3.12:
 ```bash
-uv run python scripts/train.py hydra/launcher=slurm_raven_a100_gpu1 --multirun
+uv venv --python 3.12
+source .venv/bin/activate
 ```
 
-Experiment overrides live under `experiments/`. Run Hydra commands from the
-repository root so that its configuration search path resolves correctly.
+4. Install the dependencies:
+```bash
+uv sync --extra dev && pre-commit install
+```
+This installs the package and adds hooks to avoid committing dirty code.
 
-## Inference
+### Final setup steps (for both options)
+
+4. Create a directory for the data that Georg provided and copy the files there:
+```bash
+ln -s /fs/pool/pool-mann-borgwardt/alphapeptseq ./data
+```
+
+5. To try out the script you can just run the following command:
+```bash
+python scripts/running.py
+```
+
+6. To run inference, you can run the following command:
+```bash
+python experiments/species_benchmark/single_species_inference_benchmark.py logs.wandb.enable=false
+```
+
+The config for the checkpoint is available at `experiments/species_benchmark/nine_species_benchmark.yaml`
+
+### Inference notes
+
+AlphaNovo inference defaults to `inference.precursor_match_mode=ppm`, which matches
+predicted precursor mass within `inference.precursor_mass_tol` and does not require
+isolation-window metadata. Set `inference.precursor_match_mode=window` to use the
+physical per-spectrum isolation window instead. Window mode requires complete
+`isolation_window_target_mz`, `isolation_window_lower_offset`, and
+`isolation_window_upper_offset` values for every spectrum; missing or invalid rows
+are preserved as `NaN` during conversion and rejected only when AlphaNovo window-mode
+inference uses them.
+
+See [Precursor matching](docs/precursor_matching.md) for guidance on choosing
+between isolation-window and ppm precursor matching during inference.
+
+Autoregressive inference uses the decoder KV cache by default. Set
+`model.use_kv_cache=false` to use full-prefix recomputation, for example when
+comparing numerical behavior or performance.
+
+AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific
+peptide decoders. Training evaluates the encoder once per batch and optimizes the
+mean of the N-to-C and C-to-N decoder losses. Validation and testing decode
+both directions and report N-to-C, C-to-N, and fused metrics. Inference decodes
+both directions and merges their candidate pools: beam decoding returns the
+`num_return_sequences` highest-scoring candidates across both directions
+(`num_return_sequences` may be at most `2 * n_beams`), and greedy decoding
+returns the single higher-scoring direction's prediction. Ties
+select N-to-C. `model.decode_direction` selects which directional validation loss
+is also published under the existing `val/valid_greedy_loss` name; outputs and
+ground truth are always returned in canonical N-to-C order. Set
+`training.gradient_cosine_interval` to a positive step interval
+to log the exact cosine similarity between the two decoder losses' shared-encoder
+parameter gradients, or `null` to disable this diagnostic. Legacy single-decoder
+checkpoints are not compatible with the joint architecture.
+
+The standard training entry point trains the joint model. A saved joint checkpoint
+loads directly through the regular inference entry point; training-only auxiliary
+weights are skipped while all encoder and decoder weights remain strict:
 
 ```bash
 uv run python scripts/inference.py \
@@ -52,11 +94,8 @@ uv run python scripts/inference.py \
 ```
 
 The run writes `<name>_predictions.csv` with one row per predicted peptide;
-beam search yields several candidates per spectrum, ranked by `beam_rank`.
-Native predictions retain token IDs in `peptide_prediction` and native
-`source_file`/`spec_idx` identifiers. The private benchmark formatter uses the
-prepared-file mapping and saved vocabulary to derive benchmark entry IDs and
-exact residue masses. `sequence_with_bags` marks
+beam search yields several candidates per spectrum, ranked by `beam_rank`. `source_file` and
+`spec_idx` identify the spectrum as the converter stored them, `sequence_with_bags` marks
 residues whose order the fragments do not resolve, and `pif`, `sequence_coverage`,
 `sequence_gini`, `normalized_count` and `mass_accuracy` describe how well the candidate's
 fragments explain the spectrum. `inference.save_speclib=true` additionally writes
@@ -69,53 +108,74 @@ Annotation and export retain AlphaNovo's restriction to peptides of 1–50
 residues. For a single residue, alphabase returns NaN for sequence coverage and
 normalized count because there are no cleavage sites.
 
-Use a joint-decoder checkpoint with the regular inference entry point. Beam decoding
-merges both directions and returns the highest-scoring candidates, with
-`num_return_sequences <= 2 * n_beams`. Greedy decoding selects the higher-scoring
-direction, choosing N-to-C on ties. Outputs use canonical N-to-C order.
-The decoder KV cache is enabled by default; set `model.use_kv_cache=false` for
-full-prefix recomputation.
-
-Precursor matching defaults to `inference.precursor_match_mode=ppm` with
-`inference.precursor_mass_tol`. Window mode requires complete, valid
-`isolation_window_target_mz`, `isolation_window_lower_offset` and
-`isolation_window_upper_offset` metadata for every spectrum. See
-[precursor matching](docs/precursor_matching.md) for the conditions.
-
-For per-file metrics and predictions:
-
-```bash
-uv run python scripts/evaluate_per_file.py \
-  --checkpoint outputs/checkpoints/model.ckpt --peak-dir data/evaluation \
-  --output-csv outputs/evaluation/metrics.csv --predictions-dir outputs/evaluation/predictions \
-  --override model.prediction_method=greedy --override model.n_beams=1
-```
-
-For constrained decoding, use `--override model.prediction_method=constrained`
-and `--override model.n_beams=5`. Hardware and resource overrides
-are described in the [workflow guide](experiments/README.md).
+For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
+GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
+checkpoint, input directory, output directory, and run tag as its first four
+arguments.
 
 ## Spectrum conversion
 
-Convert MGF or mzML files to HDF spectral libraries, or export a library to MGF:
+Convert between MGF/mzML, HDF spectral libraries, and Arrow datasets:
 
 ```bash
 uv run python -m alphanovo.utils.converters.mgf_to_speclib input.mgf --output output/
-uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/
+uv run python -m alphanovo.utils.converters.mzml_to_speclib input.mzML --output output/ --mode spectra-only
 uv run python -m alphanovo.utils.converters.speclib_to_mgf input.hdf output.mgf
+uv run python scripts/preprocessing/convert_hdf_arrow.py hdf-to-arrow --input input.hdf --output output/
+uv run python scripts/preprocessing/convert_hdf_arrow.py arrow-to-hdf --input output/validation --output output.hdf
 ```
 
-Benchmark MGF/HDF/Arrow files retain complete labels. Raw acquisition conversion
-may use `--mode spectra-only` before reference labels are available. Invalid
-spectrum data fails in either mode.
+Every converter accepts `--mode labeled` (the default) and `--mode spectra-only`.
+Labeled conversion preserves valid labels for every converted spectrum and fails
+on a missing or invalid label. Spectra-only conversion discards all labels without
+parsing them; MGF output omits `SEQ`, while HDF/Arrow output has empty label
+columns and `nAA=0`.
+Spectra-only conversion also removes protein/gene assignments, peptide hashes,
+fragment-match metrics, candidate scores and bag annotations. HDF saving generates
+new hashes from the empty labels. Acquisition metadata and spectrum provenance are
+preserved.
+Labeled MGF exports use ProForma with UniMod IDs, such as `M[UNIMOD:35]`.
+Annotations without an accession use signed mass deltas, such as `M[+15.995]`.
+See [the dataset pipeline](docs/dataset_pipeline.md).
 
-Labeled MGF exports use ProForma UniMod accessions and signed mass deltas.
-MGF/mzML imports resolve nearby numeric deltas to compatible default modifications;
-prediction formatting retains producer masses. Missing precursor charges remain
-missing in saved files and are skipped by inference. See the
-[dataset pipeline](docs/dataset_pipeline.md) for these contracts.
+## Debugging
 
-## Tests
+For debugging the training process, you can use the following command:
+ `python scripts/running.py '+debug=debug'`
 
-Run `make test` for the CPU suite and `make test-cluster SITE=hyde` for
-GPU/distributed checks. Other sites are listed in the [test guide](tests/README.md).
+`config/debug/debug.yaml` only overrides the necessary parameters to reduce the
+training time and keep the debugging process as fast as possible.
+
+We recommend running the debugging process in an interactive slurm session, e.g.
+for raven GPU partition(a100):
+```bash
+srun --cpus-per-task=18 --mem=10G --gres=gpu:a100:1 --job-name=interactive --time=23:30:00 --pty /bin/bash  -i
+```
+for mpib `hyde` partition (H100):
+```bash
+srun -p p.hpcl94g --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:h100:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
+```
+for mpib `p.hpcl93` partition (L40S):
+```bash
+srun -p p.hpcl93 --cpus-per-task=10 --mem-per-cpu=4G --gres=gpu:1 --job-name=interactive --time 10-00:00:00 --pty /bin/bash  -i
+```
+
+Note: the job should be called `interactive` for [this reason](https://lightning.ai/docs/fabric/2.4.0/guide/multi_node/slurm.html#interactive-mode).
+
+## Experiments
+
+Similarly for ablations and experiments, you can use the following command **in a login node**:
+```bash
+python scripts/running.py '+experiment/dec_rev=dec_rev' model.reverse=true hydra/launcher=slurm_raven_a100_gpu1 --multirun
+```
+
+Select a queue preset from [`config/hydra/launcher`](config/hydra/launcher/README.md).
+Use overrides for GPU types, node counts, and experiment resources.
+```yaml
+  - override /hydra/launcher: slurm_raven_a100_gpu1
+```
+
+Paths are also filesystem/cluster dependent, you can override them in the config file, see `config/data`.
+```yaml
+  - override /data: raven_massivekb_subset (can be changed to mpib_massivekb_subset)
+```

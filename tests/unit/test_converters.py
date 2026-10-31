@@ -361,6 +361,61 @@ def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
+@pytest.mark.parametrize("mode", list(ConversionMode))
+@pytest.mark.parametrize(
+    ("metadata", "headers_expected"),
+    [
+        pytest.param(
+            {
+                "spectrum_title": "Index=999,SourceFile=run_A",
+                "source_file": "run_A.mzML",
+                "source_spectrum_id": "0009876",
+            },
+            ("Index=999,SourceFile=run_A", "10", "run_A.mzML"),
+            id="stored-metadata",
+        ),
+        pytest.param(
+            {"source_file": "labels.mgf"},
+            ("Index=10,SourceFile=input", "10", "labels.mgf"),
+            id="source-file-only",
+        ),
+        pytest.param(
+            {},
+            ("Index=10,SourceFile=input", "10", "input.hdf"),
+            id="no-source-metadata",
+        ),
+    ],
+)
+def test_mgf_export_spectrum_identity(label_source, tmp_path, mode, metadata, headers_expected):
+    converter, source = label_source(["PEPTIDE"])
+    assert converter.process_single_file(source, tmp_path) == 1
+    library = SpecLibFlat()
+    library.load_hdf(str(source.with_suffix(".hdf")))
+    metadata_columns = ["spectrum_title", "source_file", "source_spectrum_id"]
+    library._precursor_df = library.precursor_df.drop(
+        columns=library.precursor_df.columns.intersection(metadata_columns)
+    )
+    for column, value in metadata.items():
+        library.precursor_df[column] = value
+    input_hdf = tmp_path / "input.hdf"
+    library.save_hdf(str(input_hdf))
+    output_mgf = tmp_path / "output.mgf"
+
+    convert_speclib_to_mgf(input_hdf, output_mgf, mode=mode)
+
+    with mgf.read(str(output_mgf), use_index=False) as reader:
+        spectra = list(reader)
+    assert len(spectra) == 1
+    params = spectra[0]["params"]
+    assert tuple(params[key] for key in ("title", "scans", "source_file")) == headers_expected
+    assert "source_spectrum_id" not in params
+    assert MGFParser.process_single_file(output_mgf, tmp_path, mode=mode) == 1
+    restored = SpecLibFlat()
+    restored.load_hdf(str(output_mgf.with_suffix(".hdf")))
+    assert restored.precursor_df["spec_idx"].tolist() == [10]
+
+
+@pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
 def test_mgf_export_preserves_spectra_with_unusable_labels(label_source, tmp_path, converter_label_case, caplog):
     _raw_label, label, malformed = converter_label_case
     converter, source = label_source(["PEPTIDE", "PEPTIDE"])
@@ -756,16 +811,30 @@ class TestModifiedSequenceParsing:
 class TestMGFParser:
     """Test the MGFParser class."""
 
-    def test_process_single_file_prefers_scans_to_title(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("headers", "scan_expected"),
+        [
+            pytest.param("TITLE=Index=999\nSCANS=123\n", 123, id="scans-over-title"),
+            pytest.param("TITLE=999\nSCANS=0\n", 0, id="scan-zero-over-title"),
+            pytest.param("SCANS=123\n", 123, id="scans-only"),
+            pytest.param("TITLE=Index=999\n", 999, id="index-title"),
+            pytest.param("TITLE=999\n", 999, id="numeric-title"),
+            pytest.param("TITLE=descriptive title\n", 0, id="descriptive-title"),
+            pytest.param("", 0, id="block-position"),
+        ],
+    )
+    def test_process_single_file_scan_precedence(self, tmp_path, headers, scan_expected):
         input_mgf = tmp_path / "scan_metadata.mgf"
         input_mgf.write_text(
-            "BEGIN IONS\nTITLE=Index=999\nSCANS=123\nPEPMASS=500.0\nCHARGE=2+\nSEQ=PEPTIDE\n100.0 10.0\nEND IONS\n"
+            f"BEGIN IONS\n{headers}PEPMASS=500.0\nCHARGE=2+\nSEQ=PEPTIDE\n"
+            "ISOLATION_WINDOW_TARGET_MZ=500.0\nISOLATION_WINDOW_LOWER_OFFSET=0.7\n"
+            "ISOLATION_WINDOW_UPPER_OFFSET=0.7\n100.0 10.0\nEND IONS\n"
         )
 
-        assert MGFParser.process_single_file(input_mgf, tmp_path, mode=ConversionMode.SPECTRA_ONLY) == 1
+        assert MGFParser.process_single_file(input_mgf, tmp_path) == 1
         library = SpecLibFlat()
-        library.load_hdf(str(tmp_path / "scan_metadata.hdf"))
-        assert library.precursor_df["spec_idx"].tolist() == [123]
+        library.load_hdf(str(input_mgf.with_suffix(".hdf")))
+        assert library.precursor_df["spec_idx"].tolist() == [scan_expected]
 
     @pytest.mark.parametrize(("charge", "expected"), [("2+", 2), ("10+", 10)])
     def test_extract_charge(self, charge, expected):
