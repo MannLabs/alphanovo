@@ -30,7 +30,7 @@ def test_full_cluster_draws_preserve_paired_spectrum_weighted_recall(panel):
     denominators = weights @ np.asarray([1, 3])
     expected_baseline = weights[:, 1] * 3 / denominators * 100
     expected_removed = weights[:, 0] / denominators * 100
-    np.testing.assert_array_equal(absolute.replicates, np.column_stack([expected_baseline, expected_removed]))
+    np.testing.assert_array_equal(absolute.draws, np.column_stack([expected_baseline, expected_removed]))
     assert [row["recall_percent"] for row in absolute.rows] == [75, 25]
     assert all((row["n_spectra"], row["n_groups"]) == (4, 2) for row in absolute.rows)
     assert absolute.metadata["draw_size"] == 2
@@ -42,7 +42,7 @@ def test_full_cluster_draws_preserve_paired_spectrum_weighted_recall(panel):
 def test_identical_models_retain_absolute_sampling_uncertainty(panel):
     identical = replace(panel, correctness=np.repeat(panel.correctness[:, :1], 2, axis=1))
     absolute = absolute_bootstrap(identical, replicates=100)
-    np.testing.assert_array_equal(absolute.replicates[:, 0], absolute.replicates[:, 1])
+    np.testing.assert_array_equal(absolute.draws[:, 0], absolute.draws[:, 1])
     assert all(row["lower_percent"] < row["upper_percent"] for row in absolute.rows)
     assert all(row["status"] == "estimable" for row in absolute.rows)
 

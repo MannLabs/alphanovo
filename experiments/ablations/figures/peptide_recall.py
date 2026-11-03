@@ -36,13 +36,13 @@ class BootstrapResult:
         Absolute peptide recall and confidence intervals in percent per checkpoint.
     metadata : dict
         Sampling unit, replicate count, seeds and conditional inference scope.
-    replicates : numpy.ndarray
+    draws : numpy.ndarray
         Paired sampled values shaped ``(replicates, variants)``.
     """
 
     rows: list[dict]
     metadata: dict
-    replicates: np.ndarray
+    draws: np.ndarray
 
 
 def _metadata(panel: PairedSpectrumCorrectness, n_groups: int, replicates: int, seed: int) -> dict:
@@ -105,7 +105,7 @@ def absolute_bootstrap(panel: PairedSpectrumCorrectness, *, replicates: int = 20
         }
         rows.append(row)
     metadata = _metadata(panel, result.n_units, replicates, seed)
-    return BootstrapResult(rows, metadata, result.replicates)
+    return BootstrapResult(rows, metadata, result.draws)
 
 
 def recall_groups(study: dict) -> list[tuple[str, str, list[str], dict[str, InferenceSelection], str]]:
@@ -148,7 +148,7 @@ def _collect_statistics(study: dict) -> tuple[list, list, dict[str, np.ndarray]]
                 **result.metadata,
             }
         )
-        draws[key] = result.replicates
+        draws[key] = result.draws
         logger.info("Computed absolute recall: {}, {}", comparison, name)
     return rows, sources, draws
 

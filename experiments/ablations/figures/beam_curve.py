@@ -91,7 +91,7 @@ def compute_peptide_recall_by_beam_width(spec_path: Path, output_root: Path) -> 
         ],
         "training_seed_uncertainty": "not_estimated_one_checkpoint",
     }
-    draws = {f"panel_{index}": result.replicates for index, result in enumerate(results)}
+    draws = {f"panel_{index}": result.draws for index, result in enumerate(results)}
     write_statistics(report, draws, output_root)
     return report
 
