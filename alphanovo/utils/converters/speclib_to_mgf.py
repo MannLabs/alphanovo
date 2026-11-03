@@ -101,12 +101,6 @@ def convert_speclib_to_mgf(input_hdf: Path, output_mgf: Path) -> None:
         Path to the input HDF spectral library file.
     output_mgf : Path
         Path for the output MGF file.
-
-    Notes
-    -----
-    Export the library's ``precursor_mz`` and ``charge`` columns and retain its
-    peptide annotations. Populate ``charge`` upstream with acquisition charge;
-    search-engine assignments can differ.
     """
     logger.info(f"Loading spectral library from {input_hdf}...")
     speclib = SpecLibFlat()

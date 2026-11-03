@@ -63,3 +63,6 @@ Under `output_root`: `inputs/` (eligible predictions, cohort and folds), `sequen
 (discovery filtering), `search_inputs/` and `searches/`, `reporting/summary/` (search yields),
 `taxonomy/`, `validation/{reinjection,pooled}/` (recovery and catalogue omissions) and
 `artwork/{main,supplement}/`. Temporary files go under `scratch_root`.
+
+- Prefer native operations in existing dependencies over custom data-processing
+  frameworks, without adding dependencies.
