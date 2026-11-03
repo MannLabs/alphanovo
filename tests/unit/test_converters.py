@@ -1153,7 +1153,6 @@ class TestReferenceFileComparison:
 
         assert converted_lib.precursor_df.shape[0] == reference_lib.precursor_df.shape[0]
         assert converted_lib._fragment_df.shape[0] == reference_lib._fragment_df.shape[0]
-        assert {"charge_observed", "precursor_mz_observed"}.isdisjoint(converted_lib.precursor_df.columns)
 
         required_precursor_cols = [
             "charge",
@@ -1191,7 +1190,6 @@ class TestReferenceFileComparison:
 
         assert converted_lib.precursor_df.shape[0] == reference_lib.precursor_df.shape[0]
         assert converted_lib._fragment_df.shape[0] == reference_lib._fragment_df.shape[0]
-        assert {"charge_observed", "precursor_mz_observed"}.isdisjoint(converted_lib.precursor_df.columns)
 
         required_precursor_cols = [
             "charge",

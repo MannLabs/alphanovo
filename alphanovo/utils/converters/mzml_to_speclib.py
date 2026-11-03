@@ -117,12 +117,6 @@ class MzMLParser(BaseSpectrumConverter):
         ------
         ValueError
             If a required precursor field is missing or invalid.
-
-        Notes
-        -----
-        Supply acquisition charge upstream in the selected ion's ``charge state``;
-        search-engine assignments can differ. Conversion preserves this value
-        as ``charge``.
         """
         try:
             precursor_info = spectrum["precursorList"]["precursor"]
