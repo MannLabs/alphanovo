@@ -65,9 +65,7 @@ def _metadata(panel: PairedSpectrumCorrectness, n_groups: int, replicates: int, 
     }
 
 
-def absolute_bootstrap(
-    panel: PairedSpectrumCorrectness, *, replicates: int = 2000, seed: int = 42, chunk_size: int = 32
-) -> BootstrapResult:
+def absolute_bootstrap(panel: PairedSpectrumCorrectness, *, replicates: int = 2000, seed: int = 42) -> BootstrapResult:
     """Estimate absolute peptide recall with shared backbone-cluster draws.
 
     Parameters
@@ -78,8 +76,6 @@ def absolute_bootstrap(
         Monte Carlo replicate count.
     seed : int, default=42
         Resampling RNG seed, independent of model training seeds.
-    chunk_size : int, default=32
-        Bound on replicate multiplicity vectors held together.
 
     Returns
     -------
@@ -91,8 +87,7 @@ def absolute_bootstrap(
     result = cluster_bootstrap(
         panel.correctness,
         panel.backbone_ids,
-        reference=None,
-        settings=BootstrapSettings(replicates=replicates, seed=seed, chunk_size=chunk_size, confidence_level=0.95),
+        settings=BootstrapSettings(replicates=replicates, seed=seed, confidence_level=0.95),
         scale=100,
     )
     rows = []

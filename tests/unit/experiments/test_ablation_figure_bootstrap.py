@@ -39,12 +39,6 @@ def test_full_cluster_draws_preserve_paired_spectrum_weighted_recall(panel):
     assert (absolute.rows[1]["lower_percent"], absolute.rows[1]["upper_percent"]) == (0, 100)
 
 
-def test_chunk_size_does_not_change_draws(panel):
-    first = absolute_bootstrap(panel, replicates=99, chunk_size=1)
-    second = absolute_bootstrap(panel, replicates=99, chunk_size=32)
-    np.testing.assert_array_equal(first.replicates, second.replicates)
-
-
 def test_identical_models_retain_absolute_sampling_uncertainty(panel):
     identical = replace(panel, correctness=np.repeat(panel.correctness[:, :1], 2, axis=1))
     absolute = absolute_bootstrap(identical, replicates=100)

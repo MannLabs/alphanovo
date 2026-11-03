@@ -243,7 +243,7 @@ def paired_differences(pair: PairedDataset, *, replicates: int = 2000, seed: int
         for metric_index, metric in enumerate(METRICS):
             samples = (draws[:, point_index, 1, metric_index] - draws[:, point_index, 0, metric_index]) * 100
             undefined = int(np.count_nonzero(~np.isfinite(samples)))
-            low, high, status = percentile_interval(samples, n_groups, reference=False)
+            low, high, status = percentile_interval(samples, n_groups)
             if undefined:
                 status = "undefined_precision_replicates"
             delta = (points[2 * point_index + 1][metric] - points[2 * point_index][metric]) * 100
