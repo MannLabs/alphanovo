@@ -63,7 +63,6 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
 - Prefer job-failure and final-completion events over periodic status polling. Use scheduler dependencies for stage handoffs and notifications.
-- For Figure 5, offload only DDA/MSFragger search, source correction and confidence estimation to Viper. Keep reporting, taxonomy, validation and figures on Hyde; do not stage their large reference datasets on Viper.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Document experiment launch commands in module-level docstrings; READMEs are also suitable. Use existing Hydra/Submitit entry points instead of a custom relaunch wrapper.
@@ -290,7 +289,8 @@ Use that file for journal requirements; the rules below describe project convent
 - **Panels are lettered in assembled figures.** Keep lettering as editable text
   separate from individual data panels.
 - **Minimal figure text.** Keep essential labels in the artwork; move explanations and brief
-  methodological context to separately maintained manuscript captions.
+  methodological context to separately maintained manuscript captions. Join label parts with
+  words or spacing, not separator glyphs such as ·, ⋅, • or |.
 - **Captions live outside code.** Do not store or generate manuscript figure captions in plotting
   code.
 - **One style across the full set of figures.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import psutil
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
@@ -37,36 +38,8 @@ class SharedIndices:
 _indices: SharedIndices | None = None
 
 
-def process_memory(pid: int) -> dict[str, int]:
-    """Read Linux memory usage for one process.
-
-    Parameters
-    ----------
-    pid : int
-        Identifier of the process to measure.
-
-    Returns
-    -------
-    dict[str, int]
-        Resident, private and shared memory in KiB, plus proportional memory
-        usage that divides shared pages among the processes using them.
-    """
-    fields = {}
-    for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
-        parts = line.split()
-        if parts[0] in {"Rss:", "Pss:", "Private_Clean:", "Private_Dirty:", "Shared_Clean:", "Shared_Dirty:"}:
-            fields[parts[0][:-1]] = int(parts[1])
-    return {
-        "rss_kib": fields["Rss"],
-        "pss_kib": fields["Pss"],
-        "private_kib": fields["Private_Clean"] + fields["Private_Dirty"],
-        "shared_kib": fields["Shared_Clean"] + fields["Shared_Dirty"],
-    }
-
-
 def _require_owner_memory(plan: dict) -> None:
-    memory = process_memory(os.getpid())
-    if 1024 * memory["pss_kib"] > plan["index_owner_bytes"]:
+    if psutil.Process().memory_full_info().pss > plan["index_owner_bytes"]:
         raise MemoryError("Shared index owner exceeds its declared construction/steady memory budget")
 
 

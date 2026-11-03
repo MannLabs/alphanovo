@@ -15,6 +15,7 @@ from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import psutil
 import pyarrow as pa
 import pyarrow.parquet as pq
 import typer
@@ -50,10 +51,10 @@ def _initialize(cpus: tuple[int, ...], counter: Synchronized, progress: Queue, w
 
 
 def _require_worker_memory() -> dict:
-    memory = shared.process_memory(os.getpid())
-    if 1024 * memory["private_kib"] > _WORK["memory_plan"]["worker_bytes"]:
+    memory = psutil.Process().memory_full_info()
+    if memory.uss > _WORK["memory_plan"]["worker_bytes"]:
         raise MemoryError("Shared scan worker exceeds its declared private working memory budget")
-    return memory
+    return memory._asdict()
 
 
 def _match_chunk(
@@ -112,9 +113,10 @@ def _scan_partition(task: tuple[str, int]) -> dict:
     def progress(stage: str) -> None:
         nonlocal last_progress
         state["stage"] = stage
-        _require_worker_memory()
         now = time.monotonic()
         if now - last_progress >= _WORK["progress_seconds"]:
+            # Reading smaps on every chunk costs a large share of scan time; check at the progress interval.
+            _require_worker_memory()
             with suppress(queue.Full):
                 _PROGRESS.put_nowait(dict(state))
             last_progress = now

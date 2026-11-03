@@ -14,6 +14,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     SINGLE_TO_BAG,
     _compute_element_lengths,
     _select_seed_anchors_spaced,
+    anchor_bag_matches,
     anchor_bag_search,
     build_flat_proteome,
     expand_pattern_variants,
@@ -821,3 +822,17 @@ class TestMassEquivalenceExpansion:
         )
 
         assert "PENTLDE" in p2prot
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_anchor_bag_matches_agrees_with_anchor_bag_search(workers):
+    fasta = {
+        "P1": "MPEPTIDEKAAAA",
+        "P2": "GGGWAWKLLLL",
+        "P3": "MKTAYIAKQRQISFVK",
+        "P4": "QQQQPEPTLDE",
+        "P5": "HHHHHHHH",
+    }
+    patterns = ["P[EP]TIDE", "W[AW]K", "[KM]TAYIAK", "Q[QR]QI", "[ST]FVK", "C[CW]C"]
+    not_found, _, _ = anchor_bag_search(patterns, fasta, find_any=True)
+    assert anchor_bag_matches(patterns, fasta, workers=workers) == set(patterns) - not_found

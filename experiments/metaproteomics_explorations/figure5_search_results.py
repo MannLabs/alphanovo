@@ -1,29 +1,28 @@
 """Count accepted peptide-spectrum matches and peptide groups from database searches.
 
-Inputs are the MSFragger/FragPipe reports and the complete AlphaNovo peptide
-entries offered to each search. Reported Probability >= 0.99 selects target
-peptide-spectrum matches before aggregation. An AlphaNovo assignment must match
-the complete appended peptide with an allowed modification placement; a protein
-accession containing a shorter peptide does not establish that assignment.
+Inputs are the FragPipe reports of each search. Reported Probability >= 0.99
+selects target peptide-spectrum matches before aggregation. A match is credited
+to AlphaNovo when every target protein it maps to is an appended AlphaNovo entry;
+any reference protein credits the reference instead.
 
 Outputs include accepted matches, their reference/AlphaNovo assignments and
 peptide groups linked by the shared mass-equivalent replacement rules. Observed
 peptides connect groups; unseen intermediate sequences do not. Search-level
 confidence estimates do not establish an error rate for an AlphaNovo-only subset."""
 
+import csv
 import json
 import math
 import multiprocessing
-import os
-import re
+import sys
 import time
 from array import array
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, BinaryIO
+from typing import Annotated
 
 import pandas as pd
 import pyarrow as pa
@@ -32,41 +31,58 @@ import typer
 from loguru import logger
 from omegaconf import OmegaConf
 
+from alphanovo.cli.dda_search import APPENDED_PREFIX
 from alphanovo.utils import mass_equivalent, peptides, relations
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
-from experiments.metaproteomics_explorations import mapping_evidence
-from experiments.metaproteomics_explorations import reinjection_results as reports
-from experiments.metaproteomics_explorations import reinjection_screen as screening
-from experiments.metaproteomics_explorations import reinjection_search_space as search_space
-from scripts.dda_search import peptide_inputs
+from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
-REPORT_FORMAT = "figure5_intact_report"
-RESULTS_FORMAT = "figure5_intact_results"
+REPORT_FORMAT = "figure5_report"
+RESULTS_FORMAT = "figure5_results"
 REPORT_BATCH_SIZE_ROWS = 10_000
 MASS_GROUP_BATCH_SIZE_PEPTIDES = 1_000
-SOURCE_FLAGS = ("reference_assignment", "appended_assignment", "unresolved_assignment")
-PRIMARY_FLAGS = ("primary_reference_assignment", "primary_appended_assignment", "primary_unresolved_assignment")
+SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 EXPECTED_SEARCHES = (
     "pooled_standard",
     "pooled_augmented",
     *(f"crossfit_{fold}_{arm}" for fold in "ABC" for arm in ("standard", "augmented")),
     *(f"all12_{fold}" for fold in "ABC"),
 )
+JOIN_POLICY = {
+    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
+    "probability_comparator": ">=",
+    "probability_field": "Probability",
+    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 in every target search condition before counting or peptide deduplication",
+    "psm": "target membership in independently Philosopher-filtered psm.tsv with reported Probability >= 0.99",
+    "peptide": "literal Peptide membership in independently Philosopher-filtered peptide.tsv",
+    "ion": "literal sequence, modified form and charge membership in independently Philosopher-filtered ion.tsv",
+    "thresholds": {"psm": 0.01, "ion": 0.01, "peptide": 0.01},
+    "target_only": True,
+    "target_owners": "nonempty union of Protein and Mapped Proteins with at least one non-decoy accession, independent of primary ordering",
+    "spectrum_unit": "acquisition run plus integer native scan; charge excluded",
+}
+SOURCE_POLICY = {
+    "fields": ["Protein", "Mapped Proteins"],
+    "rule": "AlphaNovo if every target protein is an appended a| entry; reference if any target protein is a reference protein",
+    "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
+    "categories": "reference_shared if any observation is reference-credited; otherwise an_only",
+    "shared_assignments": "any reference-credited AND any AlphaNovo-credited observation of the same sequence",
+}
 POLICY = {
     "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
     "probability_comparator": ">=",
     "probability_field": "Probability",
     "probability_aggregation": "inclusive reported PSM Probability >= 0.99 before counting or peptide deduplication",
     "probability_population": "every target search arm before peptide deduplication",
-    "reinjection_acceptance": reports.JOIN_POLICY,
-    "reinjection_sources": reports.SOURCE_POLICY,
-    "pooled_acceptance": "target PSM membership with reported Probability >= 0.99; the independently filtered peptide-report endpoint requires qualifying target PSM support, while pooled PSM acceptance retains its existing report rules",
-    "pooled_main_b": "qualifying target PSM counts and independently filtered peptide-report mass groups with qualifying PSM support; primary source flags",
-    "pooled_main_c_f": "PSM-derived I/L-normalized sequences; any valid appended primary assignment across runs takes precedence",
+    "reinjection_acceptance": JOIN_POLICY,
+    "sources": SOURCE_POLICY,
+    "pooled_acceptance": "target PSM membership with reported Probability >= 0.99; the independently filtered peptide-report endpoint requires qualifying target PSM support",
+    "pooled_main_b": "qualifying target PSM counts and independently filtered peptide-report mass groups with qualifying PSM support",
+    "pooled_main_c_f": "PSM-derived I/L-normalized sequences; any AlphaNovo-credited observation across runs takes precedence",
     "mass_groups": "connected components over observed I/L-normalized sequences linked by the shared mass-equivalent substitutions, including D->N and E->Q reversions",
-    "mass_group_an_only": "any reference or unresolved member excludes that population's entire group from AN-only",
-    "qualification": "candidates retain only sequences with complete negative evidence in every eligible discovery owner; incomplete and invalid evidence cannot certify absence",
+    "mass_group_an_only": "any reference-credited member excludes that population's entire group from AN-only",
+    "mass_group_reference": "in each pooled search, a peptide-report mass group with any reference-credited member "
+    "counts as reference and every other group as appended_only",
 }
 OBSERVATION_SCHEMA = pa.schema(
     [
@@ -83,25 +99,9 @@ OBSERVATION_SCHEMA = pa.schema(
         ("psm_report_row", pa.int64()),
         *[
             (name, pa.bool_())
-            for name in (
-                "target",
-                "accepted",
-                "peptide_report_member",
-                "ion_report_member",
-                *SOURCE_FLAGS,
-                *PRIMARY_FLAGS,
-            )
+            for name in ("target", "accepted", "peptide_report_member", "ion_report_member", *SOURCE_FLAGS)
         ],
-        *[
-            (name, pa.string())
-            for name in (
-                "protein_ids",
-                "appended_protein_ids",
-                "rejected_appended_protein_ids",
-                "unresolved_protein_ids",
-            )
-        ],
-        ("mapped_proteins_complete", pa.bool_()),
+        ("protein_ids", pa.string()),
         ("psm_raw", pa.string()),
     ]
 )
@@ -120,41 +120,67 @@ PEPTIDE_SCHEMA = pa.schema(
             )
         ],
         ("report_row", pa.int64()),
-        *[(name, pa.bool_()) for name in (*SOURCE_FLAGS, *PRIMARY_FLAGS)],
-        *[
-            (name, pa.string())
-            for name in (
-                "protein_ids",
-                "appended_protein_ids",
-                "rejected_appended_protein_ids",
-                "unresolved_protein_ids",
-                "supported_constituent_forms",
-            )
-        ],
+        *[(name, pa.bool_()) for name in SOURCE_FLAGS],
+        ("protein_ids", pa.string()),
         ("report_raw", pa.string()),
-    ]
-)
-ASSIGNMENT_SCHEMA = pa.schema(
-    [
-        *[(name, pa.string()) for name in ("observation_id", "normalized_sequence", "arm", "primary_protein")],
-        *[
-            (name, pa.list_(pa.string()))
-            for name in ("protein_ids", "appended_proteins", "rejected_appended_proteins", "unresolved_proteins")
-        ],
     ]
 )
 WORKER_SEQUENCE_INDEX: dict[str, int] = {}
 WORKER_MASS_REPLACEMENTS: dict[str, tuple[str, ...]] = {}
 
 
+def _rows(path: Path, required: set[str]) -> Iterator[dict[str, str]]:
+    csv.field_size_limit(sys.maxsize)
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        if required - set(reader.fieldnames or ()):
+            raise ValueError(f"{path}: missing fields {sorted(required - set(reader.fieldnames or ()))}")
+        yield from reader
+
+
+def _proteins(row: dict) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            part.strip().split()[0]
+            for value in (row["Protein"], row["Mapped Proteins"])
+            for part in (value or "").split(",")
+            if part.strip()
+        )
+    )
+
+
+def _target(row: dict) -> bool:
+    return any(not owner.startswith("rev_") for owner in _proteins(row))
+
+
+def _ion_key(row: dict, *, psm: bool) -> tuple[str, str, int]:
+    sequence = row["Peptide" if psm else "Peptide Sequence"]
+    modified = row["Modified Peptide" if psm else "Modified Sequence"] or sequence
+    charge = int(row["Charge"])
+    _require(not charge < 1, "Nonpositive ion charge")
+    return sequence, modified, charge
+
+
+def _spectrum_identity(row: dict, runs: set[str]) -> tuple[str, int, int]:
+    parts = row["Spectrum"].rsplit(".", 3)
+    if len(parts) != 4:
+        raise ValueError(f"Malformed Spectrum {row['Spectrum']}")
+    run, first, last, charge = parts
+    if run not in runs or not all(part.isdigit() for part in (first, last, charge)):
+        raise ValueError(f"Unexpected run/scan/charge {row['Spectrum']}")
+    scan, final_scan, charge = int(first), int(last), int(charge)
+    if scan < 1 or scan != final_scan or charge != int(row["Charge"]):
+        raise ValueError(f"Unexpected run/scan/charge {row['Spectrum']}")
+    return run, scan, charge
+
+
 @dataclass(frozen=True)
 class SearchInputs:
-    """Configured search files and chemistry needed to read one search report."""
+    """Configured search files needed to read one search report."""
 
     row: dict
     completed: dict
     reports: dict[str, str]
-    settings: screening.ScreenSettings
 
 
 def _load(path: Path) -> dict:
@@ -182,36 +208,12 @@ def _search_population(name: str) -> tuple[str, str, str]:
     return fold, "baseline" if arm == "standard" else "heldout_augmented", arm
 
 
-def _screen_settings(native: dict) -> screening.ScreenSettings:
-    expected = {"variable_mod_01": "15.9949 M 3", "variable_mod_02": "42.0106 [^ 1", "add_C_cysteine": "57.02146"}
-    if any(native[key] != value for key, value in expected.items()):
-        raise ValueError("Report source translator requires the configured Figure 5 chemistry")
-    lower, upper = map(float, native["digest_mass_range"].split())
-    charges = list(map(int, native["precursor_charge"].split()))
-    isotopes = list(map(int, native["isotope_error"].split("/")))
-    return screening.ScreenSettings(
-        precursor_ppm=float(native["precursor_true_tolerance"]),
-        fragment_ppm=float(native["fragment_mass_tolerance"]),
-        isotope_min=min(isotopes),
-        isotope_max=max(isotopes),
-        min_length=int(native["digest_min_length"]),
-        max_length=int(native["digest_max_length"]),
-        min_mass=lower,
-        max_mass=upper,
-        missed_cleavages=int(native["allowed_missed_cleavage_1"]),
-        max_variable_mods=int(native["max_variable_mods_per_peptide"]),
-        enzyme_rule="Trypsin/P",
-        min_charge=charges[0],
-        max_charge=charges[1],
-    )
-
-
 def _report_paths(stage: Path) -> dict[str, str]:
     result = {}
     for label in ("psm", "ion", "peptide"):
         paths = sorted(stage.rglob(f"{label}.tsv"))
         if len(paths) != 1:
-            raise ValueError(f"Completed Figure 5 batch requires exactly one {label}.tsv: {stage}")
+            raise ValueError(f"Completed Figure 5 search requires exactly one {label}.tsv: {stage}")
         result[label] = str(paths[0])
     return result
 
@@ -221,130 +223,33 @@ def _search_inputs(run_root: Path, name: str) -> SearchInputs:
     row = next(row for row in prepared["searches"] if row["name"] == name)
     config = OmegaConf.load(Path(row["config"]))
     stage = Path(config.paths.output_dir)
-    completed = _load(stage / "COMPLETE.json")
-    native = mapping_evidence.read_settings(Path(completed["outputs"]["parameters"]))
-    return SearchInputs(row, completed, _report_paths(stage), _screen_settings(native))
+    return SearchInputs(row, _load(stage / "COMPLETE.json"), _report_paths(stage))
 
 
-def _requested_accessions(report_files: dict[str, str]) -> tuple[set[str], dict, set[str]]:
-    requested, constituent_forms, supported = set(), defaultdict(set), set()
-    for label in ("psm", "peptide"):
-        for row in reports._rows(Path(report_files[label]), {"Protein", "Mapped Proteins", "Probability"}):
-            proteins = reports._proteins(row)
-            requested.update(proteins)
-            if label == "psm" and reports._target(row) and passes_percolator_probability(row["Probability"]):
-                supported.add(row["Peptide"])
-                for protein in proteins:
-                    if protein.startswith("a|alphanovo"):
-                        constituent_forms[protein].add((row["Peptide"], row["Assigned Modifications"]))
-    return requested, dict(constituent_forms), supported
+def sources(row: dict) -> dict:
+    """Credit one report row to AlphaNovo or to the reference.
 
+    Parameters
+    ----------
+    row : dict
+        FragPipe report row with ``Protein`` and ``Mapped Proteins``.
 
-def _extract_additions(source: Path, output: Path, requested: set[str]) -> tuple[dict[str, str], set[str]]:
-    parents, reference = {}, set()
-    protein, sequence = "", []
-    with source.open("rb") as stream, output.open("xb") as target:
-        for line in stream:
-            if line.startswith(b">"):
-                if sequence:
-                    _addition_record(protein, sequence, parents, target)
-                    sequence = []
-                protein = line[1:].split()[0].decode("ascii")
-                if protein.removeprefix("rev_").startswith("a|alphanovo"):
-                    sequence = [line]
-                elif not protein.startswith("rev_") and protein in requested:
-                    reference.add(protein)
-            elif sequence:
-                sequence.append(line)
-        if sequence:
-            _addition_record(protein, sequence, parents, target)
-    return parents, reference
+    Returns
+    -------
+    dict
+        Reference and AlphaNovo flags and the JSON list of target proteins.
 
-
-def _addition_record(protein: str, lines: list[bytes], parents: dict, output: BinaryIO) -> None:
-    sequence = b"".join(line.strip() for line in lines[1:]).decode("ascii")
-    if not sequence or not set(sequence.encode()).issubset(peptide_inputs.AMINO_ACID_BYTES):
-        raise ValueError(f"Frozen AN parent is not a canonical unencoded peptide: {protein}")
-    if protein in parents:
-        raise ValueError(f"Duplicate frozen AN accession: {protein}")
-    parents[protein] = sequence
-    output.write(lines[0].rstrip(b"\r\n") + b"\n" + sequence.encode() + b"\n")
-
-
-def _inventory_parameters(original: Path, database: Path, output: Path) -> None:
-    parameters = mapping_evidence.read_settings(original)
-    parameters.update(database_name=str(database), num_threads=str(len(os.sched_getaffinity(0))))
-    output.write_text("".join(f"{key} = {value}\n" for key, value in parameters.items()))
-
-
-def _native_inventory(inputs: SearchInputs, output: Path, requested: set[str]) -> tuple[dict, set[str], dict, dict]:
-    source = Path(inputs.row["database"])
-    plain = output / "native_additions.faa"
-    parents, reference = _extract_additions(source, plain, requested)
-    targets = {protein: sequence for protein, sequence in parents.items() if not protein.startswith("rev_")}
-    if len(targets) * 2 != len(parents):
-        raise ValueError("Frozen AN targets and decoys are not paired in count")
-    if set(parents) != set(targets) | {f"rev_{protein}" for protein in targets}:
-        raise ValueError("Frozen AN decoys have different accession ownership")
-    if any(len(sequence) != len(parents[f"rev_{protein}"]) for protein, sequence in targets.items()):
-        raise ValueError("Frozen AN target and decoy parent lengths differ")
-    counts = {"retained_targets": len(targets), "retained_decoys": len(parents) - len(targets)}
-    outputs = {"plain_additions": str(plain)}
-    if targets:
-        database = peptide_inputs.prepare_database(plain, output / "inventory_database/additions.faa")
-        parameters, forms = output / "inventory.params", output / "native_forms.jsonl"
-        _inventory_parameters(Path(inputs.completed["outputs"]["parameters"]), Path(database), parameters)
-        java = Path(inputs.row["inputs"]["java"])
-        adapter = peptide_inputs.build_adapter(
-            java.parent.parent, Path(inputs.row["inputs"]["msfragger"]), output / "intact_adapter"
-        )
-        peptide_inputs.native_forms(java, adapter, parameters, forms)
-        candidates = pd.DataFrame(
-            [
-                {
-                    "candidate_id": protein,
-                    "protein_id": protein,
-                    "sequence": peptides.normalize_peptide_sequence(sequence),
-                }
-                for protein, sequence in targets.items()
-            ]
-        )
-        products, native_counts = search_space._native_products(forms, candidates)
-        counts.update(native_counts)
-        outputs.update(
-            adapter=str(adapter),
-            encoded_additions=database,
-            native_parameters=str(parameters),
-            native_forms=str(forms),
-        )
-    else:
-        products = []
-    product_path = output / "searchable_products.parquet"
-    pq.write_table(pa.Table.from_pylist(products, schema=search_space.PRODUCT_SCHEMA), product_path, compression="zstd")
-    frame = pd.read_parquet(product_path)
-    inventory = reports._appended_form_inventory(frame, set(targets), inputs.settings)
-    outputs["searchable_products"] = str(product_path)
-    return inventory, reference, outputs, counts
-
-
-def _primary_source(row: dict, reference: set[str], inventory: dict, settings: screening.ScreenSettings) -> dict:
-    primary = (row["Protein"] or "").split()[0] if row["Protein"] else ""
-    appended = (
-        primary in inventory
-        and reports._reported_form(row["Peptide"], row["Assigned Modifications"], settings) in inventory[primary]
-    )
-    known_reference = primary in reference
-    return {
-        "primary_appended_assignment": appended,
-        "primary_reference_assignment": known_reference,
-        "primary_unresolved_assignment": not (appended or known_reference),
-    }
-
-
-def _sources(row: dict, reference: set[str], inventory: dict, settings: screening.ScreenSettings) -> dict:
-    return reports._source_assignments(row, reference, inventory, settings) | _primary_source(
-        row, reference, inventory, settings
-    )
+    Example
+    -------
+    >>> from experiments.metaproteomics_explorations.figure5_search_results import sources
+    >>> sources({"Protein": "a|alphanovo_pooled_PEPTLDEK", "Mapped Proteins": "sp|P1|REF"})["appended_assignment"]
+    False
+    >>> sources({"Protein": "a|alphanovo_pooled_PEPTLDEK", "Mapped Proteins": ""})["appended_assignment"]
+    True
+    """
+    targets = [protein for protein in _proteins(row) if not protein.startswith("rev_")]
+    appended = all(protein.startswith(APPENDED_PREFIX) for protein in targets)
+    return {"reference_assignment": not appended, "appended_assignment": appended, "protein_ids": json.dumps(targets)}
 
 
 def _flush(writer: pq.ParquetWriter, rows: list[dict], schema: pa.Schema) -> None:
@@ -353,102 +258,27 @@ def _flush(writer: pq.ParquetWriter, rows: list[dict], schema: pa.Schema) -> Non
         rows.clear()
 
 
-def _psm_form_support(reported: dict, inventory: dict, settings: screening.ScreenSettings) -> dict:
-    supported = defaultdict(set)
-    for protein, forms in reported.items():
-        offered = inventory.get(protein, set())
-        sequences = {form[0] for form in offered}
-        for sequence, assigned in forms:
-            if peptides.normalize_peptide_sequence(sequence) not in sequences:
-                continue
-            form = reports._reported_form(sequence, assigned, settings)
-            if form in offered:
-                supported[protein].add(form)
-    return dict(supported)
-
-
-def _mass_token_matches(token: str, expected: float) -> bool:
-    precision = len(token.partition(".")[2])
-    return abs(float(token) - expected) <= 0.5 * 10 ** (-precision) + 0.0001
-
-
-def _ion_form(row: dict, settings: screening.ScreenSettings) -> tuple[str, str, str] | None:
-    sequence, modified, _charge = reports._ion_key(row, psm=False)
-    tokens = list(re.finditer(r"([A-Z])(?:\[([+-]?\d+(?:\.\d+)?)\])?", modified))
-    if "".join(token.group() for token in tokens) != modified or "".join(token[1] for token in tokens) != sequence:
-        return None
-    if set(sequence) - screening.RESIDUE_MASS_DA.keys():
-        return None
-    oxidation = []
-    for site, token in enumerate(tokens, 1):
-        aa, mass = token.groups()
-        expected = screening.RESIDUE_MASS_DA[aa]
-        if aa == "C":
-            expected += screening.MOD_MASS[screening.CAM_MODIFICATION]
-        if mass is None:
-            continue
-        if aa == "M" and _mass_token_matches(mass, expected + screening.MOD_MASS[screening.OXIDATION_MODIFICATION]):
-            oxidation.append(site)
-        elif not _mass_token_matches(mass, expected):
-            return None
-    if len(oxidation) > settings.max_variable_mods:
-        return None
-    mods, sites, _mass = screening._chemistry(
-        sequence,
-        ";".join(screening.OXIDATION_MODIFICATION for _ in oxidation),
-        ";".join(map(str, oxidation)),
-        settings,
-        protein_nterm=False,
-    )
-    return peptides.normalize_peptide_sequence(sequence), mods, sites
-
-
-def _peptide_sources(row: dict, reference: set[str], inventory: dict, constituents: dict) -> dict:
-    proteins = reports._proteins(row)
-    norm = peptides.normalize_peptide_sequence(row["Peptide"])
-    reported = [protein for protein in proteins if protein in inventory]
-    forms = {
-        protein: sorted(form for form in constituents.get(protein, set()) if form[0] == norm) for protein in reported
-    }
-    supported = [protein for protein in reported if forms[protein]]
-    known_reference = any(protein in reference for protein in proteins)
-    unknown = [protein for protein in proteins if protein not in reference and protein not in inventory]
-    primary = row["Protein"].split()[0] if row["Protein"] else ""
+def _supported_peptides(path: Path) -> set[str]:
     return {
-        "reference_assignment": known_reference,
-        "appended_assignment": bool(supported),
-        "unresolved_assignment": not primary
-        or row["Mapped Proteins"] is None
-        or bool(unknown)
-        or not (known_reference or supported),
-        "primary_reference_assignment": primary in reference,
-        "primary_appended_assignment": primary in supported,
-        "primary_unresolved_assignment": primary not in reference and primary not in supported,
-        "protein_ids": json.dumps(proteins),
-        "appended_protein_ids": json.dumps(supported),
-        "rejected_appended_protein_ids": json.dumps([protein for protein in reported if protein not in supported]),
-        "unresolved_protein_ids": json.dumps(unknown),
-        "supported_constituent_forms": json.dumps({protein: forms[protein] for protein in supported}, sort_keys=True),
+        row["Peptide"]
+        for row in _rows(path, {"Peptide", "Protein", "Mapped Proteins", "Probability"})
+        if _target(row) and passes_percolator_probability(row["Probability"])
     }
 
 
-def _write_peptide_report(
-    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, support: tuple[dict, set[str]]
-) -> tuple[set, dict]:
-    constituents, supporting = support
+def _write_peptide_report(inputs: SearchInputs, output: Path, supporting: set[str]) -> tuple[set, dict]:
     peptide_members, counts, rows = set(), Counter(), []
     _, condition, arm = _search_population(inputs.row["name"])
     required = {"Peptide", "Protein", "Mapped Proteins", "Assigned Modifications", "Probability"}
     with pq.ParquetWriter(output / "peptide_report.parquet", PEPTIDE_SCHEMA, compression="zstd") as writer:
-        for ordinal, row in enumerate(reports._rows(Path(inputs.reports["peptide"]), required), 2):
+        for ordinal, row in enumerate(_rows(Path(inputs.reports["peptide"]), required), 2):
             counts["peptide_report_rows"] += 1
-            if not reports._target(row):
+            if not _target(row):
                 continue
             if row["Peptide"] not in supporting:
                 counts["peptide_rows_without_qualifying_psm"] += 1
                 continue
             peptide_members.add(row["Peptide"])
-            sources = _peptide_sources(row, reference, inventory, constituents)
             rows.append(
                 {
                     "search_name": inputs.row["name"],
@@ -459,43 +289,20 @@ def _write_peptide_report(
                     "assigned_modifications": row["Assigned Modifications"],
                     "primary_protein": row["Protein"],
                     "report_row": ordinal,
-                    **sources,
+                    **sources(row),
                     "report_raw": json.dumps(row, sort_keys=True),
                 }
             )
             counts["accepted_peptide_report_rows"] += 1
-            counts["peptide_primary_unresolved_assignments"] += int(sources["primary_unresolved_assignment"])
-            counts["peptide_rejected_an_assignments"] += bool(json.loads(sources["rejected_appended_protein_ids"]))
             if len(rows) == REPORT_BATCH_SIZE_ROWS:
                 _flush(writer, rows, PEPTIDE_SCHEMA)
         _flush(writer, rows, PEPTIDE_SCHEMA)
     return peptide_members, dict(counts)
 
 
-def _membership(
-    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, support: tuple[dict, set[str]]
-) -> tuple[set, set, dict]:
-    psm_forms, supporting = support
-    ion_members, counts = set(), Counter()
-    constituents = _psm_form_support(psm_forms, inventory, inputs.settings)
-    required_ions = {"Peptide Sequence", "Modified Sequence", "Charge", "Protein", "Mapped Proteins", "Probability"}
-    for row in reports._rows(Path(inputs.reports["ion"]), required_ions):
-        counts["ion_report_rows"] += 1
-        if reports._target(row):
-            ion_members.add(reports._ion_key(row, psm=False))
-            owners = [protein for protein in reports._proteins(row) if protein in inventory]
-            if not owners:
-                continue
-            form = _ion_form(row, inputs.settings)
-            for protein in owners:
-                if form in inventory[protein]:
-                    constituents.setdefault(protein, set()).add(form)
-    peptide_members, peptide_counts = _write_peptide_report(
-        inputs, output, reference, inventory, (constituents, supporting)
-    )
-    counts.update(peptide_counts)
-    counts["peptide_supported_constituent_forms"] = sum(map(len, constituents.values()))
-    return peptide_members, ion_members, dict(counts)
+def _ion_members(path: Path) -> set[tuple[str, str, int]]:
+    required = {"Peptide Sequence", "Modified Sequence", "Charge", "Protein", "Mapped Proteins"}
+    return {_ion_key(row, psm=False) for row in _rows(path, required) if _target(row)}
 
 
 def _mass_fields(row: dict) -> dict:
@@ -507,16 +314,16 @@ def _mass_fields(row: dict) -> dict:
     }
     values = {label: float(row[column]) for label, column in columns.items()}
     if any(not math.isfinite(value) for value in values.values()):
-        raise ValueError("Accepted observation has nonfinite native mass or retention")
+        raise ValueError("Accepted observation has nonfinite mass or retention")
     if any(values[key] <= 0 for key in ("calculated_mass", "observed_mass", "precursor_mz")) or values["retention"] < 0:
-        raise ValueError("Accepted observation has nonphysical native mass or retention")
+        raise ValueError("Accepted observation has nonphysical mass or retention")
     return values
 
 
-def _observation(inputs: SearchInputs, ordinal: int, row: dict, sources: dict, member: tuple) -> dict:
+def _observation(inputs: SearchInputs, ordinal: int, row: dict, member: tuple) -> dict:
     fold, condition, arm = _search_population(inputs.row["name"])
-    run, scan, charge = reports._spectrum_identity(row, set(inputs.row["run_stems"]))
-    sequence, modified, _ = reports._ion_key(row, psm=True)
+    run, scan, charge = _spectrum_identity(row, set(inputs.row["run_stems"]))
+    sequence, modified, _ = _ion_key(row, psm=True)
     return {
         "observation_id": f"{inputs.row['name']}:{run}:{scan}:{charge}",
         "search_name": inputs.row["name"],
@@ -539,29 +346,14 @@ def _observation(inputs: SearchInputs, ordinal: int, row: dict, sources: dict, m
         "accepted": True,
         "peptide_report_member": member[0],
         "ion_report_member": member[1],
-        **sources,
+        **sources(row),
         "psm_raw": json.dumps(row, sort_keys=True),
     }
 
 
-def _assignment(observation: dict) -> dict:
-    return {
-        "observation_id": observation["observation_id"],
-        "normalized_sequence": observation["normalized_sequence"],
-        "arm": observation["arm"],
-        "primary_protein": observation["primary_protein"],
-        "protein_ids": json.loads(observation["protein_ids"]),
-        "appended_proteins": json.loads(observation["appended_protein_ids"]),
-        "rejected_appended_proteins": json.loads(observation["rejected_appended_protein_ids"]),
-        "unresolved_proteins": json.loads(observation["unresolved_protein_ids"]),
-    }
-
-
-def _stream_observations(
-    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, members: tuple[set, set]
-) -> dict:
+def _stream_observations(inputs: SearchInputs, output: Path, members: tuple[set, set]) -> dict:
     peptide_members, ion_members = members
-    counts, seen, observed_runs, observations, assignments = Counter(), set(), set(), [], []
+    counts, seen, observed_runs, observations = Counter(), set(), set(), []
     runs = set(inputs.row["run_stems"])
     required = {
         "Spectrum",
@@ -578,40 +370,32 @@ def _stream_observations(
         "Retention",
         "Protein Start",
     }
-    with (
-        pq.ParquetWriter(output / "accepted.parquet", OBSERVATION_SCHEMA, compression="zstd") as writer,
-        pq.ParquetWriter(output / "assignments.parquet", ASSIGNMENT_SCHEMA, compression="zstd") as source_writer,
-    ):
-        for ordinal, row in enumerate(reports._rows(Path(inputs.reports["psm"]), required), 2):
+    with pq.ParquetWriter(output / "accepted.parquet", OBSERVATION_SCHEMA, compression="zstd") as writer:
+        for ordinal, row in enumerate(_rows(Path(inputs.reports["psm"]), required), 2):
             counts["psm_report_rows"] += 1
-            owner = reports._spectrum_identity(row, runs)
+            owner = _spectrum_identity(row, runs)
             if owner in seen:
                 raise ValueError(f"Duplicate report-owned spectrum/charge: {owner}")
             seen.add(owner)
             observed_runs.add(owner[0])
-            key = reports._ion_key(row, psm=True)
+            key = _ion_key(row, psm=True)
             membership = key[0] in peptide_members, key in ion_members
             accepted = (
-                reports._target(row)
+                _target(row)
                 and passes_percolator_probability(row["Probability"])
                 and (inputs.row["name"].startswith("pooled_") or all(membership))
             )
             if not accepted:
                 counts["excluded_decoy_or_literal_intersection"] += 1
                 continue
-            sources = _sources(row, reference, inventory, inputs.settings)
-            observation = _observation(inputs, ordinal, row, sources, membership)
+            observation = _observation(inputs, ordinal, row, membership)
             observations.append(observation)
-            assignments.append(_assignment(observation))
             counts["accepted_psms"] += 1
-            counts["rejected_an_assignments"] += bool(json.loads(sources["rejected_appended_protein_ids"]))
-            for key in (*SOURCE_FLAGS, *PRIMARY_FLAGS):
-                counts[key] += int(sources[key])
+            for flag in SOURCE_FLAGS:
+                counts[flag] += int(observation[flag])
             if len(observations) == REPORT_BATCH_SIZE_ROWS:
                 _flush(writer, observations, OBSERVATION_SCHEMA)
-                _flush(source_writer, assignments, ASSIGNMENT_SCHEMA)
         _flush(writer, observations, OBSERVATION_SCHEMA)
-        _flush(source_writer, assignments, ASSIGNMENT_SCHEMA)
     counts["runs_with_report_psms"] = len(observed_runs)
     counts["runs_without_report_psms"] = len(runs - observed_runs)
     return dict(counts)
@@ -638,8 +422,7 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
     Returns
     -------
     pathlib.Path
-        JSON file recording result paths and counts, including the complete
-        AlphaNovo peptide forms offered to the search."""
+        JSON file recording result paths and counts."""
     started = time.monotonic()
     run_root = run_root.resolve()
     _search_population(search_name)
@@ -647,22 +430,12 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
     output = _new_output(run_root, output, f"reporting/searches/{search_name}")
     sink = logger.add(output / "reporting.log", mode="x")
     try:
-        logger.info("Preparing native intact inventory and accepted reports: {}", search_name)
-        requested, psm_forms, supporting = _requested_accessions(inputs.reports)
-        inventory, reference, inventory_outputs, inventory_counts = _native_inventory(inputs, output, requested)
-        peptide_members, ion_members, counts = _membership(
-            inputs, output, reference, inventory, (psm_forms, supporting)
-        )
-        counts.update(_stream_observations(inputs, output, reference, inventory, (peptide_members, ion_members)))
-        outputs = {
-            label: str(output / filename)
-            for label, filename in (
-                ("accepted", "accepted.parquet"),
-                ("assignments", "assignments.parquet"),
-                ("peptide_report", "peptide_report.parquet"),
-            )
-        }
-        outputs.update(inventory_outputs)
+        logger.info("Reading accepted reports: {}", search_name)
+        supporting = _supported_peptides(Path(inputs.reports["psm"]))
+        peptide_members, counts = _write_peptide_report(inputs, output, supporting)
+        ion_members = _ion_members(Path(inputs.reports["ion"]))
+        counts["ion_report_target_ions"] = len(ion_members)
+        counts.update(_stream_observations(inputs, output, (peptide_members, ion_members)))
         completed = {
             "schema": REPORT_FORMAT,
             "status": "complete",
@@ -675,9 +448,11 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
             "reports": inputs.reports,
             "search_inputs": inputs.completed["inputs"],
             "policy": POLICY,
-            "outputs": outputs,
+            "outputs": {
+                "accepted": str(output / "accepted.parquet"),
+                "peptide_report": str(output / "peptide_report.parquet"),
+            },
             "counts": counts,
-            "native_inventory_counts": inventory_counts,
             "settings": inputs.row["settings"],
             "run_stems": inputs.row["run_stems"],
             "wall_seconds": time.monotonic() - started,
@@ -848,7 +623,7 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
     groups = mass_groups(set(membership.normalized_sequence), workers)
     member = membership.merge(groups, on="normalized_sequence", validate="many_to_one")
     grouped = member.groupby(["fold", "condition", "group_id"], as_index=False)[list(SOURCE_FLAGS)].any()
-    grouped["an_only"] = grouped.appended_assignment & ~grouped.reference_assignment & ~grouped.unresolved_assignment
+    grouped["an_only"] = grouped.appended_assignment & ~grouped.reference_assignment
     membership.to_parquet(output / "reinjection_membership.parquet", index=False)
     groups.to_parquet(output / "sequence_groups.parquet", index=False)
     grouped.to_parquet(output / "reinjection_source_groups.parquet", index=False)
@@ -869,45 +644,21 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
 
 
 def _pooled_cohort(frame: pd.DataFrame) -> pd.DataFrame:
-    rows = []
-    for norm, group in frame.groupby("normalized_sequence", sort=True):
-        appended = bool(group.primary_appended_assignment.any())
-        reference = bool(group.primary_reference_assignment.any())
-        unknown = bool(group.primary_unresolved_assignment.any())
-        rows.append(
-            {
-                "normalized_sequence": norm,
-                "any_appended_primary": appended,
-                "any_reference_primary": reference,
-                "reference_only_primary": reference and not appended,
-                "unknown_primary": unknown,
-                "appended": appended,
-                "reference": reference and not appended,
-                "runs": json.dumps(sorted(set(group.run))),
-                "literal_sequences": json.dumps(sorted(set(group.sequence))),
-                "accepted_psms": len(group),
-            }
-        )
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "normalized_sequence",
-            "any_appended_primary",
-            "any_reference_primary",
-            "reference_only_primary",
-            "unknown_primary",
-            "appended",
-            "reference",
-            "runs",
-            "literal_sequences",
-            "accepted_psms",
-        ],
-    )
+    grouped = frame.groupby("normalized_sequence", sort=True)
+    cohort = grouped.agg(
+        appended=("appended_assignment", "any"),
+        any_reference=("reference_assignment", "any"),
+        runs=("run", lambda runs: json.dumps(sorted(set(runs)))),
+        literal_sequences=("sequence", lambda values: json.dumps(sorted(set(values)))),
+        accepted_psms=("sequence", "size"),
+    ).reset_index()
+    cohort["reference"] = cohort.any_reference & ~cohort.appended
+    return cohort.drop(columns="any_reference")
 
 
 def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
     names = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
-    columns = ["normalized_sequence", *PRIMARY_FLAGS]
+    columns = ["normalized_sequence", *SOURCE_FLAGS]
     peptide_frames = {
         arm: pd.read_parquet(stages[name]["outputs"]["peptide_report"], columns=columns) for arm, name in names.items()
     }
@@ -916,20 +667,16 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
     for arm, name in names.items():
         counts = stages[name]["counts"]
         result["psm"][arm] = {
-            "reference": counts.get("primary_reference_assignment", 0),
-            "appended": counts.get("primary_appended_assignment", 0),
-            "unresolved": counts.get("primary_unresolved_assignment", 0),
+            "reference": counts.get("reference_assignment", 0),
+            "appended": counts.get("appended_assignment", 0),
             "total": counts.get("accepted_psms", 0),
         }
         frame = peptide_frames[arm].merge(groups, on="normalized_sequence", validate="many_to_one")
-        flags = frame.groupby("group_id")[list(PRIMARY_FLAGS)].any()
-        reference, appended, unknown = (flags[column] for column in PRIMARY_FLAGS)
+        flags = frame.groupby("group_id")[list(SOURCE_FLAGS)].any()
+        reference, appended = flags.reference_assignment, flags.appended_assignment
         result["ambiguity_groups"][arm] = {
-            "reference_only": int((reference & ~appended).sum()),
+            "reference": int(reference.sum()),
             "appended_only": int((appended & ~reference).sum()),
-            "shared_source": int((reference & appended).sum()),
-            "any_appended": int(appended.sum()),
-            "unresolved": int(unknown.sum()),
             "total": len(flags),
         }
     _record(output / "pooled_endpoints.json", result)
@@ -939,9 +686,8 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
 def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:
     pooled = [stages[name] for name in ("pooled_standard", "pooled_augmented")]
     _concatenate(pooled, "accepted", output / "pooled_observations.parquet", OBSERVATION_SCHEMA)
-    _concatenate(pooled, "assignments", output / "pooled_assignments.parquet", ASSIGNMENT_SCHEMA)
     _concatenate(pooled, "peptide_report", output / "pooled_peptide_reports.parquet", PEPTIDE_SCHEMA)
-    columns = ["normalized_sequence", "sequence", "run", "arm", *SOURCE_FLAGS, *PRIMARY_FLAGS]
+    columns = ["normalized_sequence", "sequence", "run", "arm", *SOURCE_FLAGS]
     observations = pd.read_parquet(output / "pooled_observations.parquet", columns=columns)
     cohort = _pooled_cohort(observations.loc[observations.arm.eq("augmented")])
     cohort.to_parquet(output / "pooled_cohort.parquet", index=False)
@@ -953,7 +699,6 @@ def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:
             name: str(output / filename)
             for name, filename in (
                 ("pooled_observations", "pooled_observations.parquet"),
-                ("pooled_assignments", "pooled_assignments.parquet"),
                 ("pooled_peptide_reports", "pooled_peptide_reports.parquet"),
                 ("pooled_cohort", "pooled_cohort.parquet"),
                 ("pooled_membership", "pooled_membership.parquet"),
@@ -1012,7 +757,7 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
         "workers": workers,
     }
     relations.atomic_complete(output / "COMPLETE.json", completed, exclusive=True)
-    logger.info("Completed Figure 5 native report aggregation: {}", output)
+    logger.info("Completed Figure 5 report aggregation: {}", output)
     return output / "COMPLETE.json"
 
 

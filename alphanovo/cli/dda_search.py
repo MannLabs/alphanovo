@@ -1,10 +1,11 @@
 """Run DDA discovery through inference, FASTA extension, MSFragger and analysis.
 
-Inference and FASTA filtering helpers are shared with DIA. The
-DDA search stage uses the entrapment FragPipe settings, digests reference proteins
-normally and searches added AlphaNovo targets and decoys as complete peptides.
-Source assignments are corrected before MSBooster and Percolator estimate
-confidence. Experiments can also call the prepared-search worker directly.
+Inference, FASTA filtering and SLURM submission helpers are shared with DIA. The
+DDA search stage runs stock FragPipe: MSFragger digests every database entry,
+appended AlphaNovo peptides included, with the digestion and modification
+settings of the DIA searches. Reference proteins get whole-sequence decoys and
+appended peptides get decoys reversed except for their C-terminal residue.
+Experiments can also call the prepared-search worker directly.
 """
 
 import csv
@@ -12,7 +13,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -27,12 +27,12 @@ import typer
 from loguru import logger
 from omegaconf import DictConfig, ListConfig, OmegaConf
 from pyprojroot import find_root
+from pyteomics import fasta
 
 from alphanovo.cli.extend_fasta import resolve_prediction_paths
 from alphanovo.cli.search import inference_inputs, run_extend_fasta_job, run_inference_job
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from scripts.dda_search import fragpipe, peptide_inputs, protein_assignments
 from scripts.dda_search.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
@@ -42,20 +42,13 @@ from scripts.dda_search.fragpipe import (
 )
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
-WORKFLOW_REQUIREMENTS = {
-    "database.decoy-tag": "rev_",
-    "msfragger.calibrate_mass": "0",
-    "msfragger.num_enzyme_termini": "2",
-    "msfragger.search_enzyme_name_1": "stricttrypsin",
-    "msfragger.search_enzyme_cut_1": "KR",
-    "msfragger.search_enzyme_nocut_1": "",
-    "msfragger.search_enzyme_sense_1": "C",
-    "msfragger.search_enzyme_name_2": "null",
-    "msfragger.labile_search_mode": "off",
-}
+APPENDED_PREFIX = "a|"
+DECOY_PREFIX = "rev_"
 DATABASE_LINE = re.compile(r"^([ \t]*database\.db-path[ \t]*=)[^\r\n]*", re.MULTILINE)
 INPUT_PATHS = ("target_decoy_fasta", "fragpipe_workflow", "fragpipe_manifest")
-TOOL_PATHS = ("fragpipe", "tools_folder", "java_home", "msfragger")
+TOOL_PATHS = ("fragpipe", "tools_folder", "java_home")
+# FragPipe passes its thread count to Percolator, which rejects more than 128.
+PERCOLATOR_MAX_THREADS = 128
 
 
 def _workflow_fields(path: Path) -> tuple[str, dict[str, str]]:
@@ -70,49 +63,11 @@ def _workflow_fields(path: Path) -> tuple[str, dict[str, str]]:
         if not separator or key.strip() in fields:
             raise ValueError(f"Invalid or repeated FragPipe workflow field: {line}")
         fields[key.strip()] = value.strip()
-    required = {
-        *WORKFLOW_REQUIREMENTS,
-        "database.db-path",
-        "msfragger.run-msfragger",
-        "msfragger.misc.slice-db",
-        "msfragger.table.fix-mods",
-        "msfragger.table.var-mods",
-    }
-    if required - fields.keys():
-        raise ValueError(f"Frozen workflow lacks required fields: {sorted(required - fields.keys())}")
-    for key, expected in WORKFLOW_REQUIREMENTS.items():
-        if fields[key] != expected:
-            raise ValueError(f"Intact DDA input requires {key}={expected}")
-    if fields["msfragger.run-msfragger"] not in {"true", "false"}:
-        raise ValueError("Frozen workflow must explicitly enable or disable MSFragger")
-    if int(fields["msfragger.misc.slice-db"]) < 1:
-        raise ValueError("Frozen workflow must request a positive database shard count")
-    _validate_boundary_modifications(fields)
+    if fields.get("database.decoy-tag") != DECOY_PREFIX:
+        raise ValueError(f"FragPipe workflow must set database.decoy-tag={DECOY_PREFIX}")
+    if fields.get("msfragger.run-msfragger") != "true":
+        raise ValueError("FragPipe workflow must set msfragger.run-msfragger=true")
     return contents, fields
-
-
-def _validate_boundary_modifications(fields: dict[str, str]) -> None:
-    for name in ("fix", "var"):
-        for entry in fields[f"msfragger.table.{name}-mods"].split(";"):
-            if not entry.strip():
-                continue
-            mass, site, enabled, _ = (part.strip() for part in entry.split(","))
-            if enabled not in {"true", "false"}:
-                raise ValueError("Frozen modification table has an invalid enabled flag")
-            if enabled == "false":
-                continue
-            if not math.isfinite(float(mass)):
-                raise ValueError("Frozen modification table contains a nonfinite mass")
-            if name == "var" and "]" in site:
-                raise ValueError("Intact DDA input does not support protein C-terminal variable modifications")
-            if name == "fix" and site in {"C-Term Protein", "X"} and float(mass) != 0:
-                raise ValueError("Intact DDA input requires inert X and no protein C-terminal fixed modification")
-
-
-def _validate_search_workflow(path: Path) -> None:
-    _, fields = _workflow_fields(path)
-    if fields["msfragger.run-msfragger"] != "true":
-        raise ValueError("Fresh intact DDA inputs require msfragger.run-msfragger=true")
 
 
 def _search_resources(config: DictConfig) -> tuple[int, int]:
@@ -136,15 +91,13 @@ def _search_resources(config: DictConfig) -> tuple[int, int]:
     return ram_gb, cpus
 
 
-def validate_dda_search_inputs(config: DictConfig, *, scratch_root: Path | None = None) -> DictConfig:
-    """Read the configured files and check the search's digestion and resources.
+def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
+    """Read the configured files and check the search workflow and resources.
 
     Parameters
     ----------
     config : DictConfig
         Prepared FASTA, FragPipe workflow, acquisition manifest and search resources.
-    scratch_root : Path or None
-        Temporary directory used by the worker, when supplied.
 
     Returns
     -------
@@ -159,32 +112,22 @@ def validate_dda_search_inputs(config: DictConfig, *, scratch_root: Path | None 
     required_files = [
         *(Path(resolved.paths[name]) for name in INPUT_PATHS),
         Path(resolved.tools.fragpipe),
-        Path(resolved.tools.msfragger),
-        *(Path(resolved.tools.java_home) / "bin" / name for name in ("java", "javac", "jar")),
+        Path(resolved.tools.java_home) / "bin" / "java",
     ]
     for path in required_files:
         if not path.is_file():
             raise FileNotFoundError(f"Required DDA search file is missing: {path}")
     if Path(resolved.paths.output_dir).exists():
         raise FileExistsError(f"Search output directory already exists: {resolved.paths.output_dir}")
-    parameters = resolved.workflow.stages.search
     _search_resources(resolved)
-    protein_assignments.validate_inventory_resources(
-        workers=resolved.native_inventory.workers,
-        heap_gb=resolved.native_inventory.heap_gb,
-        native_threads=resolved.native_inventory.native_threads,
-        cpus=parameters.cpus_per_task,
-        memory_gb=parameters.mem_gb,
-    )
-    _validate_search_workflow(Path(resolved.paths.fragpipe_workflow))
+    _workflow_fields(Path(resolved.paths.fragpipe_workflow))
     read_fragpipe_manifest(Path(resolved.paths.fragpipe_manifest))
     return resolved
 
 
 def _input_paths(config: DictConfig) -> dict[str, Path]:
     paths = {name: Path(config.paths[name]) for name in INPUT_PATHS}
-    paths.update(fragpipe=Path(config.tools.fragpipe), msfragger=Path(config.tools.msfragger))
-    paths.update({name: Path(config.tools.java_home) / "bin" / name for name in ("java", "javac", "jar")})
+    paths.update(fragpipe=Path(config.tools.fragpipe), java=Path(config.tools.java_home) / "bin" / "java")
     paths.update(
         {
             f"acquisition_{number}": path
@@ -211,53 +154,19 @@ def _search_logging(stage: Path) -> Iterator[None]:
             logger.remove(sink)
 
 
-def _prepare_search(config: DictConfig, stage: Path, manifest: Path) -> tuple[list[str], str, Path, Path]:
-    ram_gb, threads_configured = _search_resources(config)
-    threads = len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured
-    runtime = FragPipeRuntime(
-        Path(config.tools.fragpipe), Path(config.tools.tools_folder), Path(config.tools.java_home), ram_gb, threads
-    )
-    database = peptide_inputs.prepare_database(
-        Path(config.paths.target_decoy_fasta), stage / "database/target_decoy.faa"
-    )
-    adapter = peptide_inputs.build_adapter(runtime.java_home, Path(config.tools.msfragger), stage / "intact_adapter")
+def _search_workflow(config: DictConfig, stage: Path) -> Path:
     contents, _ = _workflow_fields(Path(config.paths.fragpipe_workflow))
-    rewritten, count = DATABASE_LINE.subn(lambda match: match[1] + database, contents)
+    # MSFragger writes its peptide index next to the database, so every search reads a private link.
+    database = stage / "database" / Path(config.paths.target_decoy_fasta).name
+    database.parent.mkdir()
+    database.symlink_to(Path(config.paths.target_decoy_fasta).resolve())
+    rewritten, count = DATABASE_LINE.subn(lambda match: match[1] + str(database), contents)
     if count != 1:
         raise ValueError("FragPipe workflow must contain one database.db-path line")
     workflow = stage / "search.workflow"
     with workflow.open("x", newline="", encoding="utf-8") as handle:
         handle.write(rewritten)
-    return fragpipe_command(runtime, adapter, workflow, manifest, stage), database, adapter, workflow
-
-
-def _run_fragpipe_phases(
-    phases: list[dict], config: DictConfig, adapter: Path, environment: dict[str, str], execution_inputs: dict[str, str]
-) -> dict:
-    stage = Path(config.paths.output_dir)
-    raw_files = [Path(path) for path in execution_inputs.values()]
-    assignments = {}
-    with (stage / "fragpipe.log").open("x", encoding="utf-8") as log:
-        for phase in phases:
-            subprocess.run(  # noqa: S603
-                phase["command"], cwd=stage, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True
-            )
-            if phase["phase"] == "native_search":
-                logger.info("Correcting peptide-source assignments before confidence estimation")
-                assignments = protein_assignments.normalize_native_outputs(
-                    stage / "fragger.params",
-                    adapter,
-                    Path(environment["JAVA_HOME"]),
-                    stage,
-                    raw_files=raw_files,
-                    temporary_root=Path(environment["TMPDIR"]).parent,
-                    inventory_workers=config.native_inventory.workers,
-                    inventory_heap_gb=config.native_inventory.heap_gb,
-                    inventory_native_threads=config.native_inventory.native_threads,
-                    memory_gb=config.workflow.stages.search.mem_gb
-                    - config.native_inventory.workers * config.native_inventory.heap_gb,
-                )
-    return assignments
+    return workflow
 
 
 def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> dict:
@@ -272,39 +181,41 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
     )
     with _search_logging(stage), directory_context as directory:
         execution_root = Path(directory)
+        # MSFragger writes its outputs next to each acquisition, so every search reads private copies.
         manifest, execution_inputs = prepare_acquisitions(
             Path(config.paths.fragpipe_manifest), stage, acquisition_dir=execution_root / "inputs"
         )
-        command, database, adapter, workflow = _prepare_search(config, stage, Path(manifest))
-        phases = fragpipe.execution_phases(command, workflow, stage)
+        ram_gb, threads_configured = _search_resources(config)
+        threads = min(
+            len(os.sched_getaffinity(0)) if "SLURM_JOB_ID" in os.environ else threads_configured,
+            PERCOLATOR_MAX_THREADS,
+        )
+        runtime = FragPipeRuntime(
+            Path(config.tools.fragpipe), Path(config.tools.tools_folder), Path(config.tools.java_home), ram_gb, threads
+        )
+        workflow = _search_workflow(config, stage)
+        command = fragpipe_command(runtime, workflow, Path(manifest), stage)
         environment = fragpipe_environment(Path(config.tools.java_home), stage, temporary_root=execution_root)
-        assignments = _run_fragpipe_phases(phases, config, adapter, environment, execution_inputs)
-        outputs = {
-            "search_manifest": str(stage / "search.fp-manifest"),
-            "search_database": database,
-            "adapter": str(adapter),
-            "workflow": str(workflow),
-            "search_workflow": phases[0]["workflow"],
-            "parameters": str(stage / "fragger.params"),
-        }
-        if len(phases) == 2:
-            outputs["confidence_workflow"] = phases[1]["workflow"]
+        with (stage / "fragpipe.log").open("x", encoding="utf-8") as log:
+            subprocess.run(command, cwd=stage, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
         completed = {
             "status": "complete",
             "inputs": {name: str(path) for name, path in _input_paths(config).items()},
             "execution_inputs": execution_inputs,
             "execution_inputs_retained": scratch_root is None,
-            "outputs": outputs,
-            "command": phases[0]["command"],
-            "phases": phases,
-            "assignments": assignments,
+            "outputs": {
+                "search_manifest": str(stage / "search.fp-manifest"),
+                "workflow": str(workflow),
+                "parameters": str(stage / "fragger.params"),
+            },
+            "command": command,
         }
         _write_json(stage / "COMPLETE.json", completed)
         return completed
 
 
 def run_dda_search(config: DictConfig, *, scratch_root: Path | None = None) -> dict:
-    """Search a prepared database, correct source assignments, then estimate confidence.
+    """Run one prepared FragPipe search with private acquisition copies.
 
     Parameters
     ----------
@@ -316,9 +227,9 @@ def run_dda_search(config: DictConfig, *, scratch_root: Path | None = None) -> d
     Returns
     -------
     dict
-        Configured input paths, calculated assignment counts and search output paths.
+        Configured input paths and search output paths.
     """
-    resolved = validate_dda_search_inputs(config, scratch_root=scratch_root)
+    resolved = validate_dda_search_inputs(config)
     scratch_root = None if scratch_root is None else scratch_root.expanduser().resolve()
     return _execute_search(resolved, scratch_root=scratch_root)
 
@@ -400,7 +311,7 @@ def _extension_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]
 
 def _search_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -> tuple[list[Path], list[Path]]:
     acquisitions = read_dda_files(config)
-    required = [*acquisitions, *(Path(config.tools[name]) for name in ("fragpipe", "msfragger", "philosopher"))]
+    required = [*acquisitions, Path(config.tools.fragpipe)]
     required.append(Path(config.msfragger.workflow_template))
     _search_resources(config)
     if DDASearchStep.EXTEND_FASTA not in steps:
@@ -414,7 +325,7 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DDASearchStep, ...]
     Parameters
     ----------
     config : DictConfig
-        Paths, tools, filtering settings and per-stage launchers.
+        Paths, tools, filtering settings, executor and per-stage SLURM parameters.
     steps : tuple of DDASearchStep
         Stages selected for submission.
 
@@ -445,32 +356,47 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DDASearchStep, ...]
     return hdf_files, acquisitions
 
 
-def prepare_target_decoys(
-    source: Path, destination: Path, philosopher: Path, *, scratch_root: Path | None = None
-) -> None:
-    """Generate reference and added-peptide decoys before intact encoding.
+def prepare_target_decoys(source: Path, destination: Path) -> None:
+    """Write every target followed by its decoy.
+
+    Reference proteins are reversed whole. Appended AlphaNovo peptides are reversed
+    except for their C-terminal residue: whole reversal would move a tryptic peptide's
+    K or R to the N terminus, so its decoy would no longer look like a tryptic target.
+    A peptide decoy identical to an appended target is dropped.
 
     Parameters
     ----------
     source : Path
-        Target FASTA with reference proteins and complete AlphaNovo peptides.
+        Target FASTA with reference proteins and appended ``a|`` peptides.
     destination : Path
-        Target/decoy FASTA to create.
-    philosopher : Path
-        Philosopher executable.
-    scratch_root : Path or None
-        Parent directory for the temporary Philosopher workspace.
+        Target/decoy FASTA to create, with ``rev_`` decoy accessions.
+
+    Example
+    -------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> from alphanovo.cli.dda_search import prepare_target_decoys
+    >>> directory = Path(tempfile.mkdtemp())
+    >>> _ = (directory / "targets.faa").write_text(">sp|P1|ONE\\nMPEPTIDEK\\n>a|alphanovo_1\\nACDEK\\n")
+    >>> prepare_target_decoys(directory / "targets.faa", directory / "target_decoy.faa")
+    >>> print((directory / "target_decoy.faa").read_text(), end="")
+    >sp|P1|ONE
+    MPEPTIDEK
+    >rev_sp|P1|ONE
+    KEDITPEPM
+    >a|alphanovo_1
+    ACDEK
+    >rev_a|alphanovo_1
+    EDCAK
     """
-    with TemporaryDirectory(prefix="dda-decoys-", dir=scratch_root) as temporary:
-        workspace = Path(temporary)
-        staged = workspace / "targets.faa"
-        shutil.copyfile(source, staged)
-        for arguments in (("workspace", "--init"), ("database", "--custom", str(staged), "--prefix", "rev_")):
-            subprocess.run([str(philosopher), *arguments], cwd=workspace, check=True)  # noqa: S603
-        products = list(workspace.glob("*-decoys-targets.faa.fas"))
-        if len(products) != 1:
-            raise ValueError("Philosopher did not produce one target/decoy FASTA")
-        shutil.move(products[0], destination)
+    appended = {sequence for header, sequence in fasta.read(str(source)) if header.startswith(APPENDED_PREFIX)}
+    with destination.open("x", encoding="utf-8") as handle:
+        for header, sequence in fasta.read(str(source)):
+            handle.write(f">{header}\n{sequence}\n")
+            is_appended = header.startswith(APPENDED_PREFIX)
+            decoy = fasta.reverse(sequence, keep_cterm=is_appended)
+            if not (is_appended and decoy in appended):
+                handle.write(f">{DECOY_PREFIX}{header}\n{decoy}\n")
 
 
 def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path) -> dict[str, str]:
@@ -522,7 +448,7 @@ def prepare_search_inputs(config: DictConfig, acquisitions: list[Path]) -> DictC
     directory = root / "search_inputs"
     directory.mkdir(parents=True, exist_ok=False)
     database = directory / "target_decoy.faa"
-    prepare_target_decoys(root / "extended.fasta", database, Path(config.tools.philosopher))
+    prepare_target_decoys(root / "extended.fasta", database)
     workflow = directory / "search.workflow"
     prepare_fragpipe_workflow(config, database, workflow)
     manifest = directory / "search.fp-manifest"
@@ -549,7 +475,7 @@ def _psm_reports(search_dir: Path) -> list[Path]:
 
 
 def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
-    """Count accepted target PSMs and AlphaNovo assignments in filtered reports.
+    """Count accepted target PSMs and those assigned only to appended AlphaNovo entries.
 
     Parameters
     ----------
@@ -577,7 +503,7 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
                 sequence = normalize_peptide_sequence(match["Peptide"])
                 psm_count += 1
                 peptides.add(sequence)
-                if any(protein.startswith("a|alphanovo") for protein in targets):
+                if all(protein.startswith(APPENDED_PREFIX) for protein in targets):
                     alphanovo_psm_count += 1
                     alphanovo_peptides.add(sequence)
     output_path.write_text(
@@ -587,8 +513,8 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
                 f"Search directory: {search_dir}",
                 f"Accepted target PSMs (reported probability >= {ACCEPT_PROBABILITY}): {psm_count:,}",
                 f"Distinct peptide sequences (I/L equivalent): {len(peptides):,}",
-                f"AlphaNovo-assigned PSMs (including shared reference assignments): {alphanovo_psm_count:,}",
-                f"Distinct AlphaNovo-assigned peptide sequences (I/L equivalent): {len(alphanovo_peptides):,}",
+                f"AlphaNovo-only PSMs (every target protein appended): {alphanovo_psm_count:,}",
+                f"Distinct AlphaNovo-only peptide sequences (I/L equivalent): {len(alphanovo_peptides):,}",
             )
         )
         + "\n"

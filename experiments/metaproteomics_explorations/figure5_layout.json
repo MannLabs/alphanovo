@@ -7,28 +7,28 @@
     "animal": {
       "display_rows": [
         {
-          "food_name": "Chicken",
+          "food_name": "chicken",
           "member_taxids": [
             9031
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Pig",
+          "food_name": "pig",
           "member_taxids": [
             9823
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Red swamp crayfish",
+          "food_name": "red swamp crayfish",
           "member_taxids": [
             6728
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Cattle",
+          "food_name": "cattle",
           "member_taxids": [
             9913
           ],
@@ -42,21 +42,21 @@
           "represented_species": 1
         },
         {
-          "food_name": "Whiteleg shrimp",
+          "food_name": "whiteleg shrimp",
           "member_taxids": [
             6689
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Green mud crab",
+          "food_name": "green mud crab",
           "member_taxids": [
             85552
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Common cuttlefish",
+          "food_name": "common cuttlefish",
           "member_taxids": [
             6610
           ],
@@ -67,42 +67,42 @@
     "plant": {
       "display_rows": [
         {
-          "food_name": "Oat",
+          "food_name": "oat",
           "member_taxids": [
             4498
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Sesame",
+          "food_name": "sesame",
           "member_taxids": [
             4182
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Pea",
+          "food_name": "pea",
           "member_taxids": [
             3888
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Poppy",
+          "food_name": "poppy",
           "member_taxids": [
             3469
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Cacao",
+          "food_name": "cacao",
           "member_taxids": [
             3641
           ],
           "represented_species": 1
         },
         {
-          "food_name": "Faba bean",
+          "food_name": "faba bean",
           "member_taxids": [
             3906
           ],
@@ -116,7 +116,7 @@
           "represented_species": 1
         },
         {
-          "food_name": "Buckwheat",
+          "food_name": "buckwheat",
           "member_taxids": [
             3617
           ],
@@ -126,150 +126,75 @@
     }
   },
   "main": {
-    "dimensions_mm": [
-      183,
-      123.42827088684503
+    "size_mm": [
+      180.0,
+      170.0
     ],
-    "panels_mm": {
-      "assignment": [
-        36.6,
-        49
-      ],
-      "heldout": [
-        36.6,
-        49
-      ],
-      "workflow": [
-        36.6,
-        38.92827088684503
-      ],
-      "composition": [
-        36.6,
-        38.92827088684503
-      ],
-      "resolution": [
-        36.6,
-        31.5
-      ],
-      "foods": [
-        36.6,
-        31.5
-      ],
-      "taxonomy": [
-        109.8,
-        117.5
-      ]
+    "column_gap_pt": 10.0,
+    "stack_gap_pt": 6.0,
+    "row1_pt": 105.0,
+    "row1_widths": {
+      "yield": 1.0,
+      "heldout": 1.0,
+      "replicates": 1.0
     },
-    "placements_mm": {
-      "assignment": [
-        0,
-        0,
-        36.6,
-        49
+    "design_share": 0.55,
+    "composition_pt": 80.0,
+    "rim_font": "small",
+    "phyla_key": "upper left",
+    "contribution_key": "upper right",
+    "letter_rows": [
+      [
+        "abc",
+        "psm"
       ],
-      "heldout": [
-        36.6,
-        0,
-        36.6,
-        49
+      [
+        "dg",
+        "composition"
       ],
-      "workflow": [
-        0,
-        51,
-        36.6,
-        38.92827088684503
+      [
+        "e",
+        "resolution"
       ],
-      "composition": [
-        36.6,
-        51,
-        36.6,
-        38.92827088684503
-      ],
-      "resolution": [
-        0,
-        91.92827088684503,
-        36.6,
-        31.5
-      ],
-      "foods": [
-        36.6,
-        91.92827088684503,
-        36.6,
-        31.5
-      ],
-      "taxonomy": [
-        73.2,
-        0,
-        109.8,
-        117.5
+      [
+        "f",
+        "foods"
       ]
+    ]
+  },
+  "supplement": {
+    "size_mm": [
+      180.0,
+      129.0
+    ],
+    "column_gap_pt": 10.0,
+    "row_heights_pt": [
+      62.0,
+      54.0
+    ],
+    "window_pt": 68.0,
+    "window_gap_pt": 8.0,
+    "widths": {
+      "left": 1.3,
+      "right": 0.9
     },
-    "titles_mm": {
-      "assignment": [
-        3,
-        1.678268311111111,
-        "Search yield"
-      ],
-      "heldout": [
-        39.6,
-        1.678268311111111,
-        "Reference building and search"
-      ],
-      "workflow": [
-        3,
-        52.67826831111111,
-        "Replicate design"
-      ],
-      "composition": [
-        39.6,
-        52.67826831111111,
-        "Genus PSM composition"
-      ],
-      "resolution": [
-        3,
-        93.60653919795614,
-        "Taxonomic resolution"
-      ],
-      "foods": [
-        39.6,
-        93.60653919795614,
-        "Food-associated AlphaNovo hits"
-      ],
-      "taxonomy": [
-        76.2,
-        1.678268311111111,
-        "Common NCBI taxonomy"
-      ]
+    "fragment_label_offsets_pt": {
+      "y2": 3.0,
+      "y3": -2.0
     },
-    "letters_mm": {
-      "a": [
-        0.5,
-        2.1895756027777877
+    "letter_rows": [
+      [
+        "ab",
+        "recovery"
       ],
-      "b": [
-        37.1,
-        2.1895756027777877
+      [
+        "cd",
+        "alignment"
       ],
-      "c": [
-        0.5,
-        53.189575602777786
-      ],
-      "d": [
-        37.1,
-        53.189575602777786
-      ],
-      "e": [
-        0.5,
-        94.11784648962282
-      ],
-      "f": [
-        37.1,
-        94.11784648962282
-      ],
-      "g": [
-        73.7,
-        2.1895756027777877
+      [
+        "ef",
+        "spectrum"
       ]
-    }
+    ]
   }
 }

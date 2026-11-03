@@ -9,7 +9,7 @@ flowchart LR
     S --> A[Analyze accepted matches]
 ```
 
-MSFragger digests reference proteins normally and searches each added AlphaNovo (AN) peptide as a whole sequence. AN decoys receive the same treatment. Source assignments are corrected before MSBooster and Percolator estimate confidence. A spectral-library generation stage is unnecessary for this DDA search.
+Stock FragPipe digests reference proteins and added AlphaNovo (AN) entries alike, as the DIA spectral library does. Reference decoys are reversed proteins; AN decoys are reversed with the C-terminal residue kept, and a decoy identical to an AN target is left out. A spectral-library generation stage is unnecessary for this DDA search.
 
 Run from the repository root:
 
@@ -48,9 +48,9 @@ uv run python -m scripts.dda_search \
 
 `extend_fasta` checks predictions against all configured reference FASTAs using exact sequences, resolved sequence stretches around ambiguous positions, and up to two mass-equivalent substitutions by default. Adjust these through `filter`; include contaminants in `paths.reference_fastas` when they belong in the reference search.
 
-The search stage builds the target/decoy FASTA, FragPipe workflow and DDA manifest. The defaults follow the DDA entrapment setup: FragPipe 22 with MSFragger 4.1, MSBooster predictions, Percolator and Philosopher; mass calibration and ProteinProphet are disabled. Philosopher applies separate nominal 1% filters to peptide-spectrum matches, peptides and ions. The analysis counts target peptide-spectrum matches with reported `Probability >= 0.99` before peptide deduplication.
+The search stage builds the target/decoy FASTA, FragPipe workflow and DDA manifest. The defaults use the digestion and modifications of the DIA searches (7–30 residues, one missed cleavage, at most one variable modification, no methionine clipping or protein N-terminal acetylation) with FragPipe 22: MSFragger 4.1, MSBooster predictions, Percolator and Philosopher; mass calibration and ProteinProphet are disabled. Philosopher applies separate nominal 1% filters to peptide-spectrum matches, peptides and ions. The analysis counts target peptide-spectrum matches with reported `Probability >= 0.99` before peptide deduplication. A match counts as AlphaNovo-only when every target protein it maps to is an AN entry.
 
-Installed tool paths live under `tools`. `msfragger.workflow_template` supplies the base FragPipe workflow; `msfragger.workflow_overrides` changes individual fields. `msfragger.database_slices` controls database splitting, and `msfragger.ram_gb` sets FragPipe's RAM budget within the search allocation. `native_inventory` controls the workers used to restore peptide-source assignments. `paths.scratch_root` optionally places temporary search files on local scratch.
+Installed tool paths live under `tools`. `msfragger.workflow_template` supplies the base FragPipe workflow; `msfragger.workflow_overrides` changes individual fields. `msfragger.database_slices` controls database splitting, and `msfragger.ram_gb` sets FragPipe's RAM budget within the search allocation. `paths.scratch_root` optionally places temporary search files on local scratch.
 
 Experiment code can prepare specialized candidate FASTAs and search populations, then use the same search worker with explicit `paths.target_decoy_fasta`, `paths.fragpipe_workflow` and `paths.fragpipe_manifest`. Experiment-specific discovery, entrapment estimates and Figure 5 analyses remain in their experiment modules.
 

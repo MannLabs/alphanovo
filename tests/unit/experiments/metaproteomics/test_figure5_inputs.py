@@ -3,11 +3,19 @@
 from pathlib import Path
 
 import pandas as pd
+import pytest
+from omegaconf import OmegaConf
 
 from experiments.metaproteomics_explorations import figure5_inputs as inputs
 
 
-def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_path):
+@pytest.fixture(scope="module")
+def figure5_config() -> dict:
+    config = OmegaConf.load(Path(inputs.__file__).with_name("figure5.yaml"))
+    return OmegaConf.to_container(OmegaConf.masked_copy(config, ["folds", "selection", "discovery"]), resolve=True)
+
+
+def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_path, figure5_config):
     cohort = [
         {"sample": f"{group}_{number}", "group": group, "injection": str(number) if group == "Technical" else ""}
         for group, count in (("Technical", 12), ("Workflow", 15), ("Intra", 11), ("Inter", 10))
@@ -21,7 +29,7 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
     manifest = tmp_path / "cohort.csv"
     pd.DataFrame(cohort).to_csv(manifest, index=False)
     cohort = inputs.read_cohort(manifest)
-    folds = inputs.cohort_folds(cohort)
+    folds = inputs.cohort_folds(cohort, figure5_config["folds"])
     assert folds == {
         fold: {
             "heldout": [f"Technical_{number}" for number in heldout],
@@ -39,12 +47,12 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
                 f"all12_{fold}": (split["heldout"], "all12"),
             }
         )
-    searches = inputs.search_populations(cohort)
+    searches = inputs.search_populations(cohort, figure5_config["folds"])
     assert len(searches) == 11
     assert {row["name"]: (row["run_stems"], row["candidates"]) for row in searches} == expected
 
 
-def test_eligibility_preserves_saved_owners_and_score_length_bag_boundaries(tmp_path: Path):
+def test_eligibility_preserves_saved_owners_and_score_length_bag_boundaries(tmp_path: Path, figure5_config: dict):
     original = {
         inputs.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: "PEPTIDELK",
         inputs.PREDICTION_COLUMN_PEPTIDE_MODIFIED: "PEPTIDELK",
@@ -73,7 +81,9 @@ def test_eligibility_preserves_saved_owners_and_score_length_bag_boundaries(tmp_
     ]
     path = tmp_path / "predictions.csv"
     pd.DataFrame(rows).to_csv(path, index=False)
-    actual = inputs.extract_observations({"run": "sample", "prediction": str(path), "mzml": "sample.mzML"})
+    actual = inputs.extract_observations(
+        {"run": "sample", "prediction": str(path), "mzml": "sample.mzML"}, figure5_config["selection"]
+    )
     assert actual.prediction_row.tolist() == [0, 1, 5, 8]
     assert actual.beam_rank.tolist() == [9, 9, 1, 9]
     assert actual.observation_id.tolist() == [f"physical:sample:{index}" for index in (0, 1, 5, 8)]

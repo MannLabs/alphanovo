@@ -658,7 +658,7 @@ class TestPerformAnchorBagSearch:
             "SHORT": {"[SHORT]"},  # All bag, no anchors
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "PEPTIDE" in unsearchable  # No anchor >= 4
         assert "SHORT" in unsearchable  # No anchors at all
@@ -675,7 +675,7 @@ class TestPerformAnchorBagSearch:
             "TESTPEPTIDE": {"[AB]LONGANCHOR[CD]"},  # "LONGANCHOR" is 10 chars
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "TESTPEPTIDE" not in unsearchable
         assert searched == 1
@@ -692,7 +692,7 @@ class TestPerformAnchorBagSearch:
             "UNSEARCHABLE": {"[ABC]DE[FGH]"},  # No anchor >= 4
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta, 1)
 
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable

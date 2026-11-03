@@ -25,18 +25,25 @@ The function returns three collections:
 """
 
 import gzip
+import multiprocessing
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from itertools import pairwise
 from pathlib import Path
 
 import ahocorasick
+import numpy as np
 from loguru import logger
 
 __all__ = [
+    "matched_peptides",
     "parse_fasta",
     "peptide_search",
+    "scan_protein_slices",
     "validate_fasta_format",
 ]
+
+_FORKED_SCAN: tuple = ()
 
 
 def _identity(value: str) -> str:
@@ -223,3 +230,109 @@ def peptide_search(
     not_found: set[str] = original_peptides - set(peptide_to_proteins.keys())
 
     return not_found, peptide_to_proteins, protein_to_peptides
+
+
+def _scan_slice(bounds: tuple[int, int]) -> object:
+    scan, proteins = _FORKED_SCAN
+    start, stop = bounds
+    return scan(proteins[start:stop])
+
+
+def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers: int) -> list:
+    """Apply a scan to disjoint slices of a protein reference in forked processes.
+
+    Forked workers inherit ``scan`` and ``proteins`` from the parent instead of
+    receiving pickled copies, so ``scan`` can be a closure over large read-only
+    state such as an Aho-Corasick automaton. With more than one worker the
+    reference is cut into four slices per worker to balance uneven slices.
+
+    Parameters
+    ----------
+    scan : Callable[[list], object]
+        Function applied to each slice of ``proteins``.
+    proteins : list
+        Protein sequences or (ID, sequence) pairs.
+    workers : int
+        Processes scanning slices; one scans the whole list in this process.
+
+    Returns
+    -------
+    list
+        One result per slice, in slice order.
+
+    Example
+    -------
+    >>> from alphanovo.utils.fasta_mapping import scan_protein_slices
+    >>> scan_protein_slices(len, ["MPEPTIDEK", "ACDIKM", "GGG"], workers=1)
+    [3]
+    >>> sum(scan_protein_slices(sum, list(range(10)), workers=2))
+    45
+    """
+    global _FORKED_SCAN  # noqa: PLW0603
+    if workers < 1:
+        raise ValueError(f"workers must be positive, got {workers}")
+    if workers == 1:
+        return [scan(proteins)]
+    edges = np.linspace(0, len(proteins), workers * 4 + 1, dtype=np.int64)
+    bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
+    _FORKED_SCAN = (scan, proteins)
+    try:
+        with multiprocessing.get_context("fork").Pool(workers) as pool:
+            return pool.map(_scan_slice, bounds, chunksize=1)
+    finally:
+        _FORKED_SCAN = ()
+
+
+def matched_peptides(
+    peptides: Iterable[str],
+    fasta: dict[str, str],
+    normalizer: Callable[[str], str] = _identity,
+    workers: int = 1,
+) -> set[str]:
+    """Return the peptides that occur in any protein sequence.
+
+    Answers the membership question of :func:`peptide_search` without building
+    protein mappings, and splits the reference scan across forked processes that
+    share one automaton.
+
+    Parameters
+    ----------
+    peptides : Iterable[str]
+        Peptide strings to search for.
+    fasta : dict[str, str]
+        Protein IDs mapped to sequences.
+    normalizer : Callable[[str], str], optional
+        Applied to peptides and protein sequences before matching.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference.
+
+    Returns
+    -------
+    set[str]
+        Input peptides whose normalized form occurs in at least one protein.
+
+    Example
+    -------
+    >>> from alphanovo.utils.fasta_mapping import matched_peptides
+    >>> sorted(matched_peptides(["ACD", "XYZ", "LKM"], {"P1": "ACDIKM"}, str.upper, workers=2))
+    ['ACD']
+    """
+    normalized_to_original: dict[str, list[str]] = defaultdict(list)
+    for peptide in dict.fromkeys(peptides):
+        normalized_to_original[normalizer(peptide)].append(peptide)
+    if not normalized_to_original:
+        return set()
+
+    keys = list(normalized_to_original)
+    automaton = ahocorasick.Automaton()
+    for index, key in enumerate(keys):
+        automaton.add_word(key, index)
+    automaton.make_automaton()
+
+    def matched_indices(sequences: list[str]) -> np.ndarray:
+        found = {index for sequence in sequences for _end, index in automaton.iter(normalizer(sequence))}
+        return np.fromiter(found, dtype=np.int64, count=len(found))
+
+    parts = scan_protein_slices(matched_indices, list(fasta.values()), workers)
+    matched = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
+    return {peptide for index in matched for peptide in normalized_to_original[keys[index]]}

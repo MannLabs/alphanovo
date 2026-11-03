@@ -31,6 +31,7 @@ from loguru import logger
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils import peptides, relations
 from alphanovo.utils.entrapment import passes_percolator_probability
+from experiments.metaproteomics_explorations import figure5_search_results as search_results
 from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
@@ -58,12 +59,14 @@ def _physical_cpus(workers: int) -> list[int]:
     return sorted(physical.values())[:workers]
 
 
-def _source_from_protein(protein: str) -> str | None:
-    if not protein:
+def _source(row: dict) -> str | None:
+    """Credit a row as the report does; ``None`` marks a decoy-only row."""
+    if not row["Protein"]:
         raise ValueError("Accepted search row has no primary Protein")
-    if protein.startswith("rev_"):
+    credit = search_results.sources(row)
+    if credit["protein_ids"] == "[]":
         return None
-    return "appended" if protein.startswith("a|alphanovo") else "catalogue"
+    return "appended" if credit["appended_assignment"] else "catalogue"
 
 
 def _new_counts() -> dict[str, dict]:
@@ -174,12 +177,12 @@ def _accepted_rows(path: Path, run: str, counts: dict, members: dict) -> Iterato
     seen = set()
     with path.open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream, delimiter="\t")
-        missing = (evidence.PSM_COLUMNS | {"Probability"}) - set(reader.fieldnames or ())
+        missing = (evidence.PSM_COLUMNS | {"Probability", "Mapped Proteins"}) - set(reader.fieldnames or ())
         if missing:
             raise ValueError(f"{path}: missing annotation columns {sorted(missing)}")
         for line_number, row in enumerate(reader, 2):
             location = f"{path}:{line_number}"
-            source = _source_from_protein(row["Protein"])
+            source = _source(row)
             if source is None:
                 raise ValueError(f"{location}: split accepted PSM contains a decoy")
             if not passes_percolator_probability(row["Probability"]):

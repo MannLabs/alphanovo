@@ -22,20 +22,9 @@ from alphanovo.utils.data import (
 )
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.manuscript import (
-    PEPTIDE_LENGTH_MIN,
-    PREDICTION_SCORE_MIN,
-    RESOLVED_RESIDUE_COUNT_MIN,
-)
 
 GROUPS = {"Technical": 12, "Workflow": 15, "Intra": 11, "Inter": 10}
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
-SELECTION = {
-    "min_score": PREDICTION_SCORE_MIN,
-    "min_length": PEPTIDE_LENGTH_MIN,
-    "min_resolved": RESOLVED_RESIDUE_COUNT_MIN,
-}
-FOLDS = {"A": [1, 4, 7, 10], "B": [2, 5, 8, 11], "C": [3, 6, 9, 12]}
 RETENTION = "retain a normalized sequence only when no eligible discovery prediction is excluded by the configured extend_fasta filters; preserve all ambiguity patterns, literal forms and acquisition assignments"
 PREDICTION_COLUMNS = frozenset(
     {
@@ -78,7 +67,7 @@ def _resolve_paths(value: dict, parent: Path) -> None:
         "taxonomy": ("nodes", "names", "merged", "deleted"),
         "linkage": ("uhgp90", "uhgp100"),
         "search": ("workflow",),
-        "tools": ("fragpipe", "msfragger", "philosopher", "svg_renderer"),
+        "tools": ("fragpipe",),
     }
     for group, names in groups.items():
         for name in names:
@@ -131,11 +120,7 @@ def validate_resources(resources: dict) -> None:
         "workers",
         "ram_gb",
         "timeout_minutes",
-        "inventory_workers",
-        "inventory_heap_gb",
         "native_threads",
-        "reference_partitions",
-        "owner_block_size",
     ):
         if type(resources[name]) is not int or resources[name] < 1:
             raise ValueError(f"resources.{name} must be a positive integer")
@@ -143,15 +128,7 @@ def validate_resources(resources: dict) -> None:
     if resources["workers"] > resources["cpus"]:
         raise ValueError("Worker count exceeds allocated CPUs")
     if resources["ram_gb"] >= resources["memory_gb"]:
-        raise ValueError("FragPipe heap must leave memory for Python and native workers")
-
-    dda_search.protein_assignments.validate_inventory_resources(
-        workers=resources["inventory_workers"],
-        heap_gb=resources["inventory_heap_gb"],
-        native_threads=resources["native_threads"],
-        cpus=resources["cpus"],
-        memory_gb=resources["memory_gb"],
-    )
+        raise ValueError("FragPipe heap must leave memory for Python workers")
 
 
 def _cohort_row(row: dict, parent: Path) -> None:
@@ -201,7 +178,7 @@ def read_cohort(path: Path) -> list[dict]:
     return sorted(rows, key=lambda row: row["sample"])
 
 
-def cohort_folds(rows: list[dict]) -> dict:
+def cohort_folds(rows: list[dict], folds: dict[str, list[int]]) -> dict:
     """Return splits with eight discovery injections and four held-out injections."""
     technical = sorted((row for row in rows if row["group"] == "Technical"), key=lambda row: row["injection"])
     return {
@@ -209,14 +186,14 @@ def cohort_folds(rows: list[dict]) -> dict:
             "discovery": [row["sample"] for row in technical if row["injection"] not in injections],
             "heldout": [row["sample"] for row in technical if row["injection"] in injections],
         }
-        for fold, injections in FOLDS.items()
+        for fold, injections in folds.items()
     }
 
 
-def search_populations(rows: list[dict]) -> list[dict]:
+def search_populations(rows: list[dict], folds: dict[str, list[int]]) -> list[dict]:
     """List the eleven independent MSFragger searches and rescoring runs."""
     all_runs = [row["sample"] for row in rows]
-    folds = cohort_folds(rows)
+    folds = cohort_folds(rows, folds)
     searches = [
         {
             "name": f"pooled_{condition}",
@@ -240,7 +217,7 @@ def search_populations(rows: list[dict]) -> list[dict]:
     return searches
 
 
-def extract_observations(row: dict, fold: str = "physical") -> pd.DataFrame:
+def extract_observations(row: dict, selection: dict, fold: str = "physical") -> pd.DataFrame:
     """Select eligible predictions and retain each prediction's spectrum identifier.
 
     Each saved prediction must pass the score, length and resolved-position
@@ -262,8 +239,8 @@ def extract_observations(row: dict, fold: str = "physical") -> pd.DataFrame:
         .notna()
         .all(axis=1)
     )
-    eligible &= normalized.str.fullmatch(r"[A-Z]+", na=False) & normalized.str.len().ge(PEPTIDE_LENGTH_MIN)
-    eligible &= resolved.ge(RESOLVED_RESIDUE_COUNT_MIN) & frame[PREDICTION_COLUMN_SCORE].ge(PREDICTION_SCORE_MIN)
+    eligible &= normalized.str.fullmatch(r"[A-Z]+", na=False) & normalized.str.len().ge(selection["min_length"])
+    eligible &= resolved.ge(selection["min_resolved"]) & frame[PREDICTION_COLUMN_SCORE].ge(selection["min_score"])
 
     frame = frame.loc[eligible].copy()
     frame["sequence"] = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
@@ -295,7 +272,7 @@ def prepare_inputs(config: dict) -> Path:
 
     for row in rows:
         row["prediction"] = row.pop("prediction_csv")
-        frame = extract_observations(row)
+        frame = extract_observations(row, config["selection"])
         target = destination / "observations" / (row["sample"] + ".parquet")
         frame.to_parquet(target, index=False)
         row["observations"] = str(target)
@@ -310,12 +287,12 @@ def prepare_inputs(config: dict) -> Path:
         "status": "complete",
         "sources": sources,
         "runs": rows,
-        "folds": cohort_folds(rows),
-        "selection": SELECTION,
+        "folds": cohort_folds(rows, config["folds"]),
+        "selection": config["selection"],
         "discovery": config["discovery"],
         "acceptance": REPORTED_PSM_ACCEPTANCE,
         "retention": RETENTION,
-        "searches": search_populations(rows),
+        "searches": search_populations(rows, config["folds"]),
     }
 
     relations.atomic_complete(destination / "COMPLETE.json", value, exclusive=True)
@@ -329,10 +306,7 @@ def _search_config(config: dict, database: Path, workflow: Path, manifest: Path,
         "paths.fragpipe_workflow": str(workflow),
         "paths.fragpipe_manifest": str(manifest),
         "paths.output_dir": str(Path(config["output_root"]) / "searches" / name),
-        **{
-            f"tools.{key}": config["tools"][key]
-            for key in ("fragpipe", "tools_folder", "msfragger", "java_home", "philosopher")
-        },
+        **{f"tools.{key}": config["tools"][key] for key in ("fragpipe", "tools_folder", "java_home")},
         "msfragger.ram_gb": resources["ram_gb"],
         "msfragger.workflow_template": config["search"]["workflow"],
         "msfragger.database_slices": config["search"]["database_slices"],
@@ -340,9 +314,6 @@ def _search_config(config: dict, database: Path, workflow: Path, manifest: Path,
         "workflow.stages.search.cpus_per_task": resources["cpus"],
         "workflow.stages.search.mem_gb": resources["memory_gb"],
         "workflow.stages.search.timeout_min": resources["timeout_minutes"],
-        "native_inventory.workers": resources["inventory_workers"],
-        "native_inventory.heap_gb": resources["inventory_heap_gb"],
-        "native_inventory.native_threads": resources["native_threads"],
         "workflow.executor.slurm_max_num_timeout": 0,
         "workflow.executor.folder": str(Path(config["output_root"]) / "logs" / name / "%j"),
     }
@@ -373,23 +344,12 @@ def _prepared_databases(config: dict, candidates: dict, stage: Path) -> dict[str
                 raise ValueError("Reference inputs must contain reference targets without AN entries or decoys")
 
     standard = stage / "standard.faa"
-    dda_search.prepare_target_decoys(
-        targets, standard, Path(config["tools"]["philosopher"]), scratch_root=Path(config["scratch_root"])
-    )
+    dda_search.prepare_target_decoys(targets, standard)
     databases = {"standard": standard}
 
     for scope in CANDIDATE_SCOPES:
-        candidate = candidates[scope]
         additions = stage / f"{scope}_additions.faa"
-        if Path(candidate["targets"]).stat().st_size:
-            dda_search.prepare_target_decoys(
-                Path(candidate["targets"]),
-                additions,
-                Path(config["tools"]["philosopher"]),
-                scratch_root=Path(config["scratch_root"]),
-            )
-        else:
-            additions.touch(exist_ok=False)
+        dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
 
         database = stage / f"{scope}.faa"
         _concatenate([standard, additions], database)
@@ -447,7 +407,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
                 "rescoring_population": population["run_stems"],
                 "config": str(config_path),
                 "database": str(database),
-                "native_parameters": str(root / "searches" / name / "fragger.params"),
+                "parameters": str(root / "searches" / name / "fragger.params"),
                 "settings": settings,
                 "prepared": {"workflow": str(workflow), "manifest": str(manifest)},
                 "inputs": {key: str(path) for key, path in dda_search._input_paths(search_config).items()},
@@ -470,7 +430,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         "searches": prepared_rows,
         "candidate_populations": candidates,
         "acceptance": REPORTED_PSM_ACCEPTANCE,
-        "selection": SELECTION,
+        "selection": config["selection"],
     }
 
     relations.atomic_complete(root / "PREPARED.json", record, exclusive=True)

@@ -54,9 +54,7 @@ OBSERVATION_COLUMNS = (
     "primary_protein",
     "accepted",
     "target",
-    "primary_appended_assignment",
-    "primary_reference_assignment",
-    "primary_unresolved_assignment",
+    "appended_assignment",
     "psm_raw",
 )
 FOOD_COLUMNS = (
@@ -139,13 +137,7 @@ def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, s
     run, sequence = row["run"], row["sequence"]
     if run not in runs or row["accepted"] is not True or row["target"] is not True:
         raise ValueError("Pooled taxonomy contains an unaccepted, decoy or out-of-cohort observation")
-    appended = row["primary_appended_assignment"]
-    reference = row["primary_reference_assignment"]
-    if row["primary_unresolved_assignment"] or not (appended or reference):
-        raise ValueError(f"Unresolved primary ownership for {row['spectrum']} / {row['primary_protein']}")
-    source = "appended" if appended else "catalogue"
-    if pooled._source_from_protein(row["primary_protein"]) != source:
-        raise ValueError("Primary protein and verified native source assignment disagree")
+    source = "appended" if row["appended_assignment"] else "catalogue"
     norm = peptides.normalize_peptide_sequence(sequence)
     if norm != row["normalized_sequence"]:
         raise ValueError("Pooled observation normalization changed")
@@ -169,6 +161,7 @@ def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, s
         "Peptide Length": len(sequence),
         "Charge": row["charge"],
         "Protein": row["primary_protein"],
+        "Mapped Proteins": raw["Mapped Proteins"],
         "Assigned Modifications": row["assigned_modifications"],
         "Calibrated Observed Mass": row["observed_mass"],
         "Calculated Peptide Mass": row["calculated_mass"],
@@ -187,7 +180,7 @@ def _stream_observations(  # noqa: PLR0913 -- explicit cohort, source ownership 
     run_set = set(runs)
     per_run = {run: pooled._new_counts() for run in runs}
     cohort = pooled._new_counts()
-    columns = sorted(evidence.PSM_COLUMNS | {"Probability"})
+    columns = sorted(evidence.PSM_COLUMNS | {"Probability", "Mapped Proteins"})
     census_schema = pa.schema([("run", pa.string()), ("spectrum", pa.string())])
     with TemporaryDirectory(prefix="taxonomy-spectrum-census-") as scratch:
         with ExitStack() as stack:
@@ -278,7 +271,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     if set(mzml) != set(runs):
         raise ValueError("Frozen raw acquisitions do not cover the pooled cohort exactly")
 
-    parameters = Path(search["native_parameters"])
+    parameters = Path(search["parameters"])
     settings = evidence.read_settings(parameters)
     evidence._validate_effective_settings(settings, parameters)
     profile, annotation_binding = _annotation_profile(settings, output)
@@ -303,7 +296,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     reporting_identity = str(run_root / "reporting/summary/COMPLETE.json")
     search_bindings = {
         "anplus_workflow": search["inputs"]["fragpipe_workflow"],
-        "anplus_fragger_params": search["native_parameters"],
+        "anplus_fragger_params": search["parameters"],
         "anplus_completion": reporting["inputs"]["search_reports"]["pooled_augmented"],
         "anplus_configuration": search["config"],
         "effective_settings": profile["search_settings"],
@@ -356,7 +349,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
             },
             "raw_acquisitions": mzml,
             "search_settings": search_bindings,
-            "membership_semantics": "Verified intact native primary ownership; any appended-primary observation takes normalized-peptide precedence within AN+.",
+            "membership_semantics": "AlphaNovo when every target protein is an appended entry; any AlphaNovo-credited observation takes normalized-peptide precedence within AN+.",
         },
     )
     manifest = {
@@ -456,7 +449,7 @@ def _food_counts(data: Path, food_catalogue: Path) -> dict:
     return {
         "catalogue": str(food_catalogue),
         "food_catalogue": frozen_identity,
-        "semantics": "Exact frozen reviewed species selection; fresh species-resolved normalized peptide counts with any appended-primary precedence.",
+        "semantics": "Exact frozen reviewed species selection; fresh species-resolved normalized peptide counts with any AlphaNovo-credited precedence.",
     }
 
 
