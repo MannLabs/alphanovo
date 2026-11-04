@@ -20,7 +20,6 @@ Example
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -848,13 +847,6 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
     return not_found, pattern_to_proteins, protein_to_patterns
 
 
-def _matched_patterns(
-    patterns: list[str], normalizer: Callable[[str], str], proteins: list[tuple[str, str]]
-) -> set[str]:
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns, dict(proteins), normalizer, find_any=True)
-    return set(pattern_to_proteins)
-
-
 def anchor_bag_matches(
     patterns: Iterable[str],
     fasta: dict[str, str],
@@ -892,5 +884,8 @@ def anchor_bag_matches(
     if not patterns_list or not fasta:
         return set()
 
-    scan = partial(_matched_patterns, patterns_list, normalizer)
-    return set().union(*scan_protein_slices(scan, list(fasta.items()), workers))
+    def matched_patterns(proteins: list[tuple[str, str]]) -> set[str]:
+        _, pattern_to_proteins, _ = anchor_bag_search(patterns_list, dict(proteins), normalizer, find_any=True)
+        return set(pattern_to_proteins)
+
+    return set().union(*scan_protein_slices(matched_patterns, list(fasta.items()), workers))
