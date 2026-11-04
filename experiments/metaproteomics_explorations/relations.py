@@ -296,7 +296,7 @@ def sort_relation(
     if unique:
         payload = [name for name in schema.names if name not in keys]
         operations = [(name, "first", pc.ScalarAggregateOptions(skip_nulls=False)) for name in payload]
-        table = table.group_by(list(keys), use_threads=not payload).aggregate(operations)
+        table = table.group_by(list(keys), use_threads=False).aggregate(operations)
         table = table.rename_columns([*keys, *payload]).select(schema.names).cast(schema)
     table = table.combine_chunks().sort_by([(key, "ascending") for key in keys])
     rows = write_batches(output, schema, table.to_batches(max_chunksize=ROW_GROUP_ROWS))
