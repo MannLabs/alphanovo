@@ -223,7 +223,6 @@ def render(config: dict) -> None:
         inputs_record=root / "inputs" / "COMPLETE.json",
         output=root / "artwork",
         family="all",
-        layout=rendering.DEFAULT_LAYOUT,
         food_catalogue=root / "taxonomy" / "data" / "food_counts.csv",
     )
 

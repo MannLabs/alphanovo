@@ -7,15 +7,18 @@ ticks, labels and titles take, and resizing the axes until those decorations fit
 
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from types import MethodType
 
-import matplotlib.path
+import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from matplotlib.axis import Axis
-from matplotlib.backend_bases import GraphicsContextBase, RendererBase
+from matplotlib.axis import Axis, Tick
+from matplotlib.collections import Collection
+from matplotlib.colors import to_rgba_array
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.spines import Spine
 from matplotlib.text import Text
 from matplotlib.textpath import text_to_path
 from matplotlib.transforms import Bbox, ScaledTranslation, Transform
@@ -400,6 +403,40 @@ def columns(
     return placed
 
 
+def label_room_limit(ax: Axes, end: float, label: Text) -> float:
+    """Return the x-axis upper limit from zero that leaves room for a label after a bar end.
+
+    Parameters
+    ----------
+    ax : Axes
+        Axes at its final size.
+    end : float
+        Bar end in data units.
+    label : Text
+        Label drawn after the bar end, padded by ``BAR_LABEL_PAD_PT`` on both sides.
+
+    Returns
+    -------
+    float
+        Upper x limit at which the padded label ends at the right edge of the axes.
+
+    Example
+    -------
+    >>> import matplotlib.pyplot as plt
+    >>> from alphanovo.utils.figures.layout import label_room_limit
+    >>> fig = plt.figure(figsize=(2.0, 1.0))
+    >>> ax = fig.add_axes([0.1, 0.1, 0.8, 0.8])
+    >>> label = ax.text(40, 0, "40")
+    >>> fig.canvas.draw()
+    >>> bool(label_room_limit(ax, 40, label) > 40)
+    True
+    >>> plt.close(fig)
+    """
+    padding = BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
+    width = label.get_window_extent(ax.figure.canvas.get_renderer()).width
+    return end / (1 - (width + 2 * padding) / ax.bbox.width)
+
+
 def fit_bar_labels(ax: Axes) -> None:
     """Widen a horizontal bar chart from zero until every bar-end label fits inside the axes.
 
@@ -422,12 +459,7 @@ def fit_bar_labels(ax: Axes) -> None:
     >>> plt.close(fig)
     """
     ax.figure.canvas.draw()
-    renderer = ax.figure.canvas.get_renderer()
-    padding = BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
-    right = max(
-        bar.get_width() / (1 - (label.get_window_extent(renderer).width + 2 * padding) / ax.bbox.width)
-        for bar, label in zip(ax.patches, ax.texts, strict=True)
-    )
+    right = max(label_room_limit(ax, bar.get_width(), label) for bar, label in zip(ax.patches, ax.texts, strict=True))
     ax.set_xlim(0, right)
 
 
@@ -477,49 +509,56 @@ def settle_layout(fig: Figure, place: Callable[[], Sequence[float]]) -> None:
     raise RuntimeError(f"the layout did not settle in {LAYOUT_PASSES} passes")
 
 
-def _drawn_texts(artist: Artist) -> Iterator[Text]:
+def _drawn(artist: Artist) -> Iterator[Artist]:
+    """Yield ``artist`` and its drawn descendants.
+
+    Axes turned off draw no axis or spines, and an axis draws only the ticks inside its view interval.
+    """
     if not artist.get_visible():
         return
-    if isinstance(artist, Text) and artist.get_text().strip():
-        yield artist
+    yield artist
+    if isinstance(artist, Axis):
+        low, high = sorted(artist.get_view_interval())
     for child in artist.get_children():
-        if isinstance(artist, Axes) and not artist.axison and isinstance(child, Axis):
+        if isinstance(artist, Axes) and not artist.axison and isinstance(child, Axis | Spine):
             continue
-        yield from _drawn_texts(child)
+        if isinstance(artist, Axis) and isinstance(child, Tick) and not low <= child.get_loc() <= high:
+            continue
+        yield from _drawn(child)
+
+
+def _stroke_width(artist: Artist) -> float:
+    """Widest stroke an artist draws, in points; 0 for fills, invisible edges and unstroked artists."""
+    if isinstance(artist, Line2D):
+        line = artist.get_linewidth() if artist.get_linestyle() not in {"None", "none", "", " "} else 0.0
+        marker = artist.get_markeredgewidth() if artist.get_marker() not in {"None", "none", "", " ", None} else 0.0
+        return max(line, marker)
+    if isinstance(artist, Patch | Collection):
+        edges = to_rgba_array(artist.get_edgecolor())
+        widths = np.atleast_1d(artist.get_linewidth())
+        if not len(edges) or not edges[:, 3].any():
+            return 0.0
+        return float(widths.max(initial=0.0))
+    return 0.0
 
 
 def _strokes(fig: Figure) -> list[tuple[float, Bbox]]:
-    """Draw the figure and return each stroke's line width in points and its drawn extent in pixels.
+    """Draw the figure and return each stroked artist's widest line and its clipped extent, in pixels.
 
     Bounding boxes measure patches, lines and collections by their paths, so a border centred on the
-    page edge measures as inside while half of its width is cut. The Agg renderer draws markers and
-    collections natively; during this draw they take the generic route through ``draw_path``, which
-    receives every stroked path with its line width and clip rectangle.
+    page edge measures as inside while half of its width is cut. Each extent is therefore padded by
+    half the artist's widest stroke.
     """
+    fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    draw_path = renderer.draw_path
-    native = {name: getattr(renderer, name) for name in ("draw_markers", "draw_path_collection", "draw_quad_mesh")}
     strokes = []
-
-    def record(gc: GraphicsContextBase, path: matplotlib.path.Path, transform: Transform, *face: object) -> None:
-        width = gc.get_linewidth()
-        if width > 0:
-            extent = path.get_extents(transform).padded(renderer.points_to_pixels(width) / 2)
-            clip = gc.get_clip_rectangle()
-            drawn = extent if clip is None else Bbox.intersection(extent, clip)
-            if drawn is not None:
-                strokes.append((width, drawn))
-        draw_path(gc, path, transform, *face)
-
-    renderer.draw_path = record
-    for name in native:
-        setattr(renderer, name, MethodType(getattr(RendererBase, name), renderer))
-    try:
-        fig.canvas.draw()
-    finally:
-        del renderer.draw_path
-        for name, method in native.items():
-            setattr(renderer, name, method)
+    for artist in _drawn(fig):
+        width = _stroke_width(artist)
+        if width <= 0:
+            continue
+        extent = artist.get_tightbbox(renderer)
+        if extent is not None:
+            strokes.append((width, extent.padded(renderer.points_to_pixels(width) / 2)))
     return strokes
 
 
@@ -561,7 +600,13 @@ def check_artwork(fig: Figure) -> None:
     >>> plt.close(fig)
     """
     strokes = _strokes(fig)
-    sizes = sorted({float(text.get_fontsize()) for text in _drawn_texts(fig)})
+    sizes = sorted(
+        {
+            float(artist.get_fontsize())
+            for artist in _drawn(fig)
+            if isinstance(artist, Text) and artist.get_text().strip()
+        }
+    )
     if not sizes:
         raise ValueError("the figure draws no text")
     if sizes[0] < MIN_FONT_PT or sizes[-1] > MAX_FONT_PT:

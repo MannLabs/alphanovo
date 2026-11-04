@@ -23,6 +23,7 @@ from experiments.metaproteomics_explorations import figure5_plotting as plotting
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
 PAIRED_BAR_HEIGHT = 0.38
+WINDOW_MARGIN = 0.6
 ALIGNMENT_LABELS = ("identified peptide", "UHGP-100 member", "UHGP-90 representative")
 ATTRIBUTION_ASSIGNMENTS = (("All-hit LCA", MUTED), ("Human first", BLUE))
 ATTRIBUTION_KEYS = {"All-hit LCA": "common ancestor of all matches", "Human first": "human if any match is human"}
@@ -297,26 +298,43 @@ def _draw_alignment(ax: Axes, width: float, height: float, spellings: tuple[str,
     ax.set_title("example omitted by UHGP-90 clustering")
 
 
+def _window_labels(window: dict, residues: tuple[str, str]) -> tuple[str, str]:
+    """Labels of the observed fragment and of the position the representative's residues would give it."""
+    name = spectra.ion_label(window["series"], int(window["number"]), int(window["charge"]))
+    member, representative = residues
+    return f"{name} ({member})\nobserved", f"{name} ({representative})\nexpected"
+
+
+def _window_width_pt(window: dict, residues: tuple[str, str]) -> float:
+    """Width at which the two window labels sit a legend gap apart and inside the axes.
+
+    The two fragments lie a third of the window's margins apart, so the widest label plus one gap
+    between their centres keeps neighbouring labels and the outer edges clear.
+    """
+    widest = max(
+        layout.text_width(line, spectra.FRAGMENT_LABEL_SIZE)
+        for label in _window_labels(window, residues)
+        for line in label.splitlines()
+    )
+    return (1 + 2 * WINDOW_MARGIN) * (widest + layout.LEGEND_GAP_PT)
+
+
 def _draw_window(ax: Axes, peaks: pd.DataFrame, window: dict, residues: tuple[str, str]) -> None:
     """Show the measured fragment beside the position the representative's residues would move it to.
 
     Intensities are scaled to the measured fragment, so the window has no intensity axis.
     """
     series = window["series"]
-    name = spectra.ion_label(series, int(window["number"]), int(window["charge"]))
     observed, alternative = window["observed_mz"], window["representative_mz"]
     low, high = sorted((observed, alternative))
-    margin = 0.6 * (high - low)
+    margin = WINDOW_MARGIN * (high - low)
     inside = peaks.loc[peaks.mz.between(low - margin, high + margin)]
     scale = float(peaks.loc[peaks.mz.eq(observed), "intensity"].max())
     ax.vlines(inside.mz, 0, inside.intensity / scale, colors=MUTED, linewidth=LW["small"])
     ax.vlines(observed, 0, 1, colors=ION_COLORS[series], linewidth=LW["large"])
     ax.vlines(alternative, 0, 1, colors=INK, linestyles="dashed", linewidth=LW["medium"])
-    member, representative = residues
-    for x, text, color in (
-        (observed, f"{name} ({member})\nobserved", ION_COLORS[series]),
-        (alternative, f"{name} ({representative})\nexpected", INK),
-    ):
+    observed_label, expected_label = _window_labels(window, residues)
+    for x, text, color in ((observed, observed_label, ION_COLORS[series]), (alternative, expected_label, INK)):
         ax.annotate(
             text,
             (x, 1),
@@ -372,13 +390,15 @@ def _draw_census(ax: Axes, rows: list[dict], series: tuple[tuple[str, str], ...]
 
 
 def _layout(
-    fig: plt.Figure, axes: dict[str, Axes], settings: dict
+    fig: plt.Figure, axes: dict[str, Axes], settings: dict, row_counts: tuple[int, int], window: float
 ) -> tuple[dict[str, tuple[float, float, float, float]], dict[str, float]]:
     """Boxes of every axes and the left edge of each panel letter, in page points.
 
     The rows hold candidate recovery and reference matches, the example alignment and the UHGP-100
     omissions, then the example spectrum with its fragment window and the taxonomic sources. The left
     column holds the recovery, the alignment and the spectrum; the alignment spans the column's ticks.
+    The first two rows hold their most numerous bar or text rows at the padded-label bar pitch, and the
+    third row takes the rest of the page.
     """
     page_w, page_h = layout.page_size_pt(fig)
     dec = {name: layout.decorations_pt(ax) for name, ax in axes.items()}
@@ -398,15 +418,15 @@ def _layout(
         ],
     )
     rows = ("recovery mapping", "alignment clustering", "spectrum window attribution")
+    pitch = plotting.labelled_bar_pitch_pt(fig)
     tops, bottoms, cursor = [], [], 0.0
     for index, names in enumerate(rows):
         top = cursor + (layout.ROW_GAP_PT if index else 0.0) + lead + most(top_dec, names)
-        bottom = top + settings["row_heights_pt"][index] if index < len(rows) - 1 else page_h - most(bottom_dec, names)
+        bottom = top + row_counts[index] * pitch if index < len(rows) - 1 else page_h - most(bottom_dec, names)
         tops.append(top)
         bottoms.append(bottom)
         cursor = bottom + most(bottom_dec, names)
     heights = [bottom - top for top, bottom in zip(tops, bottoms, strict=True)]
-    window = settings["window_pt"]
     spectrum_width = left_width - window - left_dec["window"] - settings["window_gap_pt"] - right_dec["spectrum"]
     boxes = {
         "recovery": (left_box, tops[0], left_width, heights[0]),
@@ -452,7 +472,7 @@ def render(  # noqa: PLR0913
     denominator : int
         Distinct I/L-normalized AN+ peptides, the population of both census panels.
     settings : dict
-        Page size, gaps, row heights, column weights, window width, fragment label offsets and letter rows.
+        Page size, gaps, column weights, fragment label offsets and letter rows.
 
     Returns
     -------
@@ -484,9 +504,11 @@ def render(  # noqa: PLR0913
     )
     spellings = (alignment["accepted_sequence"], alignment["member_sequence"], alignment["representative_sequence"])
     _draw_alignment(axes["alignment"], page_w / 2, page_h / 2, spellings)
+    row_counts = (max(len(recovery), len(mapping)), max(len(spellings), len(CLUSTERING_ROWS)))
+    window_width = _window_width_pt(window, differing_residues(alignment, window))
 
     def place() -> list[float]:
-        boxes, _ = _layout(fig, axes, settings)
+        boxes, _ = _layout(fig, axes, settings, row_counts, window_width)
         for name, ax in axes.items():
             ax.set_position(layout.page_rect(fig, *boxes[name]))
         _draw_alignment(axes["alignment"], *boxes["alignment"][2:], spellings)
@@ -498,7 +520,7 @@ def render(  # noqa: PLR0913
         return [value for box in boxes.values() for value in box]
 
     layout.settle_layout(fig, place)
-    _, letters = _layout(fig, axes, settings)
+    _, letters = _layout(fig, axes, settings, row_counts, window_width)
     start, cell = _alignment_grid()
     if start + len(alignment["member_sequence"]) * cell > axes["alignment"].bbox.width * 72 / fig.dpi:
         raise ValueError("The Figure 5 supplement alignment does not fit its column")
