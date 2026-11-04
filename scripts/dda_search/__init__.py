@@ -1,1 +1,1 @@
-"""DDA search runtime for stock FragPipe."""
+"""Hydra entry point of the DDA search workflow."""

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from alphanovo.cli import dda_search
+from alphanovo.cli import dda_search, search
 
 
 @pytest.fixture
@@ -17,10 +17,12 @@ def pipeline_config(hydra_config, tmp_path):
     for name in ("first.hdf", "second.hdf"):
         (hdf_dir / name).write_bytes(b"HDF fixture")
     inputs = {}
-    for name in ("checkpoint", "reference", "acquisition.mzML", "fragpipe", "workflow"):
+    for name in ("checkpoint", "reference", "acquisition.mzML", "fragpipe"):
         path = tmp_path / name
         path.write_text("fixture\n")
         inputs[name] = path
+    inputs["workflow"] = tmp_path / "workflow"
+    inputs["workflow"].write_text("# FragPipe\ndatabase.decoy-tag=rev_\nmsfragger.run-msfragger=true\n")
     config.paths.checkpoint = str(inputs["checkpoint"])
     config.paths.hdf_dir = str(hdf_dir)
     config.paths.reference_fastas = [str(inputs["reference"])]
@@ -58,17 +60,17 @@ def test_submit_pipeline_chains_whole_inference_array_to_search_and_analysis(pip
     for index, executor in enumerate(executors):
         executor.submit.return_value.job_id = str(101 + index)
     executors[0].map_array.return_value = [SimpleNamespace(job_id="101_0")]
-    monkeypatch.setattr(dda_search.submitit, "AutoExecutor", Mock(side_effect=executors))
+    monkeypatch.setattr(search.submitit, "AutoExecutor", Mock(side_effect=executors))
     jobs = dda_search.submit_dda_search_pipeline(pipeline_config, tmp_path)
     assert jobs == {"inference": "101", "extend_fasta": "102", "search": "103", "analysis": "104"}
-    assert executors[0].map_array.call_args.args[0] is dda_search.run_inference_job
+    assert executors[0].map_array.call_args.args[0] is search.run_inference_job
     for job_id, executor in zip(range(101, 104), executors[1:], strict=True):
         assert any(
             call.kwargs.get("slurm_dependency") == f"afterok:{job_id}"
             for call in executor.update_parameters.call_args_list
         )
     assert [executor.submit.call_args.args[0] for executor in executors[1:]] == [
-        dda_search.run_extend_fasta_job,
+        search.run_extend_fasta_job,
         dda_search._run_search_job,
         dda_search._run_analysis_job,
     ]
@@ -96,7 +98,6 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
         ("PEPTIDELK", "0.99", "reference", "a|alphanovo_1"),
         ("DECOYPEPTIDEK", "1", "rev_reference", ""),
         ("LOWERPEPTIDEK", "0.989", "a|alphanovo_2", ""),
-        ("INVALIDPEPTIDEK", "nan", "reference", ""),
     ]
     with (search / "psm.tsv").open("w", newline="") as stream:
         writer = csv.writer(stream, delimiter="\t")
@@ -109,19 +110,49 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
     assert "Distinct peptide sequences (I/L equivalent): 1" in report
     assert "AlphaNovo-only PSMs (every target protein appended): 1" in report
     assert "Distinct AlphaNovo-only peptide sequences (I/L equivalent): 1" in report
+    with (search / "psm.tsv").open("a", newline="") as stream:
+        csv.writer(stream, delimiter="\t").writerow(("INVALIDPEPTIDEK", "nan", "reference", ""))
+    with pytest.raises(ValueError, match="Invalid reported Percolator probability"):
+        dda_search.analyze_dda_reports(search.parent, tmp_path / "invalid_report.txt")
 
 
-@pytest.mark.parametrize("missing_input", ["predictions", "unique_stems"])
-def test_restart_rejects_missing_predictions_and_colliding_acquisitions(pipeline_config, tmp_path, missing_input):
-    if missing_input == "predictions":
+@pytest.mark.parametrize("invalid_input", ["predictions", "unique_stems", "decoy_tag", "existing_stage", "output_dir"])
+def test_submission_rejects_invalid_inputs_before_queueing(pipeline_config, tmp_path, invalid_input, monkeypatch):
+    monkeypatch.setattr(search.submitit, "AutoExecutor", Mock())
+    if invalid_input == "predictions":
         pipeline_config.workflow.from_stage = "extend_fasta"
         pipeline_config.paths.predictions = [str(tmp_path / "missing*_predictions.csv")]
         exception, message = FileNotFoundError, "No prediction CSV"
-    else:
-        pipeline_config.workflow.from_stage = "search"
+    elif invalid_input == "unique_stems":
         second = tmp_path / "acquisition.raw"
         second.write_text("fixture acquisition")
         pipeline_config.paths.dda_files.append(str(second))
         exception, message = ValueError, "stems must be unique"
+    elif invalid_input == "decoy_tag":
+        (tmp_path / "workflow").write_text("database.decoy-tag=decoy_\nmsfragger.run-msfragger=true\n")
+        exception, message = ValueError, "decoy-tag"
+    elif invalid_input == "existing_stage":
+        (tmp_path / "output" / "search_inputs").mkdir(parents=True)
+        exception, message = FileExistsError, "search_inputs"
+    else:
+        pipeline_config.paths.output_dir = None
+        exception, message = ValueError, r"paths\.output_dir is required"
     with pytest.raises(exception, match=message):
-        dda_search.validate_selected_steps(pipeline_config, dda_search.select_steps(pipeline_config))
+        dda_search.submit_dda_search_pipeline(pipeline_config, tmp_path)
+    search.submitit.AutoExecutor.assert_not_called()
+
+
+def test_read_dda_files_skips_blank_csv_rows(pipeline_config, tmp_path):
+    manifest = tmp_path / "acquisitions.csv"
+    manifest.write_text(f"sample,path\nfirst,{tmp_path / 'first.mzML'}\n\nsecond,{tmp_path / 'second.mzML'}\n")
+    pipeline_config.paths.dda_files = str(manifest)
+    assert dda_search.read_dda_files(pipeline_config) == [tmp_path / "first.mzML", tmp_path / "second.mzML"]
+
+
+@pytest.mark.parametrize(("appended", "decoy_kept"), [("ACDEK", True), ("EDCLK", False), ("EDCIK", False)])
+def test_appended_decoy_dropped_when_il_equivalent_to_an_appended_target(tmp_path, appended, decoy_kept):
+    source = tmp_path / "targets.faa"
+    source.write_text(f">a|alphanovo_1\nLCDEK\n>a|alphanovo_2\n{appended}\n")
+    destination = tmp_path / "target_decoy.faa"
+    dda_search.prepare_target_decoys(source, destination)
+    assert (">rev_a|alphanovo_1\n" in destination.read_text()) is decoy_kept

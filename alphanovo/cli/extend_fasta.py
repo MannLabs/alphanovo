@@ -265,6 +265,10 @@ def _perform_anchor_bag_search(
 ) -> tuple[set[str], set[str], int]:
     """Perform anchor-bag search for peptides not found by exact match.
 
+    A peptide is unsearchable only when every one of its ambiguity patterns is
+    too short to search; a peptide with any searchable pattern is searched, so
+    the found and unsearchable sets are disjoint.
+
     Returns
     -------
     tuple[set[str], set[str], int]
@@ -274,13 +278,12 @@ def _perform_anchor_bag_search(
     unsearchable: set[str] = set()
 
     for peptide in not_found_exact:
-        for bag in peptide_to_bags.get(peptide, set()):
-            if "[" not in bag:
-                continue
-            if is_searchable_pattern(bag):
-                pattern_to_peptides[bag].add(peptide)
-            else:
-                unsearchable.add(peptide)
+        ambiguous = [bag for bag in peptide_to_bags.get(peptide, set()) if "[" in bag]
+        searchable = [bag for bag in ambiguous if is_searchable_pattern(bag)]
+        for bag in searchable:
+            pattern_to_peptides[bag].add(peptide)
+        if ambiguous and not searchable:
+            unsearchable.add(peptide)
 
     if not pattern_to_peptides:
         return set(), unsearchable, 0
@@ -576,12 +579,13 @@ def load_reference_fasta(input_fasta_paths: list[Path]) -> dict[str, str]:
     return reference
 
 
-def extend_fasta(
+def extend_fasta(  # noqa: PLR0913
     prediction_patterns: Iterable[str],
     input_fasta_paths: list[Path],
     output_fasta_path: Path,
     options: FilterOptions,
     prefix: str = "alphanovo",
+    workers: int = 1,
 ) -> FilterResult:
     """Combine reference FASTAs and append filtered novel peptide predictions.
 
@@ -598,6 +602,8 @@ def extend_fasta(
         Controls for filtering and reference matching.
     prefix : str
         Prefix used in synthetic FASTA headers.
+    workers : int, optional
+        Processes scanning disjoint slices of the reference in each search.
 
     Returns
     -------
@@ -623,7 +629,7 @@ def extend_fasta(
             raise ValueError(f"Output FASTA must not overwrite a reference: {input_fasta_path}")
 
     reference = load_reference_fasta(input_fasta_paths)
-    result = filter_novel_peptides(prediction_paths, reference, options)
+    result = filter_novel_peptides(prediction_paths, reference, options, workers)
     _append_to_fasta(
         input_fasta_paths,
         output_fasta_path,
@@ -683,6 +689,7 @@ def main(  # noqa: PLR0913
         None,
         help="Log file destination. Defaults to <output-fasta> with an .extend_fasta.log suffix.",
     ),
+    workers: int = typer.Option(1, min=1, help="Processes scanning disjoint slices of the reference."),
 ) -> None:
     """Filter high-confidence peptides independently and append novel sequences to a FASTA."""
     output_fasta_path = output_fasta.resolve()
@@ -699,7 +706,7 @@ def main(  # noqa: PLR0913
 
     try:
         result = extend_fasta(
-            predictions, [path.resolve() for path in fasta], output_fasta_path, options, prefix=prefix
+            predictions, [path.resolve() for path in fasta], output_fasta_path, options, prefix=prefix, workers=workers
         )
     except (FileNotFoundError, ValueError) as error:
         logger.error(str(error))

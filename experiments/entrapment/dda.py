@@ -39,7 +39,8 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
+from alphanovo.constants.search import ACCEPT_PROBABILITY
+from alphanovo.utils.entrapment import passes_percolator_probability
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -225,7 +226,7 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> l
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
             ("none", accepted),
-            ("accept_list", accepted[accepted["Probability"] >= ACCEPT_PROBABILITY]),
+            ("accept_list", accepted[accepted["Probability"].map(passes_percolator_probability).astype(bool)]),
         ):
             rows.append(
                 {

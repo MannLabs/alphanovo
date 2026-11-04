@@ -1,6 +1,6 @@
 # DDA search workflow
 
-The DDA workflow follows the DIA workflow's Hydra configuration and Submitit stage dependencies:
+The DDA workflow shares inference, FASTA extension and stage submission with the [DIA workflow](dia_search_workflow.md) through [`config/search_stages/shared.yaml`](../config/search_stages/shared.yaml) and [`alphanovo/cli/search.py`](../alphanovo/cli/search.py); [`config/dda_search.yaml`](../config/dda_search.yaml) adds the search and analysis stages:
 
 ```mermaid
 flowchart LR
@@ -44,16 +44,16 @@ uv run python -m scripts.dda_search \
   workflow.from_stage=extend_fasta
 ```
 
-`workflow.from_stage` selects that stage and everything downstream. `workflow.only_stage` selects one stage. The available values are `inference`, `extend_fasta`, `search` and `analysis`; combine neither selector with a non-default value of the other. Starting at a later stage requires its inputs to exist.
+`workflow.from_stage` selects that stage and everything downstream. `workflow.only_stage` selects one stage. The available values are `inference`, `extend_fasta`, `search` and `analysis`; combine neither selector with a non-default value of the other. Starting at a later stage requires its inputs to exist. Before submitting the search stage, the workflow checks the FragPipe workflow template with its overrides (decoy tag `rev_`, MSFragger enabled) and refuses an existing `search_inputs/` or `search/` directory; move or remove them to rerun the search.
 
 `extend_fasta` checks predictions against all configured reference FASTAs using exact sequences, resolved sequence stretches around ambiguous positions, and up to two mass-equivalent substitutions by default. Adjust these through `filter`; include contaminants in `paths.reference_fastas` when they belong in the reference search.
 
-The search stage builds the target/decoy FASTA, FragPipe workflow and DDA manifest. The defaults use the digestion and modifications of the DIA searches (7–30 residues, one missed cleavage, at most one variable modification, no methionine clipping or protein N-terminal acetylation) with FragPipe 22: MSFragger 4.1, MSBooster predictions, Percolator and Philosopher; mass calibration and ProteinProphet are disabled. Philosopher applies separate nominal 1% filters to peptide-spectrum matches, peptides and ions. The analysis counts target peptide-spectrum matches with reported `Probability >= 0.99` before peptide deduplication. A match counts as AlphaNovo-only when every target protein it maps to is an AN entry.
+The search stage builds the target/decoy FASTA, FragPipe workflow and DDA manifest. The defaults use the digestion and modifications of the DIA searches (7–30 residues, one missed cleavage, at most one variable modification, no methionine clipping or protein N-terminal acetylation) with FragPipe 22: MSFragger 4.1, MSBooster predictions, Percolator and Philosopher; mass calibration and ProteinProphet are disabled. Philosopher applies separate nominal 1% filters to peptide-spectrum matches, peptides and ions. The analysis counts target peptide-spectrum matches with reported `Probability >= 0.99` before peptide deduplication and stops on a missing or nonfinite probability. A match counts as AlphaNovo-only when every target protein it maps to is an AN entry. [`alphanovo/utils/entrapment.py`](../alphanovo/utils/entrapment.py) holds this acceptance and source-credit rule for the analysis, the entrapment experiment and Figure 5.
 
-Installed tool paths live under `tools`. `msfragger.workflow_template` supplies the base FragPipe workflow; `msfragger.workflow_overrides` changes individual fields. `msfragger.database_slices` controls database splitting, and `msfragger.ram_gb` sets FragPipe's RAM budget within the search allocation. `paths.scratch_root` optionally places temporary search files on local scratch.
+Installed tool paths live under `tools`. `msfragger.workflow_template` supplies the base FragPipe workflow; `msfragger.workflow_overrides` changes individual fields. `msfragger.database_slices` controls database splitting, and `msfragger.ram_gb` sets FragPipe's RAM budget within the search allocation. MSFragger writes its outputs next to each acquisition, so the search reads acquisitions from a private directory: `paths.scratch_root` places copies and temporary search files on local scratch, which are removed after the search; without it, the search links to the acquisitions from `search/inputs/`.
 
 Experiment code can prepare specialized candidate FASTAs and search populations, then use the same search worker with explicit `paths.target_decoy_fasta`, `paths.fragpipe_workflow` and `paths.fragpipe_manifest`. Experiment-specific discovery, entrapment estimates and Figure 5 analyses remain in their experiment modules.
 
-`paths.output_dir` defaults to `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/dda_search`; dataset profiles and explicit overrides can select another output directory.
+`paths.output_dir` has no default; dataset profiles or an explicit override set it, so two runs never share prediction CSVs or `extended.fasta`.
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
 Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.
