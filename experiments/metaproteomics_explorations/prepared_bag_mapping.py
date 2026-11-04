@@ -126,14 +126,9 @@ class PreparedBagIndex:
     ----------
     query_count : int
         Number of input queries, including unsearchable queries.
-    memory_bytes : int
-        Packed table payload plus the automaton's reported node/link storage.
-        Excludes Python object headers, construction scratch space, and per-scan
-        proteome buffers, seed occurrences, and verification temporaries.
     """
 
     query_count: int
-    memory_bytes: int
     _automaton: ahocorasick.Automaton
     _seed_lengths: np.ndarray
     _seed_offsets: np.ndarray
@@ -236,8 +231,7 @@ class PreparedBagIndex:
             query_offsets,
             _freeze(np.frombuffer(query_ids, dtype=np.int64)[query_order]),
         )
-        memory_bytes = sum(table.nbytes for table in tables) + automaton.get_stats()["total_size"]
-        return cls(query_count, memory_bytes, automaton, *tables, max_pattern_length, {})
+        return cls(query_count, automaton, *tables, max_pattern_length, {})
 
     def iter_hits(
         self,

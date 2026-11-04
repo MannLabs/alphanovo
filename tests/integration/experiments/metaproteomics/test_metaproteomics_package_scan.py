@@ -11,10 +11,8 @@ import pyarrow.parquet as pq
 import pytest
 import typer
 
-from experiments.metaproteomics_explorations import isobaric_taxonomy
-from experiments.metaproteomics_explorations import mapping_contract as runner
+from experiments.metaproteomics_explorations import forkserver_scan, relations
 from experiments.metaproteomics_explorations import package_mapping_scan as scanner
-from experiments.metaproteomics_explorations import package_mapping_shared as shared
 from experiments.metaproteomics_explorations.package_mapping_queries import POLICY, SEQUENCE_MATCHING_RELATION
 
 
@@ -65,7 +63,7 @@ def prepared(tmp_path: Path) -> Path:
         path = directory / f"{name}.faa"
         path.write_text(content)
         references[name] = str(path)
-    runner.write_json(
+    relations.write_json(
         directory / "PREPARATION.json",
         {
             "schema": "package_mapping_preparation",
@@ -149,13 +147,12 @@ def test_query_coverage_counts_unsearchable_bags(tmp_path: Path, monkeypatch) ->
 
 @pytest.mark.usefixtures("active_parent_thread")
 def test_all_records_survive_partitions_chunks_and_shared_indices(prepared: Path, tmp_path: Path) -> None:
-    whole = shared.scan(prepared, tmp_path / "whole", workers=1, memory_gb=4, partitions=1)
-    partitioned = shared.scan(
+    whole = scanner.scan(prepared, tmp_path / "whole", workers=1)
+    partitioned = scanner.scan(
         prepared,
         tmp_path / "partitioned",
         workers=2,
-        memory_gb=4,
-        partitions=11,
+        partition_bytes=64,
         chunk_residues=8,
         progress_seconds=0.001,
     )
@@ -165,13 +162,13 @@ def test_all_records_survive_partitions_chunks_and_shared_indices(prepared: Path
             (row["query_id"], row["protein_id"], row["header"], row["taxid"]) for row in second
         )
         assert len({(row["query_id"], row["record_id"]) for row in second}) == len(second)
+        fasta = Path(partitioned["references"][reference])
         count = partitioned["partition_counts"][reference]
+        assert count == forkserver_scan.partition_count(fasta, 64)
         records = {
             f"{reference}/{partition}/{ordinal}": header
             for partition in range(count)
-            for ordinal, (header, _) in enumerate(
-                isobaric_taxonomy._read_fasta_partition(Path(partitioned["references"][reference]), partition, count)
-            )
+            for ordinal, (header, _) in enumerate(forkserver_scan.read_fasta_partition(fasta, partition, 64))
         }
         assert all(records[row["record_id"]] == row["header"] for row in second)
         assert all(row["protein_id"] == row["header"].split()[0] for row in second)
@@ -187,24 +184,13 @@ def test_all_records_survive_partitions_chunks_and_shared_indices(prepared: Path
         (4, "il"),
     }
     assert partitioned["complete"]
-    plan = partitioned["memory_plan"]
-    assert plan["chunk_residues"] <= plan["max_record_residues"]
-    assert whole["chunk_residues"] < whole["memory_plan"]["requested_chunk_residues"]
-    assert plan["index_construction_bound_bytes"] <= plan["index_owner_bytes"]
-    assert plan["index_owner_bytes"] + plan["control_bytes"] + 2 * plan["worker_bytes"] <= plan["total_bytes"]
     assert sum(shard["records"] for shard in partitioned["shards"] if shard["reference"] == "uniref100") == 9
-    # Tiny host/contaminant inputs do not create thousands of empty index-building calls.
-    assert partitioned["partition_counts"]["human"] == 2
-    assert sum(shard["bytes"] for shard in partitioned["shards"]) == sum(
-        Path(partitioned["references"][name]).stat().st_size for name in scanner.REFERENCES
-    )
 
 
 def test_probe_and_orphan_shards_never_claim_complete_coverage(prepared: Path, tmp_path: Path) -> None:
     output = tmp_path / "scan"
-    options = {"workers": 1, "memory_gb": 4, "partitions": 4, "chunk_residues": 32}
-    probe = shared.scan(prepared, output, selected_partitions=[0], **options)
-    assert probe["execution_complete"]
+    options = {"workers": 1, "partition_bytes": 32, "chunk_residues": 32}
+    probe = scanner.scan(prepared, output, selected_partitions=[0], **options)
     assert not probe["complete"]
     assert probe["probe"]
     assert {(row["reference"], row["partition"]) for row in probe["shards"]} == {
@@ -212,11 +198,11 @@ def test_probe_and_orphan_shards_never_claim_complete_coverage(prepared: Path, t
     }
     original_shards = {(shard["reference"], shard["partition"]): shard["output"] for shard in probe["shards"]}
     expected_rows = _hits(probe, "uniref100")
-    parquet, marker = scanner._paths(output, "uniref100", 0)
+    parquet, marker = scanner.paths(output, "uniref100", 0)
     marker.unlink()
     pq.write_table(pa.Table.from_pylist([], schema=scanner.HIT_SCHEMA), parquet)
-    resumed_probe = shared.scan(prepared, output, selected_partitions=[0], **options)
-    assert resumed_probe["resumed_partitions"] == 3
+    resumed_probe = scanner.scan(prepared, output, selected_partitions=[0], **options)
+    assert resumed_probe["resumed_partitions"] == len(scanner.REFERENCES) - 1
     assert not resumed_probe["complete"]
     assert Counter(tuple(sorted(row.items())) for row in _hits(resumed_probe, "uniref100")) == Counter(
         tuple(sorted(row.items())) for row in expected_rows
@@ -225,32 +211,26 @@ def test_probe_and_orphan_shards_never_claim_complete_coverage(prepared: Path, t
         key = shard["reference"], shard["partition"]
         if key != ("uniref100", 0):
             assert shard["output"] == original_shards[key]
-    completed = shared.scan(prepared, output, **options)
+    completed = scanner.scan(prepared, output, **options)
     assert completed["complete"]
-    assert completed["queries_consumed"]
     assert not completed["probe"]
     assert {(row["reference"], row["partition"]) for row in completed["shards"]} == {
         (name, partition) for name, count in completed["partition_counts"].items() for partition in range(count)
     }
-    resumed = shared.scan(prepared, output, **options)
+    resumed = scanner.scan(prepared, output, **options)
     assert resumed["complete"]
     assert resumed["resumed_partitions"] == len(completed["shards"])
     assert [shard["output"] for shard in resumed["shards"]] == [shard["output"] for shard in completed["shards"]]
     for reference in scanner.REFERENCES:
         assert _hits(resumed, reference) == _hits(completed, reference)
-    # A later subset invocation must not relabel itself complete based on prior work.
-    assert not shared.scan(prepared, output, selected_partitions=[0], **options)["complete"]
+    assert not scanner.scan(prepared, output, selected_partitions=[0], **options)["complete"]
 
 
-def test_resume_rejects_unconsumed_queries(prepared: Path, tmp_path: Path) -> None:
+def test_resume_rejects_another_partition_size(prepared: Path, tmp_path: Path) -> None:
     output = tmp_path / "scan"
-    shared.scan(prepared, output, workers=1, memory_gb=4, partitions=1)
-    _, marker = scanner._paths(output, "human", 0)
-    record = runner.read_json(marker)
-    record["queries_consumed"] = False
-    runner.write_json(marker, record)
-    with pytest.raises(ValueError, match="completion"):
-        shared.scan(prepared, output, workers=1, memory_gb=4, partitions=1)
+    scanner.scan(prepared, output, workers=1, partition_bytes=32)
+    with pytest.raises(ValueError, match="32-byte partitions, not 64"):
+        scanner.scan(prepared, output, workers=1, partition_bytes=64)
 
 
 def test_matching_uniref_requires_full_header_taxonomy(prepared: Path, tmp_path: Path, capfd) -> None:
@@ -259,48 +239,12 @@ def test_matching_uniref_requires_full_header_taxonomy(prepared: Path, tmp_path:
     fasta = Path(preparation["references"]["uniref100"])
     fasta.write_text(">duplicate TaxID=11\nACDE\n>duplicate representative TaxID=0\nACDE\n")
     preparation["references"]["uniref100"] = str(fasta)
-    runner.write_json(preparation_path, preparation)
+    relations.write_json(preparation_path, preparation)
     output = tmp_path / "scan"
     with pytest.raises(subprocess.CalledProcessError):
-        shared.scan(prepared, output, workers=1, memory_gb=4, partitions=1)
+        scanner.scan(prepared, output, workers=1)
     error = typer.unstyle(capfd.readouterr().err)
     assert "positive integer" in error
     assert "TaxID=0" in error
-    assert not runner.read_json(output / "SCAN.json")["complete"]
-    assert not scanner._paths(output, "uniref100", 0)[1].exists()
-
-
-@pytest.mark.parametrize("failure", ["index", "protein", "header"])
-def test_memory_limits_fail_before_complete_scan_publication(prepared: Path, tmp_path: Path, capfd, failure) -> None:
-    preparation_path = prepared / "PREPARATION.json"
-    preparation = runner.read_json(preparation_path)
-    memory_gb = 1 if failure == "index" else 4
-    if failure == "index":
-        query_path = prepared / "queries.parquet"
-        table = pq.read_table(query_path)
-        rows = table.to_pylist()
-        rows[0]["value"] = "A" * 300_000
-        pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), query_path)
-        preparation["files"]["queries.parquet"] = str(query_path)
-        error, message = ValueError, "index construction exceeds"
-    else:
-        work, _ = shared._work(prepared, 1, 2**26, 60, shared._memory_plan(memory_gb, 1))
-        plan = work["memory_plan"]
-        fasta = Path(preparation["references"]["uniref100"])
-        content = (
-            f">large TaxID=11\n{'A' * (plan['max_record_residues'] + 1)}\n"
-            if failure == "protein"
-            else f">{'h' * (plan['max_header_bytes'] + 1)} TaxID=11\nACDE\n"
-        )
-        fasta.write_text(content)
-        preparation["references"]["uniref100"] = str(fasta)
-        error, message = subprocess.CalledProcessError, None
-    runner.write_json(preparation_path, preparation)
-    output = tmp_path / "scan"
-    with pytest.raises(error, match=message):
-        shared.scan(prepared, output, workers=1, memory_gb=memory_gb, partitions=1)
-    if failure != "index":
-        assert "exceeds scan memory plan" in capfd.readouterr().err
-    manifest = output / "SCAN.json"
-    assert not manifest.exists() or runner.read_json(manifest)["complete"] is False
-    assert not scanner._paths(output, "uniref100", 0)[1].exists()
+    assert not relations.read_json(output / "SCAN.json")["complete"]
+    assert not scanner.paths(output, "uniref100", 0)[1].exists()

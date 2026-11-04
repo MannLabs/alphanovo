@@ -126,15 +126,13 @@ def map_taxonomy(config: dict) -> None:
         output=output,
         inputs=root / "inputs" / "COMPLETE.json",
         workers=resources["workers"],
-        memory_gb=resources["memory_gb"],
     )
-    taxonomy.map_queries(root, output=output, workers=resources["workers"], memory_gb=resources["memory_gb"])
+    taxonomy.map_queries(root, output=output, workers=resources["workers"])
     taxonomy.reduce(
         root,
         output=output,
         scratch_root=Path(config["scratch_root"]),
         threads=resources["cpus"],
-        memory_gb=resources["memory_gb"],
         food_catalogue=Path(config["food_catalogue"]),
     )
 

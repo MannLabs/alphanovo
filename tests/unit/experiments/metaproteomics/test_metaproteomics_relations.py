@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from alphanovo.utils import relations
+from experiments.metaproteomics_explorations import relations
 
 
 @pytest.fixture
@@ -18,7 +18,6 @@ def relation_factory(tmp_path):
             schema,
             keys,
             tmp_path / name,
-            memory_bytes=1024**2,
         )
 
     return make
@@ -40,7 +39,6 @@ def test_sort_retains_duplicates_nulls_and_projects_columns(tmp_path, relation_f
         tmp_path / "unique.parquet",
         projected.names,
         schema=projected,
-        memory_bytes=1024**2,
         unique=True,
     )
     assert {tuple(row.values()) for row in relations.scan_rows(unique)} == {
@@ -49,9 +47,8 @@ def test_sort_retains_duplicates_nulls_and_projects_columns(tmp_path, relation_f
     assert unique.rows == len({(row["query"], row["source"]) for row in rows})
 
 
-@pytest.mark.parametrize("threads", [1, 3])
 @pytest.mark.parametrize("unsigned", [False, True])
-def test_numeric_pair_sort_preserves_full_integer_domain_and_nulls(tmp_path, threads, unsigned):
+def test_numeric_pair_sort_preserves_full_integer_domain_and_nulls(tmp_path, unsigned):
     dtype = pa.uint64() if unsigned else pa.int64()
     boundary = [0, 1, 2**31, 2**32 - 1, 2**32, 2**63 - 1]
     boundary += [2**63, 2**64 - 1] if unsigned else [-(2**63), -1]
@@ -64,9 +61,7 @@ def test_numeric_pair_sort_preserves_full_integer_domain_and_nulls(tmp_path, thr
         schema,
         ("query", "taxon"),
         tmp_path / "pairs.parquet",
-        memory_bytes=1024**2,
         unique=True,
-        threads=threads,
     )
     actual = [tuple(row.values()) for row in relations.scan_rows(relation)]
     expected = sorted(
@@ -87,7 +82,7 @@ def test_failed_sort_keeps_previous_output(tmp_path):
         raise RuntimeError("input reader failed")
 
     with pytest.raises(RuntimeError, match="input reader failed"):
-        relations.sort_relation(batches(), schema, ("query",), output, memory_bytes=1024**2)
+        relations.sort_relation(batches(), schema, ("query",), output)
     assert output.read_bytes() == b"previous generation"
 
 
@@ -105,7 +100,7 @@ def test_join_preserves_occurrences_and_unmatched_owners(relation_factory, how):
     schema = left_schema if how == "left_semi" else pa.schema([*left_schema, right_schema.field("taxon")])
     actual = [
         tuple(row.values())
-        for batch in relations.join(left, right, ("query",), ("query",), schema, how=how, memory_bytes=1024**2)
+        for batch in relations.join(left, right, ("query",), ("query",), schema, how=how)
         for row in batch.to_pylist()
     ]
     expected = []
@@ -121,7 +116,7 @@ def test_join_preserves_occurrences_and_unmatched_owners(relation_factory, how):
     assert Counter(actual) == Counter(expected)
 
 
-def test_oversized_equal_key_group_is_exhaustive(relation_factory):
+def test_large_equal_key_group_is_exhaustive(relation_factory):
     left_schema = pa.schema([("query", pa.int64()), ("owner", pa.int64())])
     right_schema = pa.schema([("query", pa.int64()), ("occurrence", pa.int64())])
     left = relation_factory("left.parquet", [{"query": 1, "owner": i} for i in range(100)], left_schema, ("query",))
@@ -131,7 +126,7 @@ def test_oversized_equal_key_group_is_exhaustive(relation_factory):
     schema = pa.schema([*left_schema, right_schema.field("occurrence")])
     actual = [
         (row["owner"], row["occurrence"])
-        for batch in relations.join(left, right, ("query",), ("query",), schema, memory_bytes=65536)
+        for batch in relations.join(left, right, ("query",), ("query",), schema)
         for row in batch.to_pylist()
     ]
     assert Counter(actual) == Counter((owner, occurrence) for owner in range(100) for occurrence in range(120))
@@ -140,7 +135,7 @@ def test_oversized_equal_key_group_is_exhaustive(relation_factory):
 def test_numeric_lookup_indexes_duplicate_keys_across_row_groups(tmp_path):
     schema = pa.schema([("query", pa.int64()), ("occurrence", pa.int64())])
     path = tmp_path / "hits.parquet"
-    relations.write_rows(path, schema, ({"query": i // 3, "occurrence": i} for i in range(65541)), batch_size=2048)
+    relations.write_rows(path, schema, ({"query": i // 3, "occurrence": i} for i in range(65541)))
     assert pq.ParquetFile(path).num_row_groups == 2
     descriptor = relations.build_lookup(path, "query", tmp_path / "lookup")
     keys = np.load(descriptor["keys"], mmap_mode="r", allow_pickle=False)
@@ -152,7 +147,7 @@ def test_numeric_lookup_indexes_duplicate_keys_across_row_groups(tmp_path):
 
 def test_empty_relations_and_failed_sort_do_not_create_false_rows(tmp_path):
     schema = pa.schema([("query", pa.float64())])
-    empty = relations.sort_relation((), schema, ("query",), tmp_path / "empty.parquet", memory_bytes=1024**2)
+    empty = relations.sort_relation((), schema, ("query",), tmp_path / "empty.parquet")
     assert empty.rows == 0
     assert list(relations.scan_rows(empty)) == []
     assert list(relations.scan_batches(empty)) == []
@@ -162,15 +157,5 @@ def test_empty_relations_and_failed_sort_do_not_create_false_rows(tmp_path):
             schema,
             ("query",),
             tmp_path / "failed.parquet",
-            memory_bytes=1024**2,
         )
     assert not (tmp_path / "failed.parquet").exists()
-    with pytest.raises(MemoryError, match="working memory"):
-        relations.sort_relation(
-            [pa.record_batch([pa.array(range(100), type=pa.float64())], schema=schema)],
-            schema,
-            ("query",),
-            tmp_path / "too_large.parquet",
-            memory_bytes=1024,
-        )
-    assert not (tmp_path / "too_large.parquet").exists()

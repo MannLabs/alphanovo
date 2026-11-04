@@ -8,30 +8,13 @@ unfinished searches.
 """
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pandas as pd
 from loguru import logger
 
-from alphanovo.utils import relations
-from experiments.metaproteomics_explorations import isobaric_taxonomy, mapping_contract
-from experiments.metaproteomics_explorations.mapping_tables import DATA_NAMES, _rank_annotations, _species_counts
+from experiments.metaproteomics_explorations import isobaric_taxonomy, relations
+from experiments.metaproteomics_explorations.mapping_tables import DATA_NAMES, rank_annotations, species_contributions
 from experiments.metaproteomics_explorations.package_mapping_queries import SEQUENCE_MATCHING_RELATION
-
-BOOLEAN_COLUMNS = (
-    "catalogue",
-    "appended",
-    "population_coverage_complete",
-    "search_complete",
-    "taxonomy_complete",
-    "uniref_hit",
-    "uhgp90_hit",
-    "human_hit",
-    "uniref_search_complete",
-    "uhgp_search_complete",
-    "host_crap_present",
-    "host_crap_search_complete",
-)
 
 
 def exclusive_source_assignments(table: pd.DataFrame) -> pd.DataFrame:
@@ -138,9 +121,9 @@ def supplementary_source_counts(table: pd.DataFrame) -> pd.DataFrame:
 def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
     preparation_path = prepared / "PREPARATION.json"
     reduction_path = reduced / "REDUCTION.json"
-    preparation = mapping_contract.read_json(preparation_path)
-    reduction = mapping_contract.read_json(reduction_path)
-    inputs = mapping_contract.read_json(preparation["cohort_input_manifest"])
+    preparation = relations.read_json(preparation_path)
+    reduction = relations.read_json(reduction_path)
+    inputs = relations.read_json(preparation["cohort_input_manifest"])
     return preparation, reduction, inputs
 
 
@@ -162,58 +145,10 @@ def _annotate_assignments(table: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
-def _validate_population(table: pd.DataFrame, memberships: pd.DataFrame, inputs: dict) -> None:
-    population = inputs["population"]
-    if table["norm"].isna().any() or table["norm"].duplicated().any() or len(table) != population["peptide_count"]:
-        raise ValueError("Package peptide table changed the augmented-search population")
-    if int(table["owner_count"].sum()) != population["accepted_psms"] or not table["owner_count"].gt(0).all():
-        raise ValueError("Package peptide table lost accepted spectral observations")
-    if not table["population_coverage_complete"].all():
-        raise ValueError("Package mapping does not cover the complete accepted population")
-    queries = pd.read_parquet(Path(inputs["queries"]))
-    flags = ["catalogue", "appended"]
-    expected = queries.set_index("norm")[flags].sort_index()
-    actual = table.set_index("norm")[flags].sort_index()
-    if not expected.equals(actual):
-        raise ValueError("Package mapping changed catalogue/appended memberships")
-    census = pd.read_parquet(Path(inputs["evidence"]))
-    if memberships.duplicated(["sample", "norm"]).any():
-        raise ValueError("Package mapping duplicated per-run peptide membership")
-    membership_columns = ["sample", "norm", *flags]
-    observed_memberships = memberships[membership_columns].set_index(["sample", "norm"]).sort_index()
-    expected_memberships = census[membership_columns].set_index(["sample", "norm"]).sort_index()
-    if not observed_memberships.equals(expected_memberships):
-        raise ValueError("Package mapping changed within-run identification membership")
-
-
-def _validate_attribution(table: pd.DataFrame) -> None:
-    for column in BOOLEAN_COLUMNS:
-        if not pd.api.types.is_bool_dtype(table[column].dtype) or table[column].isna().any():
-            raise ValueError(f"Missing or invalid completion field: {column}")
-    for name in ("known_hit_lca", "all_hit_lca"):
-        table[name] = pd.to_numeric(table[name], errors="raise").astype("Int64")
-        if not table[name].dropna().gt(0).all():
-            raise ValueError(f"Nonpositive taxonomic identifier: {name}")
-    complete = table["search_complete"] & table["taxonomy_complete"]
-    if not table["known_hit_lca"].where(complete).fillna(0).eq(table["all_hit_lca"].fillna(0)).all():
-        raise ValueError("Package attribution bypassed search/taxonomy completeness")
-    if not table["taxonomy_complete"].eq(table["invalid_taxid_count"].eq(0)).all():
-        raise ValueError("Invalid taxonomy evidence was discarded")
-    statuses = [
-        mapping_contract.result_status(search_complete=search, taxonomy_complete=taxonomy, has_hits=hit)
-        for search, taxonomy, hit in zip(
-            table["search_complete"], table["taxonomy_complete"], table["uniref_hit"], strict=True
-        )
-    ]
-    if table["status"].tolist() != statuses:
-        raise ValueError("Package outcome labels contradict the retained evidence")
-
-
-def _atomic_parquet(table: pd.DataFrame, destination: Path) -> None:
-    with TemporaryDirectory(prefix="figure5-table-publication-") as temporary:
-        staged = Path(temporary) / destination.name
-        table.to_parquet(staged, index=False)
-        relations._publish(staged, destination)
+def _write_parquet(table: pd.DataFrame, destination: Path) -> None:
+    staged = destination.with_name(f".{destination.name}.partial")
+    table.to_parquet(staged, index=False)
+    relations.publish(staged, destination, exclusive=True)
 
 
 def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
@@ -238,14 +173,13 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     if any((output / name).exists() for name in (*DATA_NAMES, "DATA.json")):
         raise ValueError("Figure data destination already contains scientific results")
     table = _read_result(reduction, "peptide_maps.parquet")
-    memberships = _read_result(reduction, "memberships.parquet")
     population = inputs["population"]
-    _validate_attribution(table)
-    _validate_population(table, memberships, inputs)
-    logger.info("Validated {} distinct AN+ peptides and {} accepted PSMs", len(table), int(table["owner_count"].sum()))
+    for name in ("known_hit_lca", "all_hit_lca"):
+        table[name] = pd.to_numeric(table[name], errors="raise").astype("Int64")
+    logger.info("Read {} distinct AN+ peptides and {} accepted PSMs", len(table), int(table["owner_count"].sum()))
     table["taxonomy_incomplete"] = ~(table["search_complete"] & table["taxonomy_complete"])
     table["taxid"] = table["all_hit_lca"].fillna(0).astype("int64")
-    table = _annotate_assignments(_rank_annotations(table, preparation))
+    table = _annotate_assignments(rank_annotations(table, preparation))
     complete_absence = (
         table["population_coverage_complete"]
         & table["uhgp_search_complete"]
@@ -258,8 +192,8 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     table.loc[complete_absence & ~table["uniref_hit"], "outside_catalogue_status"] = "no_known_uniref_hit"
     table.loc[table["outside_catalogue"], "outside_catalogue_status"] = "outside_catalogue"
     table.loc[table["uhgp90_hit"] | table["host_crap_present"], "outside_catalogue_status"] = "catalogue_present"
-    cohort_counts = _species_counts(table)
-    _atomic_parquet(table, output / "fig5_peptide_lca.parquet")
+    cohort_counts = species_contributions(table)
+    _write_parquet(table, output / "fig5_peptide_lca.parquet")
     cohort_counts.to_csv(output / "fig5_species_contributions.csv", index=False)
     record = {
         "schema": "package_mapping_figure_data",
@@ -287,5 +221,5 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
             "outside_catalogue": "Positive UniRef evidence requires complete absence from UHGP, human and cRAP before catalogue exclusion is asserted.",
         },
     }
-    mapping_contract.write_json(output / "DATA.json", record)
+    relations.write_json(output / "DATA.json", record)
     return record

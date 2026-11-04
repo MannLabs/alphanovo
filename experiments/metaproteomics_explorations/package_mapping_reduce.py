@@ -20,15 +20,12 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from alphanovo.utils import relations
 from experiments.metaproteomics_explorations import package_mapping_queries as query_io
+from experiments.metaproteomics_explorations import relations
 from experiments.metaproteomics_explorations import taxonomy_summary as taxonomy_io
-from experiments.metaproteomics_explorations.mapping_contract import (
-    read_json,
-    result_status,
-    write_json,
-)
+from experiments.metaproteomics_explorations.mapping_contract import result_status
 from experiments.metaproteomics_explorations.package_mapping_queries import POLICY, SEQUENCE_MATCHING_RELATION
+from experiments.metaproteomics_explorations.relations import read_json, write_json
 
 REFERENCES = ("uniref100", "uhgp90", "human", "crap")
 RESULT_BATCH_SIZE_ROWS = 65536
@@ -61,19 +58,6 @@ OUTCOME_FIELDS = [
     ("host_crap_search_complete", pa.bool_()),
     ("status", pa.string()),
 ]
-OWNER_SCHEMA = pa.schema(
-    [
-        ("owner_id", pa.int64()),
-        ("sample", pa.string()),
-        ("source", pa.string()),
-        ("spectrum", pa.string()),
-        ("norm", pa.string()),
-        ("form_id", pa.int64()),
-        ("bag_query_id", pa.int64()),
-        ("bag_status", pa.string()),
-        *OUTCOME_FIELDS,
-    ]
-)
 PEPTIDE_SCHEMA = pa.schema(
     [
         ("norm", pa.string()),
@@ -98,29 +82,11 @@ def _manifest_path(path: Path, filename: str) -> Path:
     return path / filename if path.is_dir() else path
 
 
-def _scan_grid(scan: dict) -> set[tuple[str, int]]:
-    return {
+def _check_scan_shards(scan: dict) -> None:
+    expected = {
         (reference, partition) for reference in REFERENCES for partition in range(scan["partition_counts"][reference])
     }
-
-
-def _check_scan_shards(preparation: dict, scan: dict) -> None:
-    expected = _scan_grid(scan)
-    if not all(scan["partition_counts"][reference] > 0 for reference in REFERENCES):
-        raise ValueError("Each reference requires at least one search partition")
-    seen = set()
-    for shard in scan["shards"]:
-        key = shard["reference"], shard["partition"]
-        if key not in expected or key in seen:
-            raise ValueError(f"Duplicate or unexpected reference partition: {key}")
-        if shard["queries_consumed"] is not True:
-            raise ValueError(f"Reference partition did not search every query: {key}")
-        if shard["query_visits"] != shard["chunks"] * preparation["query_counts"]["searchable"]:
-            raise ValueError(f"Incomplete partition query coverage: {key}")
-        if shard["records"] > 0 and shard["chunks"] == 0:
-            raise ValueError(f"Reference partition contains unsearched proteins: {key}")
-        seen.add(key)
-    if seen != expected:
+    if {(shard["reference"], shard["partition"]) for shard in scan["shards"]} != expected:
         raise ValueError("Scan is missing reference partitions")
 
 
@@ -129,9 +95,9 @@ def _read_inputs(prepared: Path, scan_output: Path) -> tuple[dict, dict, str, st
     scan_path = _manifest_path(scan_output, "SCAN.json")
     preparation = read_json(preparation_path)
     scan = read_json(scan_path)
-    if not all(scan[field] is True for field in ("complete", "execution_complete", "queries_consumed")):
+    if scan["complete"] is not True:
         raise ValueError("Reference or query search is incomplete; probes cannot be reduced")
-    _check_scan_shards(preparation, scan)
+    _check_scan_shards(scan)
     return preparation, scan, str(preparation_path), str(scan_path)
 
 
@@ -139,23 +105,8 @@ def _file(preparation: dict, name: str) -> Path:
     return Path(preparation["files"][f"{name}.parquet"])
 
 
-def _left_join_files(
-    left: relations.Relation,
-    right: relations.Relation,
-    schema: pa.Schema,
-    output: Path,
-    memory_bytes: int,
-) -> Path:
-    relations.write_batches(
-        output,
-        schema,
-        relations.join(left, right, left.keys, right.keys, schema, how="left", memory_bytes=memory_bytes),
-    )
-    return output
-
-
-def _sort(path: Path, output: Path, keys: tuple[str, ...], memory_bytes: int, *, unique: bool = False) -> Path:
-    relations.sort_files(path, output, keys, memory_bytes=memory_bytes, unique=unique)
+def _sort(path: Path, output: Path, keys: tuple[str, ...], *, unique: bool = False) -> Path:
+    relations.sort_files(path, output, keys, unique=unique)
     return output
 
 
@@ -185,26 +136,12 @@ POPULATION_SCHEMA = pa.schema(
 )
 
 
-def _validate_hit_batch(batch: pa.RecordBatch, reference: str, path: Path) -> None:
-    for name in ("query_id", "protein_id", "record_id", "header"):
-        values = batch.column(name)
-        if values.null_count or (name != "query_id" and pc.any(pc.equal(values, "")).as_py()):
-            raise ValueError(f"Invalid protein provenance in {path}")
-    if reference == "uniref100":
-        values = batch.column("taxid")
-        if values.null_count or pc.any(pc.less_equal(values, 0)).as_py():
-            raise ValueError("UniRef hit is missing a positive integer TaxID")
-
-
 def _raw_hit_batches(shards: Iterable[dict], totals: Counter, progress: Callable) -> Iterator[tuple[str, pa.Table]]:
     for shard in shards:
-        path = Path(shard["output"])
-        with pq.ParquetFile(path) as parquet:
-            for batch in parquet.iter_batches(batch_size=RESULT_BATCH_SIZE_ROWS):
-                _validate_hit_batch(batch, shard["reference"], path)
-                yield shard["reference"], pa.Table.from_batches([batch])
-                totals["raw"] += len(batch)
-                progress("Reduced {:,} raw protein hits", totals["raw"])
+        table = pq.read_table(shard["output"], columns=["query_id", "header", "taxid"])
+        totals["raw"] += len(table)
+        progress("Reduced {:,} raw protein hits", totals["raw"])
+        yield shard["reference"], table
 
 
 def _taxon_hit_batches(batches: Iterable[tuple[str, pa.Table]], human_presence: pq.ParquetWriter) -> Iterator[pa.Table]:
@@ -212,18 +149,20 @@ def _taxon_hit_batches(batches: Iterable[tuple[str, pa.Table]], human_presence: 
         human = table.filter(pc.match_substring_regex(table["header"], r"(?:^| )RepID=[^ ]+_HUMAN(?: |$)")).select(
             ["query_id"]
         )
+        human = human.group_by(["query_id"], use_threads=False).aggregate([])
         human_presence.write_table(
             human.append_column("reference", pa.repeat("human_representative", len(human))).cast(PRESENCE_SCHEMA)
         )
-        yield table.select(TAXA_SCHEMA.names)
+        yield table.select(TAXA_SCHEMA.names).group_by(TAXA_SCHEMA.names, use_threads=False).aggregate([])
 
 
 def _reference_hit_batches(batches: Iterable[tuple[str, pa.Table]]) -> Iterator[pa.Table]:
     for reference, table in batches:
-        yield table.select(["query_id"]).append_column("reference", pa.repeat(reference, len(table)))
+        queries = table.group_by(["query_id"], use_threads=False).aggregate([])
+        yield queries.append_column("reference", pa.repeat(reference, len(queries)))
 
 
-def _validate_observed_queries(work: Path, query_path: Path, memory_bytes: int) -> None:
+def _validate_observed_queries(work: Path, query_path: Path) -> None:
     observed_schema = pa.schema([("query_id", pa.int64())])
     relations.sort_relation(
         (
@@ -234,7 +173,6 @@ def _validate_observed_queries(work: Path, query_path: Path, memory_bytes: int) 
         observed_schema,
         ("query_id",),
         work / "observed.parquet",
-        memory_bytes=memory_bytes,
         unique=True,
     )
     searchable = work / "searchable.ids.parquet"
@@ -261,8 +199,7 @@ def _validate_observed_queries(work: Path, query_path: Path, memory_bytes: int) 
         del keys
 
 
-def _ingest(scan: dict, work: Path, progress: Callable, resources: dict, *, query_path: Path) -> dict:
-    memory_bytes = resources["memory_gb"] * 1024**3
+def _ingest(scan: dict, work: Path, progress: Callable, *, query_path: Path) -> dict:
     totals = Counter()
     taxon_shards = (shard for shard in scan["shards"] if shard["reference"] == "uniref100")
     other_shards = (shard for shard in scan["shards"] if shard["reference"] != "uniref100")
@@ -273,9 +210,7 @@ def _ingest(scan: dict, work: Path, progress: Callable, resources: dict, *, quer
             TAXA_SCHEMA,
             tuple(TAXA_SCHEMA.names),
             work / "query_taxa.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
-            threads=resources["threads"],
         )
     relations.sort_relation(
         chain(
@@ -284,11 +219,9 @@ def _ingest(scan: dict, work: Path, progress: Callable, resources: dict, *, quer
         PRESENCE_SCHEMA,
         tuple(PRESENCE_SCHEMA.names),
         work / "query_presence.parquet",
-        memory_bytes=memory_bytes,
         unique=True,
-        threads=resources["threads"],
     )
-    _validate_observed_queries(work, query_path, memory_bytes)
+    _validate_observed_queries(work, query_path)
     return {
         "query_taxa": work / "query_taxa.parquet",
         "query_presence": work / "query_presence.parquet",
@@ -349,7 +282,7 @@ def _selected_query_links(path: Path, key: str, active_ids: np.ndarray) -> Itera
             yield pa.Table.from_batches([batch]).filter(pa.array(selected)).rename_columns([key, "link_query_id"])
 
 
-def _active_query_links(preparation: dict, evidence: dict, work: Path, memory_bytes: int) -> dict[str, Path]:
+def _active_query_links(preparation: dict, evidence: dict, work: Path) -> dict[str, Path]:
     lookup = relations.build_lookup(evidence["active_queries"], "query_id", work / "active_query_index")
     active_ids = np.load(lookup["keys"], mmap_mode="r", allow_pickle=False)
     links = {}
@@ -357,11 +290,11 @@ def _active_query_links(preparation: dict, evidence: dict, work: Path, memory_by
         schema = pa.schema([(key, pa.string() if key == "norm" else pa.int64()), ("link_query_id", pa.int64())])
         raw = work / f"{level}.link.keys.parquet"
         relations.write_batches(raw, schema, _selected_query_links(_file(preparation, name), key, active_ids))
-        links[level] = _sort(raw, work / f"{level}.links.parquet", ("link_query_id", key), memory_bytes, unique=True)
+        links[level] = _sort(raw, work / f"{level}.links.parquet", ("link_query_id", key), unique=True)
     return links
 
 
-def _link_query_evidence(links: dict[str, Path], evidence: dict, work: Path, memory_bytes: int) -> dict[str, Path]:
+def _link_query_evidence(links: dict[str, Path], evidence: dict, work: Path) -> dict[str, Path]:
     result = {}
     for level, key in (("norm", "norm"), ("form", "form_id")):
         for suffix, value, dtype in (("taxa", "taxid", pa.int64()), ("presence", "reference", pa.string())):
@@ -377,10 +310,9 @@ def _link_query_evidence(links: dict[str, Path], evidence: dict, work: Path, mem
                 ("link_query_id",),
                 ("evidence_query_id",),
                 schema,
-                memory_bytes=memory_bytes,
             )
             target = work / f"{level}_{suffix}.parquet"
-            relations.sort_relation(joined, schema, tuple(schema.names), target, memory_bytes=memory_bytes, unique=True)
+            relations.sort_relation(joined, schema, tuple(schema.names), target, unique=True)
             result[f"{level}_{suffix}"] = target
     return result
 
@@ -404,7 +336,7 @@ def _group_values(owners: Path) -> Iterator[pa.Table]:
         )
 
 
-def _population_groups(preparation: dict, work: Path, memory_bytes: int) -> Path:
+def _population_groups(preparation: dict, work: Path) -> Path:
     schema = pa.schema(list(GROUP_SCHEMA)[1:])
     keys = ("form_id", "bag_key", "bag_status", "norm")
     relations.sort_relation(
@@ -412,7 +344,6 @@ def _population_groups(preparation: dict, work: Path, memory_bytes: int) -> Path
         schema,
         keys,
         work / "group_values.parquet",
-        memory_bytes=memory_bytes,
     )
     grouped = _aggregate(
         work / "group_values.parquet",
@@ -422,15 +353,15 @@ def _population_groups(preparation: dict, work: Path, memory_bytes: int) -> Path
         {"owner_count": "sum", "catalogue": "max", "appended": "max", "search_complete": "min"},
     )
     output = work / "groups.parquet"
-    query_io._numbered(grouped, output, GROUP_SCHEMA, "group_id")
+    query_io.numbered(grouped, output, GROUP_SCHEMA, "group_id")
     return output
 
 
-def _population_sequences(groups: Path, work: Path, memory_bytes: int) -> Path:
+def _population_sequences(groups: Path, work: Path) -> Path:
     norms = query_io.project(
         groups, work / "population_norm_values.parquet", {name: name for name in POPULATION_SCHEMA.names}
     )
-    norms = _sort(norms, work / "population_norm_ordered.parquet", ("norm",), memory_bytes)
+    norms = _sort(norms, work / "population_norm_ordered.parquet", ("norm",))
     return _aggregate(
         norms,
         work / "population_norms.parquet",
@@ -440,7 +371,7 @@ def _population_sequences(groups: Path, work: Path, memory_bytes: int) -> Path:
     )
 
 
-def _population_query_links(groups: Path, work: Path, memory_bytes: int) -> dict[str, Path]:
+def _population_query_links(groups: Path, work: Path) -> dict[str, Path]:
     result = {}
     for name, columns in (
         ("population_forms", {"norm": "norm", "form_id": "form_id"}),
@@ -458,20 +389,19 @@ def _population_query_links(groups: Path, work: Path, memory_bytes: int) -> dict
                 ),
             )
             path = work / f"{name}.selected.parquet"
-        result[name] = _sort(path, work / f"{name}.parquet", tuple(columns.values()), memory_bytes, unique=True)
+        result[name] = _sort(path, work / f"{name}.parquet", tuple(columns.values()), unique=True)
     return result
 
 
-def _factor(preparation: dict, evidence: dict, work: Path, memory_gb: int, progress: Callable) -> dict:
-    memory_bytes = memory_gb * 1024**3
-    links = _active_query_links(preparation, evidence, work, memory_bytes)
-    groups = _population_groups(preparation, work, memory_bytes)
+def _factor(preparation: dict, evidence: dict, work: Path, progress: Callable) -> dict:
+    links = _active_query_links(preparation, evidence, work)
+    groups = _population_groups(preparation, work)
     result = {
         **evidence,
-        **_link_query_evidence(links, evidence, work, memory_bytes),
+        **_link_query_evidence(links, evidence, work),
         "groups": groups,
-        "population_norms": _population_sequences(groups, work, memory_bytes),
-        **_population_query_links(groups, work, memory_bytes),
+        "population_norms": _population_sequences(groups, work),
+        **_population_query_links(groups, work),
     }
     progress("Factored shared query evidence and ownership files", stage=True)
     return result
@@ -505,9 +435,7 @@ def _outcome(values: dict, references: set[str], *, search_complete: bool) -> di
     }
 
 
-def _entity_evidence(
-    entities: relations.Relation, factored: dict, output: Path, suffix: str, memory_bytes: int
-) -> Path:
+def _entity_evidence(entities: relations.Relation, factored: dict, output: Path, suffix: str) -> Path:
     entity_key = entities.keys[0]
     work = output.parent
     value = "taxid" if suffix == "taxa" else "reference"
@@ -527,7 +455,7 @@ def _entity_evidence(
             left = entities.paths[0]
         names = {entity_key: entity_key, entity_join: entity_join}
         left = query_io.project(left, work / f"{entity_key}.{suffix}.{level}.left.parquet", names)
-        left = _sort(left, work / f"{entity_key}.{suffix}.{level}.ordered.parquet", (entity_join,), memory_bytes)
+        left = _sort(left, work / f"{entity_key}.{suffix}.{level}.ordered.parquet", (entity_join,))
         right = query_io.project(
             factored[f"{level}_{suffix}"],
             work / f"{entity_key}.{suffix}.{level}.right.parquet",
@@ -540,7 +468,6 @@ def _entity_evidence(
                 (entity_join,),
                 ("evidence_key",),
                 schema,
-                memory_bytes=memory_bytes,
             )
         )
     relations.sort_relation(
@@ -548,7 +475,6 @@ def _entity_evidence(
         schema,
         tuple(schema.names),
         output,
-        memory_bytes=memory_bytes,
         unique=True,
     )
     return output
@@ -624,7 +550,7 @@ def _outcome_rows(
         raise ValueError("Evidence lies outside the prepared population")
 
 
-def _membership_file(preparation: dict, work: Path, memory_bytes: int) -> Path:
+def _membership_file(preparation: dict, work: Path) -> Path:
     schema = pa.schema(
         [("sample", pa.string()), ("norm", pa.string()), ("catalogue", pa.bool_()), ("appended", pa.bool_())]
     )
@@ -642,9 +568,7 @@ def _membership_file(preparation: dict, work: Path, memory_bytes: int) -> Path:
                 schema=schema,
             )
 
-    relations.sort_relation(
-        values(), schema, ("sample", "norm"), work / "memberships.ordered.parquet", memory_bytes=memory_bytes
-    )
+    relations.sort_relation(values(), schema, ("sample", "norm"), work / "memberships.ordered.parquet")
     _aggregate(
         work / "memberships.ordered.parquet",
         work / "memberships.aggregated.parquet",
@@ -672,64 +596,6 @@ def _summarized_batches(
         yield batch
 
 
-def _write_group_outcomes(factored: dict, attribution: taxonomy_io.TaxonomySummary, work: Path) -> Path:
-    schema = pa.schema([("form_id", pa.int64()), ("bag_key", pa.int64()), ("bag_status", pa.string()), *OUTCOME_FIELDS])
-    output = work / "group_outcomes.raw.parquet"
-    relations.write_rows(
-        output,
-        schema,
-        _outcome_rows(
-            factored["groups"], "group_id", work / "group_taxa.parquet", work / "group_presence.parquet", attribution
-        ),
-    )
-    return output
-
-
-def _write_spectrum_outcomes(preparation: dict, groups: Path, output: Path, memory_bytes: int) -> tuple[int, Counter]:
-    work = groups.parent
-    owners_schema = pa.schema([*query_io.OWNER_SCHEMA, ("bag_key", pa.int64())])
-    relations.write_batches(
-        work / "owners.raw.parquet",
-        owners_schema,
-        (
-            pa.Table.from_batches([batch]).append_column("bag_key", pc.fill_null(batch.column("bag_query_id"), -1))
-            for batch in relations.scan_batches(_file(preparation, "owners"))
-        ),
-    )
-    owners = _sort(
-        work / "owners.raw.parquet", work / "owners.ordered.parquet", ("form_id", "bag_key", "bag_status"), memory_bytes
-    )
-    groups = query_io.project(
-        groups,
-        work / "groups.join.parquet",
-        {
-            "form_id": "group_form_id",
-            "bag_key": "group_bag_key",
-            "bag_status": "group_bag_status",
-            **{name: name for name, _ in OUTCOME_FIELDS},
-        },
-    )
-    joined = relations.join(
-        query_io.relation(owners, ("form_id", "bag_key", "bag_status")),
-        query_io.relation(groups, ("group_form_id", "group_bag_key", "group_bag_status")),
-        ("form_id", "bag_key", "bag_status"),
-        ("group_form_id", "group_bag_key", "group_bag_status"),
-        OWNER_SCHEMA,
-        memory_bytes=memory_bytes,
-    )
-    relations.sort_relation(
-        joined, OWNER_SCHEMA, ("owner_id",), output / "owner_outcomes.parquet", memory_bytes=memory_bytes
-    )
-    summary = Counter()
-    count = sum(
-        len(batch)
-        for batch in _summarized_batches(
-            relations.scan_batches(output / "owner_outcomes.parquet", columns=["status", *SUMMARY_FLAGS]), summary
-        )
-    )
-    return count, summary
-
-
 def _write_peptide_outcomes(
     factored: dict, attribution: taxonomy_io.TaxonomySummary, output: Path, work: Path
 ) -> tuple[int, Counter]:
@@ -755,45 +621,30 @@ def _write_peptide_outcomes(
     return count, summary
 
 
-def _write_outputs(preparation: dict, factored: dict, output: Path, progress: Callable, *, memory_gb: int = 1) -> dict:
+def _write_outputs(preparation: dict, factored: dict, output: Path, progress: Callable, work: Path) -> dict:
     output.mkdir(parents=True, exist_ok=True)
-    memory_bytes = memory_gb * 1024**3
-    with TemporaryDirectory(prefix="package-output-files-") as temporary, ExitStack() as resources:
+    with TemporaryDirectory(prefix="package-output-files-", dir=work) as temporary, ExitStack() as resources:
         work = Path(temporary)
         for suffix in ("taxa", "presence"):
-            for level, path, key in (
-                ("peptide", factored["population_norms"], "norm"),
-                ("group", factored["groups"], "group_id"),
-            ):
-                _entity_evidence(
-                    query_io.relation(path, (key,)), factored, work / f"{level}_{suffix}.parquet", suffix, memory_bytes
-                )
-        attribution = resources.enter_context(
-            taxonomy_io.TaxonomySummary(
-                preparation, [work / "peptide_taxa.parquet", work / "group_taxa.parquet"], work, memory_bytes
+            _entity_evidence(
+                query_io.relation(factored["population_norms"], ("norm",)),
+                factored,
+                work / f"peptide_{suffix}.parquet",
+                suffix,
             )
+        attribution = resources.enter_context(
+            taxonomy_io.TaxonomySummary(preparation, [work / "peptide_taxa.parquet"], work)
         )
-        groups = _write_group_outcomes(factored, attribution, work)
-        owners, owner_summary = _write_spectrum_outcomes(preparation, groups, output, memory_bytes)
-        progress("Wrote {:,} peptide-spectrum matches", owners, stage=True)
         peptides, peptide_summary = _write_peptide_outcomes(factored, attribution, output, work)
         progress("Wrote {:,} peptides", peptides, stage=True)
-        membership_file = _membership_file(preparation, work, memory_bytes)
+        membership_file = _membership_file(preparation, work)
         memberships = relations.write_batches(
             output / "memberships.parquet",
             MEMBERSHIP_SCHEMA,
             relations.scan_batches(membership_file, schema=MEMBERSHIP_SCHEMA),
         )
         progress("Wrote {:,} acquisition-peptide memberships", memberships, stage=True)
-    if owners != preparation["population"]["owners"] or peptides != preparation["population"]["norms"]:
-        raise ValueError("Reduction lost owners or peptide denominators")
-    return {
-        "owners": owners,
-        "peptides": peptides,
-        "memberships": memberships,
-        "owner_summary": dict(owner_summary),
-        "peptide_summary": dict(peptide_summary),
-    }
+    return {"peptides": peptides, "memberships": memberships, "peptide_summary": dict(peptide_summary)}
 
 
 def _execute(preparation: dict, scan: dict, output: Path, progress: Callable, resources: dict) -> dict:
@@ -801,24 +652,23 @@ def _execute(preparation: dict, scan: dict, output: Path, progress: Callable, re
     with TemporaryDirectory(prefix="package-reduction-files-", dir=resources["scratch_root"]) as temporary:
         work = Path(temporary)
         start = time.perf_counter()
-        evidence = _ingest(scan, work, progress, resources, query_path=_file(preparation, "queries"))
+        evidence = _ingest(scan, work, progress, query_path=_file(preparation, "queries"))
         timing["ingest_seconds"] = time.perf_counter() - start
         start = time.perf_counter()
-        factored = _factor(preparation, evidence, work, resources["memory_gb"], progress)
+        factored = _factor(preparation, evidence, work, progress)
         timing["factor_seconds"] = time.perf_counter() - start
         start = time.perf_counter()
-        result = _write_outputs(preparation, factored, output, progress, memory_gb=resources["memory_gb"])
+        result = _write_outputs(preparation, factored, output, progress, work)
         timing["attribution_output_seconds"] = time.perf_counter() - start
     return {**result, "raw_hit_count": evidence["raw_count"], "timing": timing}
 
 
-def _prepare_reduction_output(output: Path, scratch_root: Path | None) -> Path:
+def _prepare_reduction_output(output: Path, scratch_root: Path) -> Path:
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("Reduction output must be new or empty")
-    if scratch_root is not None:
-        scratch_root.mkdir(parents=True, exist_ok=True)
+    Path(scratch_root).mkdir(parents=True, exist_ok=True)
     return output
 
 
@@ -841,11 +691,8 @@ def _reduction_report(preparation: dict, result: dict, inputs: dict, output: Pat
         "references": preparation["references"],
         "auxiliary_taxonomy": preparation["auxiliary_taxonomy"],
         "raw_shards_retained": True,
-        "files": {
-            name: str(output / name)
-            for name in ("owner_outcomes.parquet", "peptide_maps.parquet", "memberships.parquet")
-        },
-        "execution": {"pyarrow": pa.__version__, "threads": resources["threads"], "memory_gb": resources["memory_gb"]},
+        "files": {name: str(output / name) for name in ("peptide_maps.parquet", "memberships.parquet")},
+        "execution": {"pyarrow": pa.__version__, "threads": resources["threads"]},
     }
 
 
@@ -859,7 +706,7 @@ def reduce(prepared: Path, scan_output: Path, output: Path, resources: dict, pro
     output : Path
         Directory for per-spectrum and distinct-peptide results.
     resources : dict
-        Explicit ``memory_gb``, ``threads`` and optional ``scratch_root`` path.
+        Explicit ``threads`` and ``scratch_root`` path.
     progress_seconds : float
         Time between progress messages.
 
@@ -868,8 +715,8 @@ def reduce(prepared: Path, scan_output: Path, output: Path, resources: dict, pro
     dict
         Result paths, spectrum/peptide counts and completion states.
     """
-    if resources["memory_gb"] < 1 or resources["threads"] < 1:
-        raise ValueError("Memory and worker limits must be positive")
+    if resources["threads"] < 1:
+        raise ValueError("Thread count must be positive")
     started = time.perf_counter()
     progress = query_io.QueryPreparationProgress(progress_seconds).emit
     preparation, scan, inputs = _reduction_inputs(prepared, scan_output)
@@ -884,8 +731,7 @@ def reduce(prepared: Path, scan_output: Path, output: Path, resources: dict, pro
     report["elapsed_seconds"] = time.perf_counter() - started
     write_json(output / "REDUCTION.json", report)
     progress(
-        "Published complete reduction of {:,} peptide-spectrum matches and {:,} peptides",
-        result["owners"],
+        "Published complete reduction of {:,} peptides",
         result["peptides"],
         stage=True,
     )

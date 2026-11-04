@@ -11,12 +11,13 @@ By default, normalization collapses I and L. Matching adds no mass-equivalent
 substitutions, ambiguous residue bags, digestion or spectrum-evidence checks.
 The index is read-only during scans and can be inherited by parallel workers;
 FASTA loading, chunking and downstream interpretation belong to the caller.
+``iter_hits`` reports which proteins contain each query; ``occurrences`` reports
+every position of every query in one protein, including overlapping matches.
 """
 
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from sys import getsizeof
 
 import ahocorasick
 
@@ -32,10 +33,6 @@ class PreparedSequenceIndex:
     query_count : int
         Number of input queries, including queries that normalize to an empty
         string and therefore cannot match.
-    memory_bytes : int
-        Estimated persistent storage in bytes, calculated once at construction.
-        Includes the native automaton, immutable query ID buffers and their views;
-        excludes the small index wrapper and interpreter allocator overhead.
 
     Notes
     -----
@@ -52,10 +49,10 @@ class PreparedSequenceIndex:
     """
 
     query_count: int
-    memory_bytes: int
     _automaton: ahocorasick.Automaton | None = field(repr=False)
     _query_offsets: memoryview = field(repr=False)
     _query_ids: memoryview = field(repr=False)
+    _lengths: memoryview = field(repr=False)
 
     @classmethod
     def build(
@@ -84,6 +81,7 @@ class PreparedSequenceIndex:
         """
         automaton = ahocorasick.Automaton(ahocorasick.STORE_INTS)
         query_counts = array("Q")
+        lengths = array("Q")
         sequence_groups = array("Q")
         input_query_ids = array("q")
         query_count = 0
@@ -100,6 +98,7 @@ class PreparedSequenceIndex:
                 group = len(query_counts)
                 automaton.add_word(normalized, group)
                 query_counts.append(0)
+                lengths.append(len(normalized))
             query_counts[group] += 1
             sequence_groups.append(group)
             input_query_ids.append(query_id)
@@ -122,15 +121,7 @@ class PreparedSequenceIndex:
         else:
             # An empty trie cannot be scanned with Automaton.iter().
             automaton = None
-        # Native __sizeof__ truncates to a C int; get_stats reports unsigned-long storage.
-        memory_bytes = (
-            (automaton.get_stats()["total_size"] + object.__sizeof__(automaton) if automaton is not None else 0)
-            + getsizeof(query_offsets)
-            + getsizeof(query_offsets.obj)
-            + getsizeof(query_ids)
-            + getsizeof(query_ids.obj)
-        )
-        return cls(query_count, memory_bytes, automaton, query_offsets, query_ids)
+        return cls(query_count, automaton, query_offsets, query_ids, memoryview(lengths.tobytes()).cast("Q"))
 
     def iter_hits(
         self,
@@ -170,3 +161,40 @@ class PreparedSequenceIndex:
                 seen.add(group)
                 for position in range(query_offsets[group], query_offsets[group + 1]):
                     yield query_ids[position], record_id
+
+    def occurrences(
+        self,
+        sequence: str,
+        *,
+        normalizer: Callable[[str], str] = normalize_peptide_sequence,
+    ) -> Iterator[tuple[int, int, int]]:
+        """Yield every query occurrence in one protein sequence.
+
+        Parameters
+        ----------
+        sequence : str
+            Protein sequence.
+        normalizer : Callable[[str], str], optional
+            Transformation applied to the protein; must not change its length
+            and must agree with the one used to build the index.
+
+        Yields
+        ------
+        tuple[int, int, int]
+            Query identifier and zero-based, half-open start and end positions.
+            Repeated and overlapping occurrences are all reported.
+
+        Example
+        -------
+        >>> from experiments.metaproteomics_explorations.prepared_sequence_mapping import PreparedSequenceIndex
+        >>> index = PreparedSequenceIndex.build([(0, "PEP"), (1, "PTL")])
+        >>> sorted(index.occurrences("PEPEPTIDE"))
+        [(0, 0, 3), (0, 2, 5), (1, 4, 7)]
+        """
+        automaton = self._automaton
+        if automaton is None:
+            return
+        for end, group in automaton.iter(normalizer(sequence)):
+            start = end + 1 - self._lengths[group]
+            for position in range(self._query_offsets[group], self._query_offsets[group + 1]):
+                yield self._query_ids[position], start, end + 1

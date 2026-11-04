@@ -8,14 +8,11 @@ match does not suppress another.
 """
 
 import math
-import shutil
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
 
 import numpy as np
 import pyarrow as pa
@@ -24,7 +21,6 @@ import pyarrow.parquet as pq
 from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils import relations
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern, parse_pattern
 from alphanovo.utils.mass_equivalent import (
     AA_MASS,
@@ -34,6 +30,7 @@ from alphanovo.utils.mass_equivalent import (
     generate_variants,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import relations
 
 SEQUENCE_MATCHING_RELATION = "package_sequence_composition"
 POLICY = {
@@ -53,6 +50,14 @@ AMINO_ACID_RESIDUES = frozenset(AA_MASS)
 
 
 class QueryPreparationProgress:
+    """Log progress messages at most once per interval.
+
+    Parameters
+    ----------
+    seconds : float
+        Minimum time between messages that are not stage messages.
+    """
+
     def __init__(self, seconds: float) -> None:
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("progress_seconds must be finite and positive")
@@ -60,26 +65,21 @@ class QueryPreparationProgress:
         self.last = time.monotonic()
 
     def emit(self, message: str, *args: object, stage: bool = False) -> None:
+        """Log a message if the interval has passed or it marks a stage.
+
+        Parameters
+        ----------
+        message : str
+            Loguru format string.
+        *args : object
+            Format arguments.
+        stage : bool
+            Log regardless of the interval.
+        """
         now = time.monotonic()
         if stage or now - self.last >= self.seconds:
             logger.info(message, *args)
             self.last = now
-
-    @contextmanager
-    def blocking(self, description: str) -> Iterator[None]:
-        stopped = Event()
-
-        def heartbeat() -> None:
-            while not stopped.wait(self.seconds):
-                self.emit("Preparing package queries: {}", description)
-
-        thread = Thread(target=heartbeat, daemon=True)
-        thread.start()
-        try:
-            yield
-        finally:
-            stopped.set()
-            thread.join()
 
 
 EVIDENCE_FILE_SCHEMA = pa.schema(
@@ -143,6 +143,20 @@ QUERY_TABLE_SCHEMAS = {
 
 
 def relation(path: Path, keys: tuple[str, ...]) -> relations.Relation:
+    """Describe an existing Parquet file as a relation sorted by ``keys``.
+
+    Parameters
+    ----------
+    path : Path
+        Parquet file.
+    keys : tuple of str
+        Columns the file is sorted by.
+
+    Returns
+    -------
+    Relation
+        File, schema, keys and record count.
+    """
     with pq.ParquetFile(path) as parquet:
         return relations.Relation((path,), parquet.schema_arrow, keys, parquet.metadata.num_rows)
 
@@ -179,7 +193,21 @@ def project(path: Path, output: Path, columns: dict[str, str]) -> Path:
     return output
 
 
-def _numbered(path: Path, output: Path, schema: pa.Schema, name: str) -> None:
+def numbered(path: Path, output: Path, schema: pa.Schema, name: str) -> None:
+    """Copy a Parquet file, adding a column that numbers its records from one.
+
+    Parameters
+    ----------
+    path : Path
+        Input Parquet file.
+    output : Path
+        Output Parquet file.
+    schema : pyarrow.Schema
+        Output columns, including ``name``.
+    name : str
+        Name of the record-number column.
+    """
+
     def batches() -> Iterator[pa.RecordBatch | pa.Table]:
         offset = 1
         for batch in relations.scan_batches(path):
@@ -195,17 +223,19 @@ class PeptideQueryBuilder:
     """Link distinct peptide searches to every spectrum that supplied them.
 
     Input spectra are read in batches. Sequence and modification duplicates share
-    searches, while separate tables keep the links back to each spectrum. Temporary
-    files keep these tables within the configured memory budget.
+    searches, while separate tables keep the links back to each spectrum.
+    Intermediate tables are written to a temporary directory inside ``output``.
+
+    Parameters
+    ----------
+    output : Path
+        Directory receiving the query tables.
     """
 
-    def __init__(self, output: Path, *, memory_gb: int = 1) -> None:
-        if memory_gb < 1:
-            raise ValueError("memory_gb must be positive")
+    def __init__(self, output: Path) -> None:
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
-        self.memory_bytes = memory_gb * 1024**3
-        self.temporary = TemporaryDirectory(prefix="package-graph-")
+        self.temporary = TemporaryDirectory(prefix=".package-graph-", dir=self.output)
         self.work = Path(self.temporary.name)
         self.records = []
         self.writer = pq.ParquetWriter(self.work / ".owners.raw.parquet", RAW_OBSERVATION_SCHEMA, compression="zstd")
@@ -219,12 +249,35 @@ class PeptideQueryBuilder:
         self.temporary.cleanup()
 
     def add_file(self, path: str) -> int:
+        """Register an evidence file and return its identifier.
+
+        Parameters
+        ----------
+        path : str
+            Evidence Parquet file.
+
+        Returns
+        -------
+        int
+            One-based evidence file identifier.
+        """
         if path in self.records:
             raise ValueError("An evidence file is bound more than once")
         self.records.append(path)
         return len(self.records)
 
     def ingest(self, file_id: int, rows: Iterable[tuple[int, dict]], alphabet: Alphabet) -> None:
+        """Stage the spectra of one evidence file.
+
+        Parameters
+        ----------
+        file_id : int
+            Identifier from :meth:`add_file`.
+        rows : iterable of tuple[int, dict]
+            Row number within the evidence file and the evidence record.
+        alphabet : Alphabet
+            Modification alphabet used to check modified sequences.
+        """
         if not 1 <= file_id <= len(self.records):
             raise ValueError("Unknown evidence file ID")
         staged = []
@@ -262,11 +315,41 @@ class PeptideQueryBuilder:
             self.writer.write_table(pa.Table.from_pylist(staged, schema=RAW_OBSERVATION_SCHEMA))
 
     def sort(self, path: Path, name: str, keys: tuple[str, ...], *, unique: bool = False) -> Path:
+        """Sort a staged table into the working directory.
+
+        Parameters
+        ----------
+        path : Path
+            Input Parquet file.
+        name : str
+            Output file name in the working directory.
+        keys : tuple of str
+            Sort keys.
+        unique : bool
+            Keep one record per key.
+
+        Returns
+        -------
+        Path
+            Sorted file.
+        """
         output = self.work / name
-        relations.sort_files(path, output, keys, memory_bytes=self.memory_bytes, unique=unique)
+        relations.sort_files(path, output, keys, unique=unique)
         return output
 
     def finish(self, progress: QueryPreparationProgress) -> dict:
+        """Write the query, owner and link tables to ``output``.
+
+        Parameters
+        ----------
+        progress : QueryPreparationProgress
+            Progress logger.
+
+        Returns
+        -------
+        dict
+            Table paths, query counts, distinct peptidoforms and spectrum population.
+        """
         if self.finished:
             raise ValueError("Ownership graph already finalized")
         self.writer.close()
@@ -290,7 +373,7 @@ class PeptideQueryBuilder:
         if relation(evidence, ()).rows != relation(raw, ()).rows:
             raise ValueError("An absolute evidence row is owned more than once")
         owner_schema = pa.schema([("owner_id", pa.int64()), *RAW_OBSERVATION_SCHEMA])
-        _numbered(raw, self.work / ".owners.numbered.parquet", owner_schema, "owner_id")
+        numbered(raw, self.work / ".owners.numbered.parquet", owner_schema, "owner_id")
         form_values = project(
             raw, self.work / ".forms.values.parquet", {name: name for name in ("norm", "sequence", "mods", "mod_sites")}
         )
@@ -305,10 +388,10 @@ class PeptideQueryBuilder:
                 for row in relations.scan_rows(form_values)
             ),
         )
-        _numbered(self.work / ".forms.modified.parquet", self.work / "forms.parquet", PEPTIDE_FORM_SCHEMA, "form_id")
+        numbered(self.work / ".forms.modified.parquet", self.work / "forms.parquet", PEPTIDE_FORM_SCHEMA, "form_id")
         _generate_queries(self, progress)
         _resolve_owners(self)
-        population = _owner_population(self.work, self.memory_bytes)
+        population = _owner_population(self.work)
         counts = Counter()
         for batch in relations.scan_batches(self.work / "queries.parquet"):
             for kind in ("sequence", "bag"):
@@ -318,14 +401,15 @@ class PeptideQueryBuilder:
         counts["unsearchable"] = counts["total"] - counts["searchable"]
         for path in self.work.glob(".*.parquet"):
             path.unlink()
+        forms = relation(self.work / "forms.parquet", ()).rows
         for name in QUERY_TABLE_SCHEMAS:
-            shutil.copyfile(self.work / f"{name}.parquet", self.output / f"{name}.parquet")
+            relations.publish(self.work / f"{name}.parquet", self.output / f"{name}.parquet")
         return {
             "files": {
                 f"{name}.parquet": str(Path(self.output / f"{name}.parquet").resolve()) for name in QUERY_TABLE_SCHEMAS
             },
             "query_counts": {name: counts[name] for name in ("sequence", "bag", "searchable", "unsearchable", "total")},
-            "forms": relation(self.work / "forms.parquet", ()).rows,
+            "forms": forms,
             "population": population,
         }
 
@@ -443,10 +527,9 @@ def _generate_queries(graph: PeptideQueryBuilder, progress: QueryPreparationProg
         values_schema,
         ("kind", "value"),
         root / ".queries.distinct.parquet",
-        memory_bytes=graph.memory_bytes,
         unique=True,
     )
-    _numbered(root / ".queries.distinct.parquet", root / "queries.parquet", QUERY_SCHEMA, "query_id")
+    numbered(root / ".queries.distinct.parquet", root / "queries.parquet", QUERY_SCHEMA, "query_id")
     query_keys = project(
         root / "queries.parquet",
         root / ".query.keys.parquet",
@@ -460,14 +543,12 @@ def _generate_queries(graph: PeptideQueryBuilder, progress: QueryPreparationProg
             ("kind", "value"),
             ("query_kind", "query_value"),
             schema,
-            memory_bytes=graph.memory_bytes,
         )
         relations.sort_relation(
             joined,
             schema,
             tuple(schema.names),
             root / f"{name}_queries.parquet",
-            memory_bytes=graph.memory_bytes,
             unique=True,
         )
 
@@ -492,7 +573,6 @@ def _resolve_owners(graph: PeptideQueryBuilder) -> None:
             ("sequence", "mods", "mod_sites"),
             ("form_sequence", "form_mods", "form_sites"),
             schema,
-            memory_bytes=graph.memory_bytes,
         ),
     )
     owners = graph.sort(root / ".owners.forms.parquet", ".owners.bag.ordered.parquet", ("bag",))
@@ -511,14 +591,11 @@ def _resolve_owners(graph: PeptideQueryBuilder) -> None:
         ("query_bag",),
         OWNER_SCHEMA,
         how="left",
-        memory_bytes=graph.memory_bytes,
     )
-    relations.sort_relation(
-        joined, OWNER_SCHEMA, ("owner_id",), root / "owners.parquet", memory_bytes=graph.memory_bytes
-    )
+    relations.sort_relation(joined, OWNER_SCHEMA, ("owner_id",), root / "owners.parquet")
 
 
-def _owner_population(output: Path, memory_bytes: int) -> dict:
+def _owner_population(output: Path) -> dict:
     owner_path = output / "owners.parquet"
     totals = Counter()
     for batch in relations.scan_batches(owner_path, columns=["source"]):
@@ -529,7 +606,6 @@ def _owner_population(output: Path, memory_bytes: int) -> dict:
         output / ".population.values.parquet",
         output / ".population.distinct.parquet",
         ("source", "norm"),
-        memory_bytes=memory_bytes,
         unique=True,
     )
     distinct = Counter()
@@ -541,7 +617,6 @@ def _owner_population(output: Path, memory_bytes: int) -> dict:
         output / ".population.norm.values.parquet",
         output / ".population.norm.distinct.parquet",
         ("norm",),
-        memory_bytes=memory_bytes,
         unique=True,
     )
     return {

@@ -21,7 +21,7 @@ import pyarrow.parquet as pq
 import typer
 from pyarrow import acero
 
-from alphanovo.utils import relations
+from experiments.metaproteomics_explorations import relations
 from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(add_completion=False)
@@ -52,28 +52,8 @@ def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> int:
     return len(found)
 
 
-def _membership_batches(path: Path) -> pacsv.CSVStreamingReader:
-    return pacsv.open_csv(
-        path,
-        read_options=pacsv.ReadOptions(
-            column_names=["representative_id", "original_member_id"], block_size=8 * 1024 * 1024, use_threads=True
-        ),
-        parse_options=pacsv.ParseOptions(delimiter="\t", quote_char=False),
-        convert_options=pacsv.ConvertOptions(
-            column_types={"representative_id": pa.string(), "original_member_id": pa.string()},
-            strings_can_be_null=True,
-            null_values=[""],
-        ),
-    )
-
-
-def _membership_lookup(relation: relations.Relation, column: str, memory_bytes: int) -> pa.Array | None:
-    arrays, size = [], 0
-    for batch in relations.scan_batches(relation, columns=[column]):
-        size += batch.nbytes
-        if size > memory_bytes // 8:
-            return None
-        arrays.append(batch.column(0))
+def _membership_lookup(relation: relations.Relation, column: str) -> pa.Array:
+    arrays = [batch.column(0) for batch in relations.scan_batches(relation, columns=[column])]
     return pa.concat_arrays(arrays) if arrays else pa.array([], type=pa.string())
 
 
@@ -111,6 +91,13 @@ def _filtered_membership_batches(path: Path, lookup: pa.Array, column: str, thre
     return joined.to_reader(use_threads=threads > 1)
 
 
+def _eligible_hits(hits: Path, eligible: pa.Array, schema: pa.Schema) -> Iterator[pa.RecordBatch]:
+    for batch in relations.scan_batches(hits, columns=["norm", "protein_id"]):
+        selected = batch.filter(pc.is_in(batch.column("norm"), value_set=eligible))
+        if len(selected):
+            yield pa.RecordBatch.from_arrays(selected.columns, schema=schema)
+
+
 def _projected(relation: relations.Relation, schema: pa.Schema) -> Iterator[pa.RecordBatch]:
     for batch in relations.scan_batches(relation, columns=schema.names):
         yield batch.cast(schema)
@@ -118,20 +105,15 @@ def _projected(relation: relations.Relation, schema: pa.Schema) -> Iterator[pa.R
 
 def _membership_relation(
     path: Path,
-    lookup: pa.Array | None,
+    lookup: pa.Array,
     column: str,
     layout: tuple[pa.Schema, tuple[str, ...]],
-    destination: tuple[Path, int],
+    output: Path,
 ) -> relations.Relation:
     schema, keys = layout
-    output, memory_bytes = destination
-    threads = pa.cpu_count()
-    reader = (
-        _membership_batches(path) if lookup is None else _filtered_membership_batches(path, lookup, column, threads)
-    )
-    with reader:
+    with _filtered_membership_batches(path, lookup, column, pa.cpu_count()) as reader:
         batches = (pa.RecordBatch.from_arrays(batch.columns, schema=schema) for batch in reader)
-        return relations.sort_relation(batches, schema, keys, output, memory_bytes=memory_bytes, unique=True)
+        return relations.sort_relation(batches, schema, keys, output, unique=True)
 
 
 def _count_groups(relation: relations.Relation, key: str, *, self_rows: bool = False) -> Iterator[tuple[str, int, int]]:
@@ -185,42 +167,28 @@ def _coverage_rows(
         }
 
 
-def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and memory budget
-    *, membership90: Path, membership100: Path, eligible: Path, hits: Path, output: Path, memory_bytes: int
+def _join_membership_tables(
+    *, membership90: Path, membership100: Path, eligible: Path, hits: Path, output: Path
 ) -> dict:
     source90, source100 = membership90, membership100
     query_schema = pa.schema([("member_id", pa.string())])
     original_schema = pa.schema([("member_id", pa.string()), ("original_member_id", pa.string())])
     link_schema = pa.schema([(name, pa.string()) for name in ("member_id", "representative_id", "original_member_id")])
-    with TemporaryDirectory(prefix="uhgp-membership-") as temporary:
+    with TemporaryDirectory(prefix=".uhgp-membership-", dir=output) as temporary:
         scratch = Path(temporary)
         eligible_relation = relations.sort_files(
             eligible,
             scratch / "eligible.parquet",
             ("norm",),
             schema=pa.schema([("norm", pa.string())]),
-            memory_bytes=memory_bytes,
             unique=True,
         )
         hit_schema = pa.schema([("norm", pa.string()), ("member_id", pa.string())])
-        eligible_lookup = _membership_lookup(eligible_relation, "norm", memory_bytes)
-
-        def hit_batches() -> Iterator[pa.RecordBatch]:
-            for batch in relations.scan_batches(hits, columns=["norm", "protein_id"]):
-                selected = (
-                    batch
-                    if eligible_lookup is None
-                    else batch.filter(pc.is_in(batch.column("norm"), value_set=eligible_lookup))
-                )
-                if len(selected):
-                    yield pa.RecordBatch.from_arrays(selected.columns, schema=hit_schema)
-
         hit_relation = relations.sort_relation(
-            hit_batches(),
+            _eligible_hits(hits, _membership_lookup(eligible_relation, "norm"), hit_schema),
             hit_schema,
             ("norm", "member_id"),
             scratch / "hits.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         selected = relations.join(
@@ -230,10 +198,9 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             ("norm",),
             query_schema,
             how="left_semi",
-            memory_bytes=memory_bytes,
         )
         queries = relations.sort_relation(
-            selected, query_schema, ("member_id",), output / "queries.parquet", memory_bytes=memory_bytes, unique=True
+            selected, query_schema, ("member_id",), output / "queries.parquet", unique=True
         )
         for batch in relations.scan_batches(queries):
             _require(
@@ -242,10 +209,10 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             )
         membership100 = _membership_relation(
             source100,
-            _membership_lookup(queries, "member_id", memory_bytes),
+            _membership_lookup(queries, "member_id"),
             "representative_id",
             (original_schema, ("member_id", "original_member_id")),
-            (scratch / "membership100.parquet", memory_bytes),
+            scratch / "membership100.parquet",
         )
         original_batches = relations.join(
             membership100,
@@ -254,18 +221,16 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             ("member_id",),
             original_schema,
             how="left_semi",
-            memory_bytes=memory_bytes,
         )
         originals = relations.sort_relation(
             original_batches,
             original_schema,
             ("member_id", "original_member_id"),
             output / "originals.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         original_by_id = relations.sort_files(
-            originals, scratch / "original_ids.parquet", ("original_member_id", "member_id"), memory_bytes=memory_bytes
+            originals, scratch / "original_ids.parquet", ("original_member_id", "member_id")
         )
         wanted_schema = pa.schema([("original_member_id", pa.string())])
         wanted = relations.sort_relation(
@@ -273,16 +238,15 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             wanted_schema,
             ("original_member_id",),
             scratch / "wanted.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         member90_schema = pa.schema([("representative_id", pa.string()), ("original_member_id", pa.string())])
         membership90 = _membership_relation(
             source90,
-            _membership_lookup(wanted, "original_member_id", memory_bytes),
+            _membership_lookup(wanted, "original_member_id"),
             "original_member_id",
             (member90_schema, ("original_member_id", "representative_id")),
-            (scratch / "membership90.parquet", memory_bytes),
+            scratch / "membership90.parquet",
         )
         joined = relations.join(
             original_by_id,
@@ -290,14 +254,12 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             ("original_member_id",),
             ("original_member_id",),
             link_schema,
-            memory_bytes=memory_bytes,
         )
         links = relations.sort_relation(
             joined,
             link_schema,
             ("member_id", "representative_id", "original_member_id"),
             output / "links.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         pair_schema = pa.schema([("member_id", pa.string()), ("representative_id", pa.string())])
@@ -306,7 +268,6 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             pair_schema,
             tuple(pair_schema.names),
             scratch / "pairs.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         linked_originals = relations.sort_relation(
@@ -314,7 +275,6 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             original_schema,
             tuple(original_schema.names),
             scratch / "linked_originals.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         coverage_schema = pa.schema(
@@ -336,7 +296,6 @@ def _join_membership_tables(  # noqa: PLR0913 -- direct scientific tables and me
             conflict_keys,
             tuple(conflict_keys.names),
             scratch / "conflict_pairs.parquet",
-            memory_bytes=memory_bytes,
             unique=True,
         )
         conflict_schema = pa.schema([("original_member_id", pa.string()), ("representative_count", pa.int64())])
@@ -363,7 +322,6 @@ def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource c
     baseline: Path = typer.Option(..., exists=True),
     output: Path = typer.Option(...),
     threads: int = typer.Option(2, min=1),
-    memory_gb: int = typer.Option(4, min=1),
 ) -> None:
     """Join every original member of each queried UHGP100 cluster to UHGP90.
 
@@ -381,8 +339,8 @@ def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource c
         Searched baseline FASTA, recorded with the scientific inputs.
     output : Path
         Fresh directory for membership links and linked protein sequences.
-    threads, memory_gb : int
-        Arrow worker count and sort/join working-memory budget.
+    threads : int
+        Arrow worker count.
 
     Notes
     -----
@@ -401,7 +359,6 @@ def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource c
         eligible=eligible,
         hits=hits,
         output=output,
-        memory_bytes=memory_gb * 1024**3,
     )
     representatives = {row["representative_id"] for row in relations.scan_rows(output / "links.parquet")}
     members = {row["member_id"] for row in relations.scan_rows(output / "queries.parquet")}
@@ -421,7 +378,7 @@ def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource c
             row["representative_links"] > 1 for row in coverage
         ),
     }
-    relations.atomic_complete(
+    relations.write_json(
         output / "COMPLETE.json",
         {
             "complete": True,

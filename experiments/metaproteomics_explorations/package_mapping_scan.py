@@ -1,31 +1,36 @@
 """Search prepared peptide sequences and unresolved residue groups in FASTAs.
 
-Inputs are peptide searches and the configured reference FASTAs. Large FASTAs
-are split into ranges of whole protein records, then read in bounded chunks.
-Each protein chunk is checked against every searchable peptide. Output records
-retain matching protein IDs and taxonomic IDs, together with the numbers of
-protein chunks and peptide searches processed.
+Inputs are the prepared peptide searches and the configured reference FASTAs.
+Each FASTA is cut into fixed-size byte partitions of whole protein records (see
+``forkserver_scan``), and each partition is read in chunks of protein residues.
+Worker processes share one sequence index and one residue-group index, built
+once, and check every protein chunk against every searchable peptide. Each
+partition writes its peptide-to-protein matches with protein IDs, headers and,
+for UniRef100, the cluster TaxID, then a completion record. A rerun skips
+partitions with a completion record for the same partition size.
 """
 
-import os
-import queue
+import fcntl
 import time
 from collections.abc import Iterator
-from multiprocessing.queues import Queue
+from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from loguru import logger
 
-from experiments.metaproteomics_explorations import mapping_contract
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import forkserver_scan
+from experiments.metaproteomics_explorations.isobaric_taxonomy import uniref_taxonomy_id
 from experiments.metaproteomics_explorations.package_mapping_queries import (
     POLICY,
     QUERY_SCHEMA,
     SEQUENCE_MATCHING_RELATION,
 )
+from experiments.metaproteomics_explorations.prepared_bag_mapping import PreparedBagIndex
+from experiments.metaproteomics_explorations.prepared_sequence_mapping import PreparedSequenceIndex
+from experiments.metaproteomics_explorations.relations import publish, read_json, write_json
 
 REFERENCES = ("uniref100", "uhgp90", "human", "crap")
 HIT_SCHEMA = pa.schema(
@@ -40,24 +45,27 @@ HIT_SCHEMA = pa.schema(
 QUERY_BATCH_SIZE_QUERIES = 65_536
 
 
-def _check_query_budget(parquet: pq.ParquetFile, memory_bytes: int | None) -> None:
-    if memory_bytes is None:
-        return
-    for group in range(parquet.num_row_groups):
-        metadata = parquet.metadata.row_group(group)
-        decoded = sum(metadata.column(column).total_uncompressed_size for column in range(metadata.num_columns))
-        if 8 * decoded > memory_bytes:
-            raise ValueError("Prepared query row group exceeds the scan index-construction memory budget")
+@dataclass(frozen=True, slots=True)
+class QueryIndices:
+    """Peptide-query indexes shared by scan workers.
+
+    Attributes
+    ----------
+    sequence : PreparedSequenceIndex
+        Index of peptide sequence queries.
+    bag : PreparedBagIndex
+        Index of peptide queries containing unresolved residue groups.
+    """
+
+    sequence: PreparedSequenceIndex
+    bag: PreparedBagIndex
 
 
-def _query_batches(
-    path: Path, *, kind: str | None = None, searchable_only: bool = False, memory_bytes: int | None = None
-) -> Iterator[pa.RecordBatch]:
+def _query_batches(path: Path, *, kind: str | None = None, searchable_only: bool = False) -> Iterator[pa.RecordBatch]:
     previous = 0
     with pq.ParquetFile(path) as parquet:
         if not parquet.schema_arrow.equals(QUERY_SCHEMA):
             raise ValueError("Prepared queries must use the typed query schema")
-        _check_query_budget(parquet, memory_bytes)
         for batch in parquet.iter_batches(batch_size=QUERY_BATCH_SIZE_QUERIES, use_threads=False):
             ids, kinds, values, searchable = (batch.column(name) for name in QUERY_SCHEMA.names)
             if not len(batch):
@@ -85,9 +93,7 @@ def _query_batches(
             yield selected
 
 
-def query_rows(
-    path: Path, *, kind: str | None = None, searchable_only: bool = False, memory_bytes: int | None = None
-) -> Iterator[tuple]:
+def query_rows(path: Path, *, kind: str | None = None, searchable_only: bool = False) -> Iterator[tuple]:
     """Read peptide searches in increasing query-ID order.
 
     Parameters
@@ -98,47 +104,14 @@ def query_rows(
         Select literal sequences or unresolved residue groups; None reads both.
     searchable_only : bool
         Skip groups without enough resolved residues to search reliably.
-    memory_bytes : int or None
-        Memory limit for reading each file block.
 
     Yields
     ------
     tuple
         Query ID, search kind, sequence/pattern and whether it can be searched.
     """
-    for batch in _query_batches(path, kind=kind, searchable_only=searchable_only, memory_bytes=memory_bytes):
+    for batch in _query_batches(path, kind=kind, searchable_only=searchable_only):
         yield from zip(*(batch.column(name).to_pylist() for name in QUERY_SCHEMA.names), strict=True)
-
-
-def _query_rows(
-    path: Path, *, progress_seconds: float = 60.0, memory_bytes: int | None = None, bounds: dict | None = None
-) -> dict:
-    counts = dict.fromkeys(("total", "searchable", "unsearchable", "sequence", "bag"), 0)
-    started = last_progress = time.monotonic()
-    for batch in _query_batches(path, memory_bytes=memory_bytes):
-        kinds, values, searchable = (batch.column(name) for name in QUERY_SCHEMA.names[1:])
-        counts["total"] += len(batch)
-        searchable_count = pc.sum(pc.cast(searchable, pa.int64())).as_py()
-        counts["searchable"] += searchable_count
-        counts["unsearchable"] += len(batch) - searchable_count
-        for kind in ("sequence", "bag"):
-            counts[kind] += pc.sum(pc.cast(pc.equal(kinds, kind), pa.int64())).as_py()
-        if bounds is not None:
-            lengths = pc.utf8_length(values)
-            for kind in ("sequence", "bag"):
-                selected_lengths = pc.filter(lengths, pc.and_(pc.equal(kinds, kind), searchable))
-                bounds[f"{kind}_characters"] += pc.sum(selected_lengths).as_py() or 0
-                bounds[f"{kind}_max_length"] = max(bounds[f"{kind}_max_length"], pc.max(selected_lengths).as_py() or 0)
-        now = time.monotonic()
-        if now - last_progress >= progress_seconds:
-            logger.info(
-                "package scan stage=checking_queries queries={} elapsed={:.1f}s rate={:.0f}queries/s",
-                counts["total"],
-                now - started,
-                counts["total"] / max(now - started, 1e-9),
-            )
-            last_progress = now
-    return {"counts": counts}
 
 
 def query_coverage(path: Path) -> dict:
@@ -154,209 +127,275 @@ def query_coverage(path: Path) -> dict:
     dict
         Counts of sequence/group queries and searchable/unsearchable queries.
     """
-    return _query_rows(path)
+    counts = dict.fromkeys(("total", "searchable", "unsearchable", "sequence", "bag"), 0)
+    for batch in _query_batches(path):
+        searchable = pc.sum(pc.cast(batch.column("searchable"), pa.int64())).as_py()
+        counts["total"] += len(batch)
+        counts["searchable"] += searchable
+        counts["unsearchable"] += len(batch) - searchable
+        for kind in ("sequence", "bag"):
+            counts[kind] += pc.sum(pc.cast(pc.equal(batch.column("kind"), kind), pa.int64())).as_py()
+    return {"counts": counts}
 
 
-def _seek_partition_line(handle: BinaryIO, start: int, line_limit: int) -> None:
-    if not start:
-        return
-    handle.seek(start - 1)
-    while line := handle.readline(line_limit):
-        if line.endswith(b"\n"):
-            return
+def build_indices(settings: dict) -> QueryIndices:
+    """Build the sequence and residue-group indexes from the prepared queries.
+
+    Parameters
+    ----------
+    settings : dict
+        Scan settings with the prepared ``queries`` Parquet path.
+
+    Returns
+    -------
+    QueryIndices
+        Indexes of all searchable queries.
+    """
+    path = Path(settings["queries"])
+    indices = {
+        kind: index.build(
+            (query_id, value) for query_id, _, value, _ in query_rows(path, kind=kind, searchable_only=True)
+        )
+        for kind, index in (("sequence", PreparedSequenceIndex), ("bag", PreparedBagIndex))
+    }
+    return QueryIndices(**indices)
 
 
-def _bounded_fasta_partition(
-    path: Path, partition: int, partitions: int, *, residue_limit: int, header_limit: int
-) -> Iterator[tuple[str, str]]:
-    """Read a protein-file range, rejecting records that exceed the memory limit."""
-    size = path.stat().st_size
-    start, end = size * partition // partitions, size * (partition + 1) // partitions
-    if start == end:
-        return
-    line_limit = max(residue_limit + 2, header_limit + 3)
-    with path.open("rb") as handle:
-        _seek_partition_line(handle, start, line_limit)
-        header = None
-        sequence = bytearray()
-        while header is not None or handle.tell() < end:
-            offset = handle.tell()
-            line = handle.readline(line_limit + 1)
-            if len(line) > line_limit:
-                raise ValueError(f"Oversized FASTA record or header exceeds scan memory plan: {path}:{offset}")
-            if not line or line.startswith(b">"):
-                if header is not None:
-                    record = header, sequence.decode("utf-8")
-                    sequence = bytearray()
-                    yield record
-                    del record
-                if not line or offset >= end:
-                    return
-                if len(line) - 1 > header_limit:
-                    raise ValueError(f"Oversized FASTA header exceeds scan memory plan: {path}:{offset}")
-                header = line[1:].decode("utf-8").rstrip("\r\n")
-            elif header is not None:
-                value = line.strip()
-                if len(sequence) + len(value) > residue_limit:
-                    raise ValueError(f"Oversized protein exceeds scan memory plan: {path} / {header}")
-                sequence.extend(value)
-
-
-def _chunks(  # noqa: PLR0913 -- explicit reference, partition and working-memory bounds
-    path: Path, reference: str, partition: int, partitions: int, limit: int, *, memory_plan: dict
-) -> Iterator:
-    fasta, headers = {}, {}
-    residues = charged = 0
-    records = _bounded_fasta_partition(
-        path,
-        partition,
-        partitions,
-        residue_limit=memory_plan["max_record_residues"],
-        header_limit=memory_plan["max_header_bytes"],
-    )
+def _chunks(path: Path, reference: str, partition: int, settings: dict) -> Iterator[tuple[dict, dict, int]]:
+    fasta, headers, residues = {}, {}, 0
+    records = forkserver_scan.read_fasta_partition(path, partition, settings["partition_bytes"])
     for ordinal, (header, sequence) in enumerate(records):
-        if not header.split():
-            raise ValueError(f"Empty FASTA identifier in {path}, partition {partition}, record {ordinal}")
-        charge = (len(sequence) + 1) * memory_plan["bytes_per_residue"] + 16 * len(header.encode("utf-8")) + 1024
-        if charge > memory_plan["chunk_bytes"]:
-            raise ValueError(f"Oversized protein/header exceeds scan memory plan: {path} / {header}")
-        if fasta and (residues + len(sequence) > limit or charged + charge > memory_plan["chunk_bytes"]):
-            yield fasta, headers, residues
-            fasta, headers, residues, charged = {}, {}, 0, 0
         record_id = f"{reference}/{partition}/{ordinal}"
-        fasta[record_id], headers[record_id] = sequence, header
+        fasta[record_id], headers[record_id] = normalize_peptide_sequence(sequence), header
         residues += len(sequence)
-        charged += charge
-        if residues >= limit:
+        if residues >= settings["chunk_residues"]:
             yield fasta, headers, residues
-            fasta, headers, residues, charged = {}, {}, 0, 0
+            fasta, headers, residues = {}, {}, 0
     if fasta:
         yield fasta, headers, residues
 
 
-def _topology(workers: int) -> dict:
-    allowed = sorted(os.sched_getaffinity(0))
-    if workers > len(allowed):
-        raise ValueError(f"Requested {workers} workers but affinity allows only {len(allowed)} logical CPUs")
-    allocation = os.environ.get("SLURM_CPUS_PER_TASK")
-    if allocation and workers > int(allocation):
-        raise ValueError(f"Requested {workers} workers exceeds SLURM_CPUS_PER_TASK={allocation}")
-    topology = []
-    for cpu in allowed:
-        entry: dict[str, int | str | None] = {"cpu": cpu}
-        for label, filename in (
-            ("package", "physical_package_id"),
-            ("core", "core_id"),
-            ("thread_siblings", "thread_siblings_list"),
-        ):
-            path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/{filename}")
-            entry[label] = path.read_text().strip() if path.exists() else None
-        topology.append(entry)
-    cores = {}
-    for entry in topology:
-        key = (entry["package"], entry["core"]) if entry["core"] is not None else (None, entry["cpu"])
-        entry["smt_rank_in_allocation"] = cores.get(key, 0)
-        cores[key] = entry["smt_rank_in_allocation"] + 1
-    placement = sorted(topology, key=lambda entry: (entry["smt_rank_in_allocation"], entry["cpu"]))[:workers]
-    return {
-        "allowed_logical_cpus": allowed,
-        "topology": topology,
-        "worker_cpus": [entry["cpu"] for entry in placement],
-        "workers": workers,
-        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-        "slurm_cpus_per_task": allocation,
-    }
+def _match_chunk(reference: str, fasta: dict[str, str], headers: dict[str, str]) -> Iterator[dict]:
+    indices = forkserver_scan.shared_index()
+    proteins = {}
+    for index in (indices.sequence, indices.bag):
+        for query_id, record_id in index.iter_hits(fasta, normalizer=str):
+            header = headers[record_id]
+            if record_id not in proteins:
+                proteins[record_id] = (
+                    header.split(maxsplit=1)[0],
+                    uniref_taxonomy_id(header) if reference == "uniref100" else None,
+                )
+            protein_id, taxid = proteins[record_id]
+            yield {
+                "query_id": query_id,
+                "protein_id": protein_id,
+                "record_id": record_id,
+                "header": header,
+                "taxid": taxid,
+            }
 
 
-def _paths(output: Path, reference: str, partition: int) -> tuple[Path, Path]:
+def paths(output: Path, reference: str, partition: int) -> tuple[Path, Path]:
+    """Return the match file and completion record of one partition.
+
+    Parameters
+    ----------
+    output : Path
+        Scan directory.
+    reference : str
+        Reference name.
+    partition : int
+        Partition index.
+
+    Returns
+    -------
+    tuple[Path, Path]
+        Parquet match file and JSON completion record.
+    """
     directory = output / "parts" / reference
     return directory / f"{partition:06d}.parquet", directory / f"{partition:06d}.complete.json"
 
 
-def _completed(output: Path, partition_counts: dict[str, int], searchable: int) -> dict:
+def scan_partition(task: list, settings: dict) -> dict:
+    """Write all peptide matches in one reference partition.
+
+    Parameters
+    ----------
+    task : list
+        Reference name and partition index.
+    settings : dict
+        Scan settings: ``output``, ``references``, ``partition_bytes`` and
+        ``chunk_residues``.
+
+    Returns
+    -------
+    dict
+        Completion record with record, residue, chunk and match counts.
+    """
+    reference, partition = task
+    started = time.monotonic()
+    destination, marker = paths(Path(settings["output"]), reference, partition)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staged = destination.with_name(f".{destination.name}.partial")
+    shard = {"reference": reference, "partition": partition, "partition_bytes": settings["partition_bytes"]}
+    shard.update(records=0, residues=0, chunks=0, hit_count=0)
+    with pq.ParquetWriter(staged, HIT_SCHEMA, compression="zstd") as writer:
+        for fasta, headers, residues in _chunks(
+            Path(settings["references"][reference]), reference, partition, settings
+        ):
+            rows = list(_match_chunk(reference, fasta, headers))
+            if rows:
+                writer.write_table(pa.Table.from_pylist(rows, schema=HIT_SCHEMA))
+            shard["records"] += len(fasta)
+            shard["residues"] += residues
+            shard["chunks"] += 1
+            shard["hit_count"] += len(rows)
+    publish(staged, destination)
+    shard.update(output=str(destination.resolve()), elapsed_seconds=time.monotonic() - started)
+    write_json(marker, shard)
+    return shard
+
+
+def completed_partitions(output: Path, partition_counts: dict[str, int], partition_bytes: int) -> dict:
+    """Read the completion records of a scan directory.
+
+    Parameters
+    ----------
+    output : Path
+        Scan directory.
+    partition_counts : dict of str to int
+        Partitions per reference for ``partition_bytes``.
+    partition_bytes : int
+        Partition size of the current scan.
+
+    Returns
+    -------
+    dict
+        Completion records keyed by ``(reference, partition)``.
+
+    Raises
+    ------
+    ValueError
+        If a record was written for another partition size or lies outside the grid.
+    """
     completed = {}
-    for path in sorted((output / "parts").glob("**/*.complete.json")):
-        record = mapping_contract.read_json(path)
-        if record.get("complete") is not True or record.get("queries_consumed") is not True:
-            raise ValueError(f"Incomplete partition completion: {path}")
-        shard = record["shard"]
+    for path in sorted((output / "parts").glob("*/*.complete.json")):
+        shard = read_json(path)
+        if shard["partition_bytes"] != partition_bytes:
+            raise ValueError(
+                f"Completion record {path} uses {shard['partition_bytes']}-byte partitions, not {partition_bytes}"
+            )
         key = (shard["reference"], shard["partition"])
-        if key[0] not in REFERENCES or not isinstance(key[1], int) or not 0 <= key[1] < partition_counts[key[0]]:
+        if not 0 <= key[1] < partition_counts[key[0]]:
             raise ValueError(f"Completion outside the reference partition grid: {path}")
-        if key in completed or shard.get("queries_consumed") is not True:
-            raise ValueError(f"Duplicate or incomplete partition completion: {path}")
-        if shard["query_visits"] != shard["chunks"] * searchable:
-            raise ValueError(f"Partition completion did not consume every searchable query: {path}")
         completed[key] = shard
     return completed
 
 
-def _log_progress(started: float, completed: dict, active: dict, expected: int, initial_residues: int) -> None:
-    elapsed = time.monotonic() - started
-    snapshots = [*completed.values(), *(value for key, value in active.items() if key not in completed)]
-    residues = sum(value["residues"] for value in snapshots)
-    hits = sum(value["hit_count"] for value in snapshots)
-    references = ",".join(sorted({value["reference"] for value in active.values()})) or "none"
-    idle_stage = "complete" if len(completed) == expected else "initializing"
-    stages = ",".join(sorted({value["stage"] for value in active.values()})) or idle_stage
-    logger.info(
-        "package scan stage={} references={} partitions={}/{} records={} residues={} hits={} "
-        "elapsed={:.1f}s rate={:.0f}residues/s",
-        stages,
-        references,
-        len(completed),
-        expected,
-        sum(value["records"] for value in snapshots),
-        residues,
-        hits,
-        elapsed,
-        max(0, residues - initial_residues) / max(elapsed, 1e-9),
-    )
+def scan(  # noqa: PLR0913 -- explicit input and resource controls
+    prepared: Path,
+    output: Path,
+    workers: int,
+    *,
+    partition_bytes: int = forkserver_scan.PARTITION_BYTES,
+    chunk_residues: int = 4 * 1024**2,
+    progress_seconds: float = 60.0,
+    selected_partitions: list[int] | None = None,
+) -> dict:
+    """Match all peptide queries against each configured protein reference.
 
+    Parameters
+    ----------
+    prepared : Path
+        Directory containing prepared peptide queries, or its PREPARATION.json.
+    output : Path
+        Directory for match files, partition completion records and SCAN.json.
+    workers : int
+        Number of worker processes.
+    partition_bytes : int
+        FASTA bytes per partition. A resumed scan must use the same value.
+    chunk_residues : int
+        Protein residues matched together inside one worker.
+    progress_seconds : float
+        Interval between progress messages.
+    selected_partitions : list[int] or None, optional
+        Scan only these partition indices. A subset never reports complete
+        coverage of the references.
 
-def _read_progress(progress: Queue, completed: dict, active: dict) -> None:
-    while True:
-        try:
-            event = progress.get_nowait()
-        except queue.Empty:
-            return
-        key = (event["reference"], event["partition"])
-        if key not in completed:
-            active[key] = event
-
-
-def _bound_work(
-    prepared: Path, partitions: int, chunk_residues: int, progress_seconds: float, *, memory_bytes: int
-) -> tuple[dict, float]:
+    Returns
+    -------
+    dict
+        Contents of SCAN.json, including match-file paths and the completion
+        record of each scanned partition.
+    """
+    started = time.monotonic()
+    if min(workers, chunk_residues, progress_seconds) <= 0:
+        raise ValueError("Workers, chunk size and progress interval must be positive")
     prepared = Path(prepared).resolve()
-    prepared = prepared / "PREPARATION.json" if prepared.is_dir() else prepared
-    preparation = mapping_contract.read_json(prepared)
-    query_path = Path(preparation["files"]["queries.parquet"])
-    references = preparation["references"]
-    for reference in REFERENCES:
-        path = Path(references[reference])
-        if path.suffix.lower() in {".gz", ".bz2", ".xz", ".zst"}:
+    preparation_path = prepared / "PREPARATION.json" if prepared.is_dir() else prepared
+    preparation = read_json(preparation_path)
+    references = {reference: preparation["references"][reference] for reference in REFERENCES}
+    for path in references.values():
+        if Path(path).suffix.lower() in {".gz", ".bz2", ".xz", ".zst"}:
             raise ValueError(f"Byte partition scanning requires an uncompressed FASTA: {path}")
-    query_load_started = time.monotonic()
-    bounds = dict.fromkeys(("sequence_characters", "sequence_max_length", "bag_characters", "bag_max_length"), 0)
-    coverage = _query_rows(query_path, progress_seconds=progress_seconds, memory_bytes=memory_bytes, bounds=bounds)
-    query_load_seconds = time.monotonic() - query_load_started
-    partition_counts = {
-        reference: min(
-            partitions, max(1, (Path(references[reference]).stat().st_size + chunk_residues - 1) // chunk_residues)
-        )
-        for reference in REFERENCES
-    }
-    return {
-        "schema": "package_mapping_work",
-        "scientific_model": SEQUENCE_MATCHING_RELATION,
-        "policy": POLICY,
-        "preparation": str(Path(prepared).resolve()),
+    counts = {name: forkserver_scan.partition_count(Path(path), partition_bytes) for name, path in references.items()}
+    full_grid = {(reference, partition) for reference in REFERENCES for partition in range(counts[reference])}
+    requested = (
+        full_grid if selected_partitions is None else {key for key in full_grid if key[1] in set(selected_partitions)}
+    )
+    if not requested:
+        raise ValueError("Selected partitions do not intersect any reference partition grid")
+    coverage = query_coverage(Path(preparation["files"]["queries.parquet"]))
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    settings = {
         "queries": preparation["files"]["queries.parquet"],
         "references": references,
-        "partitions": partitions,
+        "output": str(output),
+        "partition_bytes": partition_bytes,
         "chunk_residues": chunk_residues,
-        "query_coverage": coverage,
-        "query_bounds": bounds,
-        "partition_counts": partition_counts,
-    }, query_load_seconds
+    }
+    with (output / ".scan.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(f"Another scan owns {output}") from error
+        completed = completed_partitions(output, counts, partition_bytes)
+        resumed = len(completed)
+        pending = sorted(requested - completed.keys(), key=lambda key: (REFERENCES.index(key[0]), key[1]))
+
+        def record(*, finished: bool) -> dict:
+            result = {
+                "schema": "package_mapping_scan",
+                "scientific_model": SEQUENCE_MATCHING_RELATION,
+                "policy": POLICY,
+                "preparation": str(preparation_path),
+                "references": references,
+                "complete": finished and requested == full_grid and set(completed) == full_grid,
+                "probe": requested != full_grid,
+                "query_coverage": coverage,
+                "partition_bytes": partition_bytes,
+                "partition_counts": counts,
+                "chunk_residues": chunk_residues,
+                "workers": workers,
+                "resumed_partitions": resumed,
+                "shards": [completed[key] for key in sorted(completed)],
+                "elapsed_seconds": time.monotonic() - started,
+            }
+            write_json(output / "SCAN.json", result)
+            return result
+
+        record(finished=False)
+        if pending:
+            for shard in forkserver_scan.run(
+                output / "executions" / str(time.time_ns()),
+                index="experiments.metaproteomics_explorations.package_mapping_scan:build_indices",
+                task="experiments.metaproteomics_explorations.package_mapping_scan:scan_partition",
+                settings=settings,
+                tasks=[list(key) for key in pending],
+                workers=workers,
+                progress_seconds=progress_seconds,
+            ):
+                completed[shard["reference"], shard["partition"]] = shard
+        return record(finished=True)

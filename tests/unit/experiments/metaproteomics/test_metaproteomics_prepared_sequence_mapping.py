@@ -6,7 +6,7 @@ import pytest
 
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.prepared_sequence_mapping import PreparedSequenceIndex
+from experiments.metaproteomics_explorations.prepared_sequence_mapping import PreparedSequenceIndex
 
 
 def _public_hits(queries, fasta, normalizer):

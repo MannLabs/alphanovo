@@ -32,8 +32,9 @@ from loguru import logger
 from omegaconf import OmegaConf
 
 from alphanovo.cli.dda_search import APPENDED_PREFIX
-from alphanovo.utils import mass_equivalent, peptides, relations
+from alphanovo.utils import mass_equivalent, peptides
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
+from experiments.metaproteomics_explorations import relations
 from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -756,7 +757,7 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
         "wall_seconds": time.monotonic() - started,
         "workers": workers,
     }
-    relations.atomic_complete(output / "COMPLETE.json", completed, exclusive=True)
+    relations.write_json(output / "COMPLETE.json", completed, exclusive=True)
     logger.info("Completed Figure 5 report aggregation: {}", output)
     return output / "COMPLETE.json"
 

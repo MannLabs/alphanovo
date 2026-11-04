@@ -34,7 +34,7 @@ FLAGS = (
 OBSERVATION_SCHEMA = pa.schema(
     [
         ("observation_id", pa.string()),
-        ("arm", pa.string()),
+        ("search", pa.string()),
         ("run", pa.string()),
         ("scan", pa.int64()),
         ("charge", pa.int64()),
@@ -56,23 +56,12 @@ ASSIGNMENT_SCHEMA = pa.schema(
     [
         ("observation_id", pa.string()),
         ("norm", pa.string()),
-        ("arm", pa.string()),
+        ("search", pa.string()),
         ("accepted", pa.bool_()),
         ("primary_protein", pa.string()),
         ("mapped_proteins", pa.list_(pa.string())),
         ("appended_proteins", pa.list_(pa.string())),
         ("appended_recovery", pa.list_(pa.string())),
-    ]
-)
-REPORT_FORMAT = pa.schema(
-    [
-        ("arm", pa.string()),
-        ("sequence", pa.string()),
-        ("norm", pa.string()),
-        ("target", pa.bool_()),
-        ("supporting_target_psm", pa.bool_()),
-        ("report_row", pa.int64()),
-        ("report_raw", pa.string()),
     ]
 )
 PEPTIDE_SCHEMA = pa.schema(

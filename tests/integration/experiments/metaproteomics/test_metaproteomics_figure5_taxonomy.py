@@ -7,7 +7,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from alphanovo.constants.search import MASS_UNITS_PER_DA
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
 from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
@@ -16,18 +15,7 @@ from experiments.metaproteomics_explorations import package_mapping_pooled as po
 def _observation(
     run: str, scan: int, sequence: str, *, appended: bool, primary: str | None = None, mapped: str = ""
 ) -> dict:
-    mass = (
-        sum(
-            taxonomy.evidence.RESIDUE_MASS_UNITS[aa]
-            + (
-                taxonomy.evidence.MODIFICATION_MASS_UNITS[taxonomy.evidence.CARBAMIDOMETHYL_MODIFICATION]
-                if aa == "C"
-                else 0
-            )
-            for aa in sequence
-        )
-        + taxonomy.evidence.WATER_MASS_UNITS
-    ) / MASS_UNITS_PER_DA
+    mass = 100.0 * len(sequence)
     return {
         "search_name": "pooled_augmented",
         "spectrum": f"{run}.{scan}.{scan}.2",
@@ -77,7 +65,6 @@ def test_augmented_taxonomy_census_preserves_sources_and_empty_runs(tmp_path, co
         mzml,
         output,
         "pooled_augmented",
-        memory_bytes=1024**2,
     )
     assert {source: counts["accepted"] for source, counts in cohort.items()} == {
         "catalogue": 0 if empty else 2,
@@ -90,7 +77,7 @@ def test_augmented_taxonomy_census_preserves_sources_and_empty_runs(tmp_path, co
         psms = pd.read_csv(output / f"{run}.tsv", sep="\t")
         assert len(psms) == (0 if empty or run == "empty_run" else 2)
         assert all(".900." not in spectrum for spectrum in psms["Spectrum"])
-        credited = [pooled._source(row) for row in psms.fillna("").astype(str).to_dict("records")]
+        credited = [pooled.source(row) for row in psms.fillna("").astype(str).to_dict("records")]
         expected = [
             "appended" if row["appended_assignment"] else "catalogue"
             for row in rows
@@ -107,5 +94,5 @@ def test_duplicate_accepted_spectrum_owners_never_publish_run_tables(tmp_path, c
     pq.write_table(pa.Table.from_pylist(rows), source, row_group_size=1)
     output = tmp_path / "split"
     with pytest.raises(ValueError, match=message):
-        taxonomy._stream_observations(str(source), runs, mzml, output, "pooled_augmented", memory_bytes=1024**2)
+        taxonomy._stream_observations(str(source), runs, mzml, output, "pooled_augmented")
     assert not list(output.glob("*.tsv"))

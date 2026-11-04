@@ -43,12 +43,13 @@ def native_spectrum():
     }
 
 
-def test_duplicate_owner_after_last_requested_scan_prevents_completion(monkeypatch, native_spectrum):
-    monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext([native_spectrum, native_spectrum]))
-    stream = spectra.read_observations(Path("acquisition.mzML"), {7})
-    next(stream)
-    with pytest.raises(ValueError, match="Repeated native scan 7"):
-        list(stream)
+def test_reading_stops_after_last_requested_scan(monkeypatch, native_spectrum):
+    def acquisition():
+        yield native_spectrum
+        raise AssertionError("read past the last requested scan")
+
+    monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext(acquisition()))
+    assert [row["scan"] for row in spectra.read_observations(Path("acquisition.mzML"), {7})] == [7]
 
 
 def test_absent_requested_scan_prevents_completion(monkeypatch, native_spectrum):
