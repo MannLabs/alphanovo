@@ -1,178 +1,40 @@
 {
-  "food_group_order": [
-    "plant",
-    "animal"
-  ],
   "food_named": {
-    "animal": {
-      "display_rows": [
-        {
-          "food_name": "chicken",
-          "member_taxids": [
-            9031
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "pig",
-          "member_taxids": [
-            9823
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "red swamp crayfish",
-          "member_taxids": [
-            6728
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "cattle",
-          "member_taxids": [
-            9913
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "European eel",
-          "member_taxids": [
-            7936
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "whiteleg shrimp",
-          "member_taxids": [
-            6689
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "green mud crab",
-          "member_taxids": [
-            85552
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "common cuttlefish",
-          "member_taxids": [
-            6610
-          ],
-          "represented_species": 1
-        }
-      ]
-    },
-    "plant": {
-      "display_rows": [
-        {
-          "food_name": "oat",
-          "member_taxids": [
-            4498
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "sesame",
-          "member_taxids": [
-            4182
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "pea",
-          "member_taxids": [
-            3888
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "poppy",
-          "member_taxids": [
-            3469
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "cacao",
-          "member_taxids": [
-            3641
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "faba bean",
-          "member_taxids": [
-            3906
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "Brazil nut",
-          "member_taxids": [
-            3645
-          ],
-          "represented_species": 1
-        },
-        {
-          "food_name": "buckwheat",
-          "member_taxids": [
-            3617
-          ],
-          "represented_species": 1
-        }
-      ]
-    }
+    "plant": [
+      ["oat", 4498],
+      ["sesame", 4182],
+      ["pea", 3888],
+      ["poppy", 3469],
+      ["cacao", 3641],
+      ["faba bean", 3906],
+      ["Brazil nut", 3645],
+      ["buckwheat", 3617]
+    ],
+    "animal": [
+      ["chicken", 9031],
+      ["pig", 9823],
+      ["red swamp crayfish", 6728],
+      ["cattle", 9913],
+      ["European eel", 7936],
+      ["whiteleg shrimp", 6689],
+      ["green mud crab", 85552],
+      ["common cuttlefish", 6610]
+    ]
   },
   "main": {
-    "size_mm": [
-      180.0,
-      170.0
-    ],
+    "size_mm": [180.0, 170.0],
     "column_gap_pt": 10.0,
     "stack_gap_pt": 6.0,
-    "row1_pt": 105.0,
-    "row1_widths": {
-      "yield": 1.0,
-      "heldout": 1.0,
-      "replicates": 1.0
-    },
-    "design_share": 0.55,
-    "composition_pt": 80.0,
-    "rim_font": "small",
-    "phyla_key": "upper left",
-    "contribution_key": "upper right",
     "letter_rows": [
-      [
-        "abc",
-        "psm"
-      ],
-      [
-        "dg",
-        "composition"
-      ],
-      [
-        "e",
-        "resolution"
-      ],
-      [
-        "f",
-        "foods"
-      ]
+      ["abc", "psm"],
+      ["dg", "composition"],
+      ["e", "resolution"],
+      ["f", "foods"]
     ]
   },
   "supplement": {
-    "size_mm": [
-      180.0,
-      129.0
-    ],
+    "size_mm": [180.0, 129.0],
     "column_gap_pt": 10.0,
-    "row_heights_pt": [
-      62.0,
-      54.0
-    ],
-    "window_pt": 68.0,
     "window_gap_pt": 8.0,
     "widths": {
       "left": 1.3,
@@ -183,18 +45,9 @@
       "y3": -2.0
     },
     "letter_rows": [
-      [
-        "ab",
-        "recovery"
-      ],
-      [
-        "cd",
-        "alignment"
-      ],
-      [
-        "ef",
-        "spectrum"
-      ]
+      ["ab", "recovery"],
+      ["cd", "alignment"],
+      ["ef", "spectrum"]
     ]
   }
 }

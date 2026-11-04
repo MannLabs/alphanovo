@@ -118,19 +118,6 @@ def supplementary_source_counts(table: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(counts, ignore_index=True)
 
 
-def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
-    preparation_path = prepared / "PREPARATION.json"
-    reduction_path = reduced / "REDUCTION.json"
-    preparation = relations.read_json(preparation_path)
-    reduction = relations.read_json(reduction_path)
-    inputs = relations.read_json(preparation["cohort_input_manifest"])
-    return preparation, reduction, inputs
-
-
-def _read_result(reduction: dict, name: str) -> pd.DataFrame:
-    return pd.read_parquet(Path(reduction["files"][name]))
-
-
 def _annotate_assignments(table: pd.DataFrame) -> pd.DataFrame:
     result = table.copy()
     result["appended_only"] = result["appended"] & ~result["catalogue"]
@@ -168,12 +155,13 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     dict
         Figure-table paths and counts for the same accepted-peptide population.
     """
-    preparation, reduction, inputs = _read_completed(prepared, reduced)
+    preparation = relations.read_json(prepared / "PREPARATION.json")
+    reduction = relations.read_json(reduced / "REDUCTION.json")
+    population = relations.read_json(preparation["cohort_input_manifest"])["population"]
     output.mkdir(parents=True, exist_ok=True)
     if any((output / name).exists() for name in (*DATA_NAMES, "DATA.json")):
         raise ValueError("Figure data destination already contains scientific results")
-    table = _read_result(reduction, "peptide_maps.parquet")
-    population = inputs["population"]
+    table = pd.read_parquet(Path(reduction["files"]["peptide_maps.parquet"]))
     for name in ("known_hit_lca", "all_hit_lca"):
         table[name] = pd.to_numeric(table[name], errors="raise").astype("Int64")
     logger.info("Read {} distinct AN+ peptides and {} accepted PSMs", len(table), int(table["owner_count"].sum()))

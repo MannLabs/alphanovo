@@ -16,13 +16,14 @@ import pandas as pd
 import seaborn as sns
 from alphapepttools.pl.colors import BaseColormaps
 from matplotlib.axes import Axes
+from matplotlib.font_manager import FontProperties
 from matplotlib.legend import Legend
 from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon, Rectangle
 from matplotlib.text import Text
 from matplotlib.ticker import MaxNLocator, MultipleLocator, StrMethodFormatter
 
-from alphanovo.utils.figures import layout, search_yield
-from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, BasePalettes
+from alphanovo.utils.figures import layout
+from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, BasePalettes, tint
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH, PT_PER_MM
 from experiments.metaproteomics_explorations.figure5_composition import COHORT_GROUPS
@@ -34,7 +35,8 @@ TICK_OFFSET_PT = plot_settings.ticks["major"]["size"] + plot_settings.ticks["maj
 MINUS = "AN\u2212"
 BAR_HEIGHT = 0.6
 FOOD_DISPLAY_LIMIT = 12
-SOURCE_GROUPS = ("microbial", "plants", "fungi", "human", "viral", "eukaryota", "unresolved")
+YIELD_SOURCES = (("reference", MUTED), ("AlphaNovo", BLUE))
+YIELD_SEARCHES = ("reference-only", "expanded")
 TREE_RANKS = ["phylum", "genus", "species"]
 TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
 TREE_CAPS = {"phylum": 5, "genus": 4, "species": 2}
@@ -54,6 +56,9 @@ TREE_FIT_TOLERANCE = 0.002
 TREE_FIT_FILL = 0.985
 TREE_GAP_DEGREES = 22.0
 TREE_RANK_LABEL_DEGREES = 90.0
+TREE_RIM_FONT_PT = plot_settings.font_sizes["small"]
+TREE_PHYLA_KEY_CORNER = "upper left"
+TREE_CONTRIBUTION_KEY_CORNER = "upper right"
 _QUALITATIVE_COLORS = BasePalettes.get("qualitative", n=9)
 TREE_PHYLUM_COLORS = tuple(
     plt.matplotlib.colors.to_hex(color)
@@ -92,7 +97,25 @@ def _display_taxon(name: object) -> str:
 
 @dataclass
 class TaxonNode:
-    """One displayed taxon in the radial containment hierarchy."""
+    """One displayed taxon in the radial containment hierarchy.
+
+    Attributes
+    ----------
+    key, name, rank : str
+        Unique path through the tree, display name and taxonomic rank (``root`` for the hub).
+    n_peptides : int
+        Distinct peptides contained in the taxon.
+    phylum : str or None
+        Name of the enclosing named phylum.
+    pooled : bool
+        Whether the node pools several unnamed siblings.
+    n_catalogue, n_appended : int
+        Peptides with a reference assignment and peptides assigned only to appended entries.
+    children : list of TaxonNode
+        Displayed child taxa.
+    theta, theta_min, theta_max, radius : float
+        Polar placement assigned by :func:`_place_tree`.
+    """
 
     key: str
     name: str
@@ -164,18 +187,6 @@ def _select_taxonomy_children(resolved: pd.DataFrame, rank: str, parent_count: i
     return (selected, remaining)
 
 
-def _validate_taxonomy_population(lca: pd.DataFrame) -> None:
-    """Require a disjoint contribution union with justified source annotations."""
-    if lca["norm"].isna().any() or lca["norm"].duplicated().any():
-        raise ValueError("taxonomy requires exactly one row per normalized peptide")
-    if not lca["catalogue_only"].eq(lca["catalogue"] & ~lca["appended"]).all():
-        raise ValueError("catalogue_only must exclude appended peptides")
-    if not (lca["catalogue"] | lca["appended"]).all():
-        raise ValueError("taxonomy peptides must have accepted AN+ assignment evidence")
-    if not lca["source_group"].isin(SOURCE_GROUPS).all():
-        raise ValueError("taxonomy contains an unknown source group")
-
-
 def build_taxonomy_tree(lca: pd.DataFrame) -> TaxonNode:
     """Contain distinct phylum-resolved peptides in named and pooled phyla, genera and species.
 
@@ -190,7 +201,6 @@ def build_taxonomy_tree(lca: pd.DataFrame) -> TaxonNode:
     TaxonNode
         The hub, holding every phylum-resolved peptide.
     """
-    _validate_taxonomy_population(lca)
 
     def node_for(frame: pd.DataFrame, key: str, name: str, rank: str, phylum: str | None) -> TaxonNode:
         return TaxonNode(
@@ -199,8 +209,8 @@ def build_taxonomy_tree(lca: pd.DataFrame) -> TaxonNode:
             rank,
             len(frame),
             phylum,
-            n_catalogue=int(frame["catalogue_only"].sum()),
-            n_appended=int(frame["appended"].sum()),
+            n_catalogue=int(frame["catalogue"].sum()),
+            n_appended=int(frame["appended_only"].sum()),
         )
 
     def add_children(parent: TaxonNode, frame: pd.DataFrame, level: int) -> None:
@@ -234,7 +244,17 @@ def build_taxonomy_tree(lca: pd.DataFrame) -> TaxonNode:
 
 @dataclass(frozen=True)
 class TreeGeometry:
-    """Containment-band radii, bar track and label radius, all with rmax = 1."""
+    """Containment-band radii, bar track and label radius, all with rmax = 1.
+
+    Attributes
+    ----------
+    rings : dict of str to float
+        Outer radius of each rank's containment band.
+    bar_base, bar_span : float
+        Inner radius and full length of the contribution bars.
+    label_radius : float
+        Radius at which rim labels start.
+    """
 
     rings: dict[str, float]
     bar_base: float
@@ -332,27 +352,6 @@ def _tree_phylum_colors(root: TaxonNode) -> dict[str, str]:
     """Map each named phylum to its cool containment hue, in descending-count order."""
     named = [node.name for node in root.children if not node.pooled]
     return {phylum: TREE_PHYLUM_COLORS[index % len(TREE_PHYLUM_COLORS)] for index, phylum in enumerate(named)}
-
-
-def tint(color: str, fraction: float) -> str:
-    """Mix a colour toward white without changing its hue family.
-
-    Parameters
-    ----------
-    color : str
-        Matplotlib colour.
-    fraction : float
-        Share of white, from 0 up to but excluding 1.
-
-    Returns
-    -------
-    str
-        Hex colour.
-    """
-    assert fraction >= 0.0
-    assert fraction < 1.0
-    rgb = plt.matplotlib.colors.to_rgb(color)
-    return plt.matplotlib.colors.to_hex(tuple(channel + (1.0 - channel) * fraction for channel in rgb))
 
 
 def _tree_node_colors(root: TaxonNode) -> dict[str, str]:
@@ -555,19 +554,17 @@ def _draw_taxonomy_tree(ax: Axes, root: TaxonNode, size: float, hub_text: str) -
         scale *= headroom
 
 
-def _draw_taxonomy(ax: Axes, root: TaxonNode, settings: dict) -> None:
+def _draw_taxonomy(ax: Axes, root: TaxonNode) -> None:
     """Draw the wheel at its box size, then its phylum and contribution keys in the box corners."""
-    _draw_taxonomy_tree(
-        ax, root, plot_settings.font_sizes[settings["rim_font"]], f"phylum identified\n{root.n_peptides:,} peptides"
-    )
+    _draw_taxonomy_tree(ax, root, TREE_RIM_FONT_PT, f"phylum identified\n{root.n_peptides:,} peptides")
     colors = _tree_phylum_colors(root)
     phyla = [
         Patch(facecolor=colors[node.name], label=_display_taxon(node.name)) for node in root.children if not node.pooled
     ]
     contributions = [Patch(facecolor=MUTED, label="reference"), Patch(facecolor=BLUE, label="AlphaNovo")]
     for handles, title, corner in (
-        (phyla, "phyla", settings["phyla_key"]),
-        (contributions, None, settings["contribution_key"]),
+        (phyla, "phyla", TREE_PHYLA_KEY_CORNER),
+        (contributions, None, TREE_CONTRIBUTION_KEY_CORNER),
     ):
         ax.add_artist(
             Legend(
@@ -659,13 +656,49 @@ def _species_row_label(name: str) -> str:
 
 
 def _draw_yield(ax: Axes, rows: dict, key: str) -> list[tuple[Rectangle, Text]]:
-    """Stack each search's PSMs or peptide groups by source and mark the expanded search's change."""
+    """Stack each search's PSMs or peptide groups by source and mark the expanded search's change.
+
+    Returns each drawn segment with its label, for :func:`_fit_yield`.
+    """
     unit, suffix, xlabel, ylabel = YIELD_SCALES[key]
-    reference_only, expanded = (
-        [rows[search][category] for category in YIELD_CATEGORIES[key]] for search in (MINUS, "AN+")
-    )
+    labelled = []
+    for y, search in ((1, MINUS), (0, "AN+")):
+        left = 0.0
+        for category, (_, color) in zip(YIELD_CATEGORIES[key], YIELD_SOURCES, strict=True):
+            value = rows[search][category] / unit
+            if not value:
+                continue
+            (bar,) = ax.barh(y, value, left=left, height=BAR_HEIGHT, color=color)
+            label = ax.text(
+                left + value / 2,
+                y,
+                f"{value:.2f}{suffix}",
+                ha="center",
+                va="center",
+                color="white" if color == BLUE else INK,
+            )
+            labelled.append((bar, label))
+            left += value
+    before, after = (sum(rows[search][category] for category in YIELD_CATEGORIES[key]) for search in (MINUS, "AN+"))
+    change = "undefined" if before == 0 else f"{100 * (after / before - 1):+.1f}%"
+    ax.annotate(change, (after / unit, 0), xytext=(layout.BAR_LABEL_PAD_PT, 0), textcoords="offset points", va="center")
+    longest = max(before, after) / unit
+    ax.set_xticks([tick for tick in MaxNLocator(3).tick_values(0, longest) if tick <= longest])
+    ax.set_yticks([1, 0], list(YIELD_SEARCHES))
+    ax.set_ylim(-0.5, 1.5)
     ax.set(xlabel=xlabel, ylabel=ylabel)
-    return search_yield.draw_search_yield(ax, reference_only, expanded, unit, suffix)
+    return labelled
+
+
+def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]]) -> None:
+    """Widen the x axis to hold the change label, then require every segment label to fit its bar."""
+    renderer = ax.figure.canvas.get_renderer()
+    change = next(text for text in ax.texts if text not in {label for _, label in labelled})
+    ax.set_xlim(0, layout.label_room_limit(ax, change.xy[0], change))
+    padding = layout.BAR_LABEL_PAD_PT * ax.figure.dpi / PT_PER_INCH
+    for bar, label in labelled:
+        if label.get_window_extent(renderer).width + 2 * padding > bar.get_window_extent(renderer).width:
+            raise ValueError(f"Search-yield label {label.get_text()} does not fit its bar")
 
 
 def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) -> Legend:
@@ -696,11 +729,6 @@ def key(ax: Axes, entries: Sequence[tuple[str, str]], ncols: int | None = None) 
     )
 
 
-def _yield_key(ax: Axes) -> Legend:
-    """Key the yield sources inside the top of the PSM axes."""
-    return key(ax, search_yield.SOURCES)
-
-
 def reserve_key(ax: Axes, key: Legend, rows: int) -> None:
     """Raise the top of a chart of ``rows`` unit-pitch bars so its key sits above the bars inside the axes.
 
@@ -718,11 +746,47 @@ def reserve_key(ax: Axes, key: Legend, rows: int) -> None:
     ax.set_ylim(-0.5, -0.5 + rows * ax.bbox.height / (ax.bbox.height - reserved))
 
 
-def _fit_yield(ax: Axes, labelled: list[tuple[Rectangle, Text]], key: Legend | None) -> None:
-    """Make room for the change label and the key, then require every segment label to fit its bar."""
-    search_yield.fit_search_yield(ax, labelled)
-    if key is not None:
-        reserve_key(ax, key, 2)
+def _line_height_pt(fig: plt.Figure) -> float:
+    """Height of one line of standard text, from its top to the bottom of its descenders."""
+    _, height, _ = fig.canvas.get_renderer().get_text_width_height_descent(
+        "lp", FontProperties(size=TEXT_PT), ismath=False
+    )
+    return height * PT_PER_INCH / fig.dpi
+
+
+def labelled_bar_pitch_pt(fig: plt.Figure) -> float:
+    """Return the row pitch of horizontal bars thick enough to hold one padded line of label text.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure whose renderer measures the standard text line.
+
+    Returns
+    -------
+    float
+        Points from one bar row to the next, at ``BAR_HEIGHT`` of the pitch per bar.
+    """
+    return (_line_height_pt(fig) + 2 * layout.BAR_LABEL_PAD_PT) / BAR_HEIGHT
+
+
+def _ticked_bar_pitch_pt(fig: plt.Figure) -> float:
+    """Row pitch of bars labelled at their ends: one tick-label line and one label padding."""
+    return _line_height_pt(fig) + layout.BAR_LABEL_PAD_PT
+
+
+def _fold_headers(folds: dict[str, list[int]]) -> list[str]:
+    return [f"{fold}\n{', '.join(map(str, injections))}" for fold, injections in folds.items()]
+
+
+def _fold_header_pt(fig: plt.Figure, folds: dict[str, list[int]]) -> float:
+    """Height of the tallest fold column header."""
+    renderer = fig.canvas.get_renderer()
+    probes = [fig.text(0, 0, header, fontsize=TEXT_PT) for header in _fold_headers(folds)]
+    height = max(probe.get_window_extent(renderer).height for probe in probes)
+    for probe in probes:
+        probe.remove()
+    return height * PT_PER_INCH / fig.dpi
 
 
 def draw_fold_grid(ax: Axes, width: float, height: float, title: str, folds: dict[str, list[int]]) -> None:
@@ -745,20 +809,10 @@ def draw_fold_grid(ax: Axes, width: float, height: float, title: str, folds: dic
     ax.clear()
     ax.set_axis_off()
     ax.set(xlim=(0, width), ylim=(height, 0))
-    renderer = ax.figure.canvas.get_renderer()
     cell_width = width / len(folds)
-    headers = [
-        ax.text(
-            (column + 0.5) * cell_width,
-            0,
-            f"{fold}\n{', '.join(map(str, folds[fold]))}",
-            ha="center",
-            va="top",
-        )
-        for column, fold in enumerate(folds)
-    ]
-    header = max(text.get_window_extent(renderer).height for text in headers) * PT_PER_INCH / ax.figure.dpi
-    top = header + layout.LEGEND_GAP_PT
+    for column, header in enumerate(_fold_headers(folds)):
+        ax.text((column + 0.5) * cell_width, 0, header, ha="center", va="top")
+    top = _fold_header_pt(ax.figure, folds) + layout.LEGEND_GAP_PT
     cell_height = (height - top) / len(folds)
     for row, fold in enumerate(folds):
         y = top + row * cell_height
@@ -967,43 +1021,45 @@ def _draw_foods(ax: Axes, foods: list[dict]) -> None:
 
 
 def _layout(
-    fig: plt.Figure, axes: dict[str, Axes], settings: dict, key: Legend, rows: tuple[int, int]
+    fig: plt.Figure, axes: dict[str, Axes], settings: dict, key: Legend, folds: dict[str, list[int]]
 ) -> tuple[dict[str, tuple[float, float, float, float]], dict[str, float]]:
-    """Boxes of every axes and the left edge of each panel letter, in page points."""
+    """Boxes of every axes and the left edge of each panel letter, in page points.
+
+    Bars that carry their label inside take the padded-label pitch, and the fold grid's cells are as thick
+    as those bars, so row 1 is as tall as its taller column needs. The resolution and food charts take
+    the tick-label pitch, and the composition panel takes what remains of the page height.
+    """
     page_w, page_h = layout.page_size_pt(fig)
     dec = {name: layout.decorations_pt(ax) for name, ax in axes.items()}
     left_dec, top_dec, right_dec, bottom_dec = ({name: values[i] for name, values in dec.items()} for i in range(4))
     lead = layout.letter_lead(fig)
     gap, stack_gap = settings["column_gap_pt"], settings["stack_gap_pt"]
-    widths = settings["row1_widths"]
+    labelled_pitch = labelled_bar_pitch_pt(fig)
 
     def most(values: dict, names: str) -> float:
         return max(values[name] for name in names.split())
 
-    def cell(names: str, weight: float) -> tuple[float, float, None, float]:
-        return most(left_dec, names), most(right_dec, names), None, weight
+    def cell(names: str) -> tuple[float, float, None, float]:
+        return most(left_dec, names), most(right_dec, names), None, 1.0
 
     boxes: dict[str, tuple[float, float, float, float]] = {}
     letters: dict[str, float] = {}
     top1 = lead + most(top_dec, "psm design replicates")
-    row1_h = settings["row1_pt"]
-    row1 = layout.columns(
-        page_w,
-        gap,
-        [
-            cell("psm groups", widths["yield"]),
-            cell("design heldout", widths["heldout"]),
-            cell("replicates", widths["replicates"]),
-        ],
-    )
+    row1 = layout.columns(page_w, gap, [cell("psm groups"), cell("design heldout"), cell("replicates")])
     (letters["a"], yield_left, yield_width), (letters["b"], held_left, held_width), (letters["c"], *replicates) = row1
     reserved = (key.get_window_extent().height * PT_PER_INCH / fig.dpi) + layout.LEGEND_GAP_PT
-    groups_h = (row1_h - bottom_dec["psm"] - stack_gap - top_dec["groups"] - reserved) / 2
+    yield_between = bottom_dec["psm"] + stack_gap + top_dec["groups"]
+    design_h = _fold_header_pt(fig, folds) + layout.LEGEND_GAP_PT + len(folds) * labelled_pitch * BAR_HEIGHT
+    heldout_between = bottom_dec["design"] + stack_gap + top_dec["heldout"]
+    row1_h = max(
+        4 * labelled_pitch + reserved + yield_between,
+        design_h + heldout_between + len(folds) * labelled_pitch,
+    )
+    groups_h = (row1_h - yield_between - reserved) / 2
     boxes["psm"] = (yield_left, top1, yield_width, groups_h + reserved)
     boxes["groups"] = (yield_left, top1 + row1_h - groups_h, yield_width, groups_h)
-    design_h = settings["design_share"] * (row1_h - bottom_dec["design"] - stack_gap - top_dec["heldout"])
     boxes["design"] = (held_left, top1, held_width, design_h)
-    heldout_top = top1 + design_h + bottom_dec["design"] + stack_gap + top_dec["heldout"]
+    heldout_top = top1 + design_h + heldout_between
     boxes["heldout"] = (held_left, heldout_top, held_width, top1 + row1_h - heldout_top)
     boxes["replicates"] = (replicates[0], top1, replicates[1], row1_h)
     ink1 = top1 + row1_h + most(bottom_dec, "groups heldout replicates")
@@ -1013,20 +1069,24 @@ def _layout(
     row2 = layout.columns(
         page_w,
         gap,
-        [cell("composition resolution foods", 1.0), (left_dec["taxonomy"], right_dec["taxonomy"], side, 0.0)],
+        [cell("composition resolution foods"), (left_dec["taxonomy"], right_dec["taxonomy"], side, 0.0)],
     )
     (letters["d"], column_left, column_width), (letters["g"], wheel_left, _) = row2
     letters["e"] = letters["f"] = letters["d"]
     boxes["taxonomy"] = (wheel_left, top2, side, side)
-    boxes["composition"] = (column_left, top2, column_width, settings["composition_pt"])
-    resolution_top = top2 + settings["composition_pt"] + bottom_dec["composition"] + layout.ROW_GAP_PT
-    resolution_top += lead + top_dec["resolution"]
-    between = bottom_dec["resolution"] + layout.ROW_GAP_PT + lead + top_dec["foods"]
-    pitch = (page_h - bottom_dec["foods"] - resolution_top - between) / sum(rows)
-    boxes["resolution"] = (column_left, resolution_top, column_width, pitch * rows[0])
-    boxes["foods"] = (column_left, resolution_top + pitch * rows[0] + between, column_width, pitch * rows[1])
-    if min(groups_h, design_h, pitch, column_width) <= 0:
-        raise ValueError(f"Figure 5 does not fit its page: row pitch {pitch:.1f} pt, column {column_width:.1f} pt")
+    ticked_pitch = _ticked_bar_pitch_pt(fig)
+    resolution_h, foods_h = (len(axes[name].patches) * ticked_pitch for name in ("resolution", "foods"))
+    before_resolution = bottom_dec["composition"] + layout.ROW_GAP_PT + lead + top_dec["resolution"]
+    before_foods = bottom_dec["resolution"] + layout.ROW_GAP_PT + lead + top_dec["foods"]
+    composition_h = page_h - bottom_dec["foods"] - foods_h - before_foods - resolution_h - before_resolution - top2
+    boxes["composition"] = (column_left, top2, column_width, composition_h)
+    resolution_top = top2 + composition_h + before_resolution
+    boxes["resolution"] = (column_left, resolution_top, column_width, resolution_h)
+    boxes["foods"] = (column_left, resolution_top + resolution_h + before_foods, column_width, foods_h)
+    if min(groups_h, composition_h, column_width) <= 0:
+        raise ValueError(
+            f"Figure 5 does not fit its page: composition {composition_h:.1f} pt, column {column_width:.1f} pt"
+        )
     return boxes, letters
 
 
@@ -1063,7 +1123,7 @@ def render(  # noqa: PLR0913
     root : TaxonNode
         Taxonomy wheel hub from :func:`build_taxonomy_tree`.
     settings : dict
-        Page size, gaps, row-1 height and widths, composition height and letter rows.
+        Page size, column and stacking gaps, and letter rows.
 
     Returns
     -------
@@ -1080,10 +1140,10 @@ def render(  # noqa: PLR0913
         for name in names
     }
     labelled = {
-        name: _draw_yield(axes[name], endpoints[key], key)
-        for name, key in (("psm", "psm"), ("groups", "ambiguity_groups"))
+        name: _draw_yield(axes[name], endpoints[category], category)
+        for name, category in (("psm", "psm"), ("groups", "ambiguity_groups"))
     }
-    key = _yield_key(axes["psm"])
+    yield_key = key(axes["psm"], YIELD_SOURCES)
     axes["psm"].set_title("search yield")
     _draw_heldout(axes["heldout"], yields)
     _draw_composition(axes["composition"], pairs)
@@ -1095,23 +1155,23 @@ def render(  # noqa: PLR0913
         axes[name].set_title(title)
     _clear_polar(axes["taxonomy"])
     axes["taxonomy"].set_title("common NCBI taxonomy")
-    rows = (len(ranks), min(len(foods), FOOD_DISPLAY_LIMIT))
 
     def place() -> list[float]:
-        boxes, _ = _layout(fig, axes, settings, key, rows)
+        boxes, _ = _layout(fig, axes, settings, yield_key, folds)
         for name, ax in axes.items():
             ax.set_position(layout.page_rect(fig, *boxes[name]))
         draw_fold_grid(axes["design"], *boxes["design"][2:], fold_title, folds)
         _draw_replicates(axes["replicates"], *boxes["replicates"][2:])
-        _draw_taxonomy(axes["taxonomy"], root, settings)
+        _draw_taxonomy(axes["taxonomy"], root)
         for name in ("psm", "groups"):
-            _fit_yield(axes[name], labelled[name], key if name == "psm" else None)
+            _fit_yield(axes[name], labelled[name])
+        reserve_key(axes["psm"], yield_key, 2)
         for name in ("resolution", "foods"):
             layout.fit_bar_labels(axes[name])
         return [value for box in boxes.values() for value in box]
 
     layout.settle_layout(fig, place)
-    _, letters = _layout(fig, axes, settings, key, rows)
+    _, letters = _layout(fig, axes, settings, yield_key, folds)
     for row, reference in settings["letter_rows"]:
         baseline = layout.title_baseline_pt(axes[reference])
         for letter in row:

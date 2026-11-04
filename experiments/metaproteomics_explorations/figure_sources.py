@@ -19,7 +19,22 @@ _ROOTS = (
 )
 
 
-def _source_group(taxid: int, taxonomy: Taxonomy) -> str:
+def source_group(taxid: int, taxonomy: Taxonomy) -> str:
+    """Name the biological source group whose root lies in a taxon's lineage.
+
+    Parameters
+    ----------
+    taxid : int
+        NCBI taxonomy identifier of a peptide's lowest common ancestor.
+    taxonomy : Taxonomy
+        NCBI taxonomy used to resolve the lineage.
+
+    Returns
+    -------
+    str
+        The first matching group in ``_ROOTS`` order, or ``"unresolved"`` when the taxon has no
+        lineage or no listed root.
+    """
     lineage = taxonomy.lineage(taxid)
     if lineage is not None:
         for root, group in _ROOTS:

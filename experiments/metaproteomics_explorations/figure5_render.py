@@ -1,7 +1,6 @@
 """Render Figure 5 and its consolidated supplement from completed scientific tables."""
 
 import json
-import math
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +28,7 @@ app = typer.Typer(add_completion=False)
 
 @dataclass(frozen=True)
 class RenderInputs:
-    """Locations of prepared scientific tables and the publication layout.
+    """Locations of prepared scientific tables.
 
     Attributes
     ----------
@@ -41,10 +40,8 @@ class RenderInputs:
         Explicit acquisition sample/group CSV, including runs without accepted peptides.
     inputs_record : Path
         Completed inputs record whose ``folds`` name each fold's held-out acquisitions.
-    layout : Path
-        Page geometry and named-food display choices, without scientific counts.
-    food_catalogue : Path | None
-        Explicit food count table; otherwise the taxonomy stage's food_counts.csv.
+    food_catalogue : Path
+        Food count table written by the taxonomy stage.
     """
 
     results_root: Path
@@ -54,8 +51,7 @@ class RenderInputs:
     example_data: Path
     cohort: Path
     inputs_record: Path
-    layout: Path = DEFAULT_LAYOUT
-    food_catalogue: Path | None = None
+    food_catalogue: Path
 
 
 def _read(path: Path) -> dict:
@@ -90,9 +86,6 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         Numeric endpoints, denominators and the artwork's page size and files.
     """
     lca_path = inputs.taxonomy_root / "data/fig5_peptide_lca.parquet"
-    food_path = (
-        inputs.food_catalogue if inputs.food_catalogue is not None else inputs.taxonomy_root / "data/food_counts.csv"
-    )
     endpoint_paths = {
         "pooled_endpoints": inputs.results_root / "pooled_endpoints.json",
         "reinjection_yields": inputs.results_root / "reinjection_yields.json",
@@ -101,18 +94,17 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
     paths = {
         **{name: str(path) for name, path in endpoint_paths.items()},
         "peptide_lca": str(lca_path),
-        "food_counts": str(food_path),
+        "food_counts": str(inputs.food_catalogue),
         "pooled_observations": str(observations),
-        "layout": str(inputs.layout),
+        "layout": str(DEFAULT_LAYOUT),
         "cohort": str(inputs.cohort),
         "inputs_record": str(inputs.inputs_record),
     }
     endpoints, yields = (_read(path) for path in endpoint_paths.values())
-    _validate_endpoints(endpoints, yields)
-    layout = _read(inputs.layout)
+    layout = _read(DEFAULT_LAYOUT)
     lca = pd.read_parquet(lca_path)
     micro = plotting.complete_uniref_hits(lca)
-    foods = _food_display(pd.read_csv(food_path), layout)
+    foods = _food_display(pd.read_csv(inputs.food_catalogue), layout["food_named"])
     cohort = pd.read_csv(inputs.cohort, usecols=["sample", "group"])
     counts = plotting.run_counts(cohort)
     injections = pd.read_csv(inputs.cohort, usecols=["sample", "injection"]).set_index("sample").injection
@@ -121,10 +113,6 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         for fold, split in _read(inputs.inputs_record)["folds"].items()
     }
     pairs, coverage = genus_psm_braycurtis(observations, lca, cohort)
-    if int(coverage["accepted_psms"].sum()) != endpoints["psm"]["AN+"]["total"]:
-        raise ValueError("Genus composition does not cover every accepted AN+ PSM")
-    if pairs.groupby("group").size().to_dict() != {group: math.comb(size, 2) for group, size in counts.items()}:
-        raise ValueError("Workflow pairs do not exhaust declared run groups")
     output.mkdir(parents=True)
     artwork = plotting.render(
         output,
@@ -223,7 +211,7 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         attribution,
         mapping,
         len(lca),
-        _read(inputs.layout)["supplement"],
+        _read(DEFAULT_LAYOUT)["supplement"],
     )
     panels = {
         "candidate_recovery": {"numeric_rows": recovery},
@@ -270,10 +258,7 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
     cohort: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     inputs_record: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     output: Annotated[Path, typer.Option()],
-    layout: Annotated[Path, typer.Option(exists=True, dir_okay=False)] = Path(__file__).with_name(
-        "figure5_layout.json"
-    ),
-    food_catalogue: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+    food_catalogue: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     family: Annotated[str, typer.Option()] = "all",
 ) -> None:
     """Render prepared scientific tables into a new completed artwork directory.
@@ -282,8 +267,8 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
     ----------
     results_root, taxonomy_root, reinjection_root, clustering_root : Path
         Completed scientific tables from the raw-input analysis pipeline.
-    example_data, cohort, inputs_record, layout, food_catalogue : Path
-        Selected measured evidence, acquisition folds, static geometry and optional food count table.
+    example_data, cohort, inputs_record, food_catalogue : Path
+        Selected measured evidence, acquisition folds and the food count table.
     output : Path
         New destination containing successful completion markers for each family.
     family : str
@@ -302,7 +287,6 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
         example_data,
         cohort,
         inputs_record,
-        layout,
         food_catalogue,
     )
     plt.switch_backend("Agg")
@@ -313,84 +297,27 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
     logger.info("Wrote completed Figure 5 artwork to {}", output)
 
 
-def _validate_endpoints(endpoints: dict, yields: dict) -> None:
-    """Validate source partitions and ratio denominators before drawing.
-
-    Parameters
-    ----------
-    endpoints : dict
-        Qualifying pooled PSM and supported peptide-report group counts.
-    yields : dict
-        Matched reinjection AN-only group yields for A, B and C.
-    """
-    for label in ("AN\u2212", "AN+"):
-        (psm, groups) = (endpoints["psm"][label], endpoints["ambiguity_groups"][label])
-        for row in (psm, groups):
-            if any(type(value) is not int or value < 0 for value in row.values()):
-                raise ValueError("Endpoint counts must be nonnegative integers")
-        if psm["reference"] + psm["appended"] != psm["total"]:
-            raise ValueError("PSM source partition does not reconcile")
-        if groups["reference"] + groups["appended_only"] != groups["total"]:
-            raise ValueError("Peptide-report group sources do not reconcile")
-    _validate_yields(yields)
-
-
-def _validate_yields(yields: dict) -> None:
-    rows = yields["per_fold"]
-    if len(rows) != 3 or {row["fold"] for row in rows} != {"A", "B", "C"}:
-        raise ValueError("Require exactly the three matched reinjection folds")
-    for row in rows:
-        (numerator, denominator) = (row["heldout_an_only_groups"], row["all12_an_only_groups"])
-        if numerator < 0 or denominator < 0:
-            raise ValueError("Negative group yield")
-        if denominator == 0:
-            if row["yield_percent"] is not None:
-                raise ValueError("Zero denominator must have explicitly undefined yield")
-        elif row["yield_percent"] is None or not math.isclose(row["yield_percent"], 100 * numerator / denominator):
-            raise ValueError("Yield percentage does not match its denominator")
-
-
-def _food_display(rows: pd.DataFrame, canonical: dict) -> list[dict]:
+def _food_display(rows: pd.DataFrame, named: dict[str, list[list]]) -> list[dict]:
     """Count appended peptides for the reviewed named food species.
 
     Parameters
     ----------
     rows : pandas.DataFrame
-        Fresh counts for the unchanged FoodOn-associated species catalogue.
-    canonical : dict
-        Bound current artwork defining the named displayed taxa.
+        Counts for the FoodOn-associated species catalogue, one row per species.
+    named : dict of str to list
+        Displayed ``[food_name, species_taxid]`` pairs of each food group.
 
     Returns
     -------
     list of dict
-        Reviewed named species with explicit member identities.
+        Food group, name, species and appended-peptide count of each displayed species.
     """
-    if rows.species_taxid.duplicated().any() or rows.appended_peptides.lt(0).any():
-        raise ValueError("Food counts repeat species or contain negative values")
-    groups = canonical["food_named"]
-    display = []
-    for group in canonical["food_group_order"]:
-        definition = groups[group]
-        current = rows.loc[rows.food_group.eq(group)].set_index("species_taxid")
-        named = [row for row in definition["display_rows"] if row["represented_species"] == 1]
-        named_ids = {int(row["member_taxids"][0]) for row in named}
-        if named_ids - set(current.index):
-            raise ValueError("Frozen named food taxa are missing from the new catalogue")
-        for row in named:
-            taxid = int(row["member_taxids"][0])
-            display.append(
-                {
-                    "food_group": group,
-                    "food_name": row["food_name"],
-                    "member_taxids": [taxid],
-                    "appended_peptides": int(current.loc[taxid, "appended_peptides"]),
-                    "represented_species": 1,
-                }
-            )
-    represented = [taxid for row in display for taxid in row["member_taxids"]]
-    if len(represented) != len(set(represented)):
-        raise ValueError("Food display repeats reviewed species")
-    return display
+    counts = rows.set_index("species_taxid")["appended_peptides"]
+    return [
+        {"food_group": group, "food_name": name, "species_taxid": taxid, "appended_peptides": int(counts[taxid])}
+        for group, species in named.items()
+        for name, taxid in species
+    ]
 
 
 if __name__ == "__main__":

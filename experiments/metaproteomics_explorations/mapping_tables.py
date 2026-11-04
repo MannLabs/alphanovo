@@ -39,7 +39,7 @@ def rank_annotations(table: pd.DataFrame, preparation: dict) -> pd.DataFrame:
         taxid = int(raw_taxid)
         lineage = taxonomy.lineage(taxid)
         require(lineage is not None, f"Completed LCA has invalid ancestry: {taxid}")
-        row = {"taxid": taxid, "source_group": figure_sources._source_group(taxid, taxonomy)}
+        row = {"taxid": taxid, "source_group": figure_sources.source_group(taxid, taxonomy)}
         for ancestor in lineage:
             rank = taxonomy.rank.get(ancestor)
             if rank in isobaric_taxonomy.TAXONOMY_RANKS:
