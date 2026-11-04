@@ -165,7 +165,7 @@ def test_reinjection_literal_intersection_precedes_normalization(tmp_path):
     assert accepted.iloc[0].retention == 1200.25
 
 
-def test_pooled_cohort_and_independent_report_endpoints(tmp_path):
+def test_pooled_cohort_gives_reference_precedence_and_independent_report_endpoints(tmp_path):
     populations = (
         ("pooled_standard", [_psm()], [_peptide("PEPTIDEK"), _peptide("ANQK")]),
         (
@@ -187,9 +187,11 @@ def test_pooled_cohort_and_independent_report_endpoints(tmp_path):
     output.mkdir()
     outputs = results._pooled_outputs(stages, output, 1)
     cohort = pd.read_parquet(outputs["pooled_cohort"]).set_index("normalized_sequence")
-    assert bool(cohort.loc[normalize_peptide_sequence(PARENT), "appended"])
-    assert not bool(cohort.loc[normalize_peptide_sequence(PARENT), "reference"])
+    assert not bool(cohort.loc[normalize_peptide_sequence(PARENT), "appended"])
+    assert bool(cohort.loc[normalize_peptide_sequence(PARENT), "reference"])
     assert bool(cohort.loc["PEPTIDEK", "reference"])
+    assert bool(cohort.loc["SGGWK", "appended"])
+    assert not bool(cohort.loc["SGGWK", "reference"])
     assert "AGGQK" not in cohort.index
     endpoints = results._load(Path(outputs["pooled_endpoints"]))
     assert endpoints["psm"]["AN+"] == {"reference": 3, "appended": 2, "total": 5}
@@ -238,12 +240,12 @@ def test_zero_qualifying_psms_retain_the_acquisition_census(tmp_path, probabilit
     assert record["counts"]["runs_with_report_psms"] == int(probability is not None)
 
 
-def test_mass_groups_require_observed_intermediates_and_include_directional_replacements():
+def test_mass_groups_require_observed_intermediates_and_exclude_deamidation_reversions():
     ends = {"ANQK", "AGGAGK", "ADK", "ANK", "AEK", "AQK"}
     grouped = results.mass_groups(ends).set_index("normalized_sequence").group_id
     assert grouped["ANQK"] != grouped["AGGAGK"]
-    assert grouped["ADK"] == grouped["ANK"]
-    assert grouped["AEK"] == grouped["AQK"]
+    assert grouped["ADK"] != grouped["ANK"]
+    assert grouped["AEK"] != grouped["AQK"]
     grouped = results.mass_groups(ends | {"AGGQK"}).set_index("normalized_sequence").group_id
     assert grouped["ANQK"] == grouped["AGGQK"] == grouped["AGGAGK"]
     with pytest.raises(ValueError, match="normalized"):
@@ -334,6 +336,24 @@ def test_assignments_credit_alphanovo_only_without_reference_proteins(source_rep
         5: (False, True),
     }
     assert json.loads(frame.set_index("scan").loc[5, "protein_ids"]) == [AN, "a|alphanovo_2"]
+    with pytest.raises(ValueError, match="decoy-only"):
+        results.sources({"Protein": "rev_reference", "Mapped Proteins": ""})
+
+
+@pytest.mark.parametrize(
+    ("probabilities", "kept_charge"), [(("0.995", "0.999"), 3), (("0.999", "0.995"), 2), (("0.995", "0.995"), 2)]
+)
+def test_each_scan_keeps_its_highest_probability_charge(source_report, probabilities, kept_charge):
+    rows = [
+        _psm("PEPTIDEK", 1, charge=2) | {"Probability": probabilities[0]},
+        _psm("PEPTLDEK", 1, charge=3, protein=AN) | {"Probability": probabilities[1]},
+        _psm("PEPTIDEK", 1, charge=4, protein="rev_reference") | {"Probability": "1"},
+        _psm("ACDEFGK", 2),
+    ]
+    frame = source_report(rows).set_index("scan")
+    assert frame.charge.to_dict() == {1: kept_charge, 2: 2}
+    assert frame.loc[1, "observation_id"] == "pooled_augmented:run:1"
+    assert bool(frame.loc[1, "appended_assignment"]) is (kept_charge == 3)
 
 
 @pytest.mark.parametrize("ion_present", [False, True])

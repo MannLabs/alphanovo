@@ -65,10 +65,10 @@ def genus_psm_braycurtis(
     counts = np.zeros((len(cohort), len(genus_index)), dtype=np.int64)
     accepted = np.zeros(len(cohort), dtype=np.int64)
     owners = np.zeros(len(lca), dtype=np.int64)
-    columns = ["arm", "run", "normalized_sequence", "accepted", "target"]
+    columns = ["search", "run", "normalized_sequence", "accepted", "target"]
     with pq.ParquetFile(observations) as parquet:
         for raw in parquet.iter_batches(batch_size=65536, columns=columns):
-            batch = raw.filter(pc.equal(raw.column("arm"), "augmented"))
+            batch = raw.filter(pc.equal(raw.column("search"), "augmented"))
             frame = batch.to_pandas()
             if (
                 frame.isna().any().any()

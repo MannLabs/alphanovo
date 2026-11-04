@@ -40,7 +40,7 @@ MEMBERSHIP_SCHEMA = pa.schema(
 QUERY_SCHEMA = pa.schema(list(MEMBERSHIP_SCHEMA)[1:])
 
 
-def source(row: dict) -> str | None:
+def source(row: dict) -> str:
     """Credit a PSM to the reference or to appended entries, as the report does.
 
     Parameters
@@ -50,16 +50,18 @@ def source(row: dict) -> str | None:
 
     Returns
     -------
-    str or None
+    str
         ``"appended"`` when every target protein is an appended entry,
-        ``"catalogue"`` otherwise, or None for a decoy-only row.
+        ``"catalogue"`` otherwise.
+
+    Raises
+    ------
+    ValueError
+        If the row has no primary protein or only decoy proteins.
     """
     if not row["Protein"]:
         raise ValueError("Accepted search row has no primary Protein")
-    credit = search_results.sources(row)
-    if credit["protein_ids"] == "[]":
-        return None
-    return "appended" if credit["appended_assignment"] else "catalogue"
+    return "appended" if search_results.sources(row)["appended_assignment"] else "catalogue"
 
 
 def new_counts() -> dict[str, dict]:

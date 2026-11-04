@@ -86,10 +86,11 @@ def test_augmented_taxonomy_census_preserves_sources_and_empty_runs(tmp_path, co
         assert credited == expected
 
 
-def test_duplicate_accepted_spectrum_owners_never_publish_run_tables(tmp_path, cohort):
+@pytest.mark.parametrize("charge", [2, 3])
+def test_duplicate_accepted_scans_never_publish_run_tables(tmp_path, cohort, charge):
     rows, runs, mzml = cohort
-    rows.append(dict(rows[0]))
-    message = "duplicate accepted spectrum owners"
+    rows.append(rows[0] | {"charge": charge, "spectrum": f"runA.1.1.{charge}"})
+    message = "duplicate accepted scans"
     source = tmp_path / "observations.parquet"
     pq.write_table(pa.Table.from_pylist(rows), source, row_group_size=1)
     output = tmp_path / "split"

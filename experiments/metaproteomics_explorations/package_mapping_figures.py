@@ -133,7 +133,7 @@ def _read_result(reduction: dict, name: str) -> pd.DataFrame:
 
 def _annotate_assignments(table: pd.DataFrame) -> pd.DataFrame:
     result = table.copy()
-    result["catalogue_only"] = result["catalogue"] & ~result["appended"]
+    result["appended_only"] = result["appended"] & ~result["catalogue"]
     result["shared_assignments"] = result["catalogue"] & result["appended"]
     result["an_only_species"] = pd.Series(pd.NA, index=result.index, dtype="boolean")
     result["beyond_uhgp90"] = (

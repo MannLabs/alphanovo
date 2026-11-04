@@ -7,7 +7,7 @@ All qualifying target PSMs and their observation-specific assignments are retain
 import pyarrow as pa
 import typer
 
-from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
+from alphanovo.constants.search import ACCEPT_PROBABILITY
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 ACCEPTANCE = {

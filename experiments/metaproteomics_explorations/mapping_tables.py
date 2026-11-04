@@ -67,19 +67,19 @@ def species_counts(table: pd.DataFrame) -> pd.DataFrame:
     ----------
     table : pandas.DataFrame
         One entry per normalized peptide, with source flags and taxonomic names.
+        ``appended_only`` marks peptides without any reference-credited match.
         ``an_only_species`` may be unknown when the independent reference-only
         comparison has not been performed.
 
     Returns
     -------
     pandas.DataFrame
-        Species with counts of reference-only, appended and total peptides.
+        Species with counts of reference-credited, appended-only and total
+        peptides; a peptide with any reference-credited match counts as reference.
         Every assigned species is retained, including those not shown in the figure.
     """
     if table["norm"].duplicated().any():
         raise ValueError("species counts require exactly one row per normalized peptide")
-    if not table["catalogue_only"].eq(table["catalogue"] & ~table["appended"]).all():
-        raise ValueError("AN+ count partitions disagree with memberships")
     if not pd.api.types.is_bool_dtype(table["an_only_species"].dtype):
         raise ValueError("species counts require Boolean or explicitly unknown baseline markers")
     resolved = table.loc[table["species"].notna()]
@@ -87,8 +87,8 @@ def species_counts(table: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("one species has conflicting baseline markers")
     keys = ["species_taxid", *isobaric_taxonomy.TAXONOMY_RANKS]
     result = resolved.groupby(keys, dropna=False, as_index=False).agg(
-        catalogue_peptides=("catalogue_only", "sum"),
-        appended_peptides=("appended", "sum"),
+        catalogue_peptides=("catalogue", "sum"),
+        appended_peptides=("appended_only", "sum"),
         shared_assignments_peptides=("shared_assignments", "sum"),
         beyond_uhgp90_peptides=("beyond_uhgp90", "sum"),
         total_peptides=("norm", "size"),

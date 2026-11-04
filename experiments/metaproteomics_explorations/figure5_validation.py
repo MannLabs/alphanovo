@@ -2,7 +2,8 @@
 
 Inputs are retained discovery peptides and accepted search matches from the
 held-out injections. A discovery peptide is recovered when an accepted match in
-its fold's held-out search carries the same I/L-normalized sequence. Every
+its fold's expanded held-out search carries the same I/L-normalized sequence or
+differs from it by one mass-equivalent replacement. Every
 retained peptide stays in the denominator; the search digests appended entries
 like proteins, so only peptides it can search whole can be recovered. Outputs
 record recovery by peptide and fold."""
@@ -12,6 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
+from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
@@ -80,14 +82,18 @@ def prepare_validation_inputs(run_root: Path) -> tuple[dict, pd.DataFrame, pd.Da
 
 
 def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> pd.DataFrame:
-    """Flag each candidate whose I/L-normalized sequence an accepted held-out match carries.
+    """Flag each candidate that an accepted held-out match carries.
+
+    A match recovers the candidate when its I/L-normalized sequence equals the
+    candidate or is one mass-equivalent replacement of it, applied from the
+    candidate to the observed sequence.
 
     Parameters
     ----------
     candidates : pandas.DataFrame
         Retained peptides with ``fold`` and I/L-normalized ``sequence``.
     observations : pandas.DataFrame
-        Held-out matches with ``fold``, ``arm``, ``accepted``, ``run`` and ``normalized_sequence``.
+        Held-out matches with ``fold``, ``search``, ``accepted``, ``run`` and ``normalized_sequence``.
 
     Returns
     -------
@@ -98,28 +104,38 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     -------
     >>> import pandas as pd
     >>> from experiments.metaproteomics_explorations.figure5_validation import candidate_recovery
-    >>> candidates = pd.DataFrame({"fold": ["A", "A"], "sequence": ["PEPTIDEK", "ACDEFGK"]})
+    >>> candidates = pd.DataFrame({"fold": ["A", "A", "A"], "sequence": ["PEPTIDEK", "ACDEFGK", "PEPGGK"]})
     >>> observations = pd.DataFrame(
     ...     {
-    ...         "fold": ["A", "A"],
-    ...         "arm": ["augmented", "standard"],
-    ...         "accepted": [True, True],
-    ...         "run": ["run1", "run2"],
-    ...         "normalized_sequence": ["PEPTIDEK", "ACDEFGK"],
+    ...         "fold": ["A", "A", "A"],
+    ...         "search": ["augmented", "standard", "augmented"],
+    ...         "accepted": [True, True, True],
+    ...         "run": ["run1", "run2", "run3"],
+    ...         "normalized_sequence": ["PEPTIDEK", "ACDEFGK", "PEPNK"],
     ...     }
     ... )
     >>> candidate_recovery(candidates, observations)[["sequence", "recovered", "recovered_runs"]].values.tolist()
-    [['PEPTIDEK', True, ['run1']], ['ACDEFGK', False, []]]
+    [['PEPTIDEK', True, ['run1']], ['ACDEFGK', False, []], ['PEPGGK', True, ['run3']]]
     """
-    accepted = observations.loc[observations.accepted & observations.arm.eq("augmented")]
-    runs = accepted.groupby(["fold", "normalized_sequence"]).run.agg(lambda values: sorted(set(values)))
-    keys = pd.MultiIndex.from_arrays([candidates.fold, candidates.sequence])
-    recovered_runs = [runs.get(key, []) for key in keys]
+    accepted = observations.loc[observations.accepted & observations.search.eq("augmented")]
+    runs = accepted.groupby(["fold", "normalized_sequence"]).run.agg(set).to_dict()
+    replacements = build_swap_table()
+    recovered_runs = [
+        sorted(
+            set().union(
+                *(
+                    runs.get((fold, observed), set())
+                    for observed in {sequence} | generate_variants(sequence, replacements, max_substitutions=1)
+                )
+            )
+        )
+        for fold, sequence in zip(candidates.fold, candidates.sequence, strict=True)
+    ]
     return candidates.assign(recovered=[bool(value) for value in recovered_runs], recovered_runs=recovered_runs)
 
 
 def run_reinjection(run_root: Path, output: Path) -> Path:
-    """Measure same-sequence recovery of discovery peptides in each held-out fold.
+    """Measure recovery of discovery peptides in each held-out fold.
 
     Parameters
     ----------

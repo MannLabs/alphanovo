@@ -37,7 +37,23 @@ PREDICTION_COLUMNS = frozenset(
 
 
 def read_json(path: Path) -> dict:
-    """Read a required JSON object."""
+    """Read a required JSON object.
+
+    Parameters
+    ----------
+    path : Path
+        JSON file holding one object.
+
+    Returns
+    -------
+    dict
+        The decoded object.
+
+    Raises
+    ------
+    TypeError
+        If the file holds a value other than an object.
+    """
     value = json.loads(path.read_text())
     if not isinstance(value, dict):
         raise TypeError(f"Expected a JSON object: {path}")
@@ -46,7 +62,15 @@ def read_json(path: Path) -> dict:
 
 
 def write_json(path: Path, value: dict) -> None:
-    """Save the paths and settings for a completed step."""
+    """Save the paths and settings for a completed step.
+
+    Parameters
+    ----------
+    path : Path
+        New JSON file; its parent directories are created and an existing file is not overwritten.
+    value : dict
+        Record to write.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x") as handle:
         json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
@@ -113,7 +137,19 @@ def load_config(path: Path) -> dict:
 
 
 def validate_resources(resources: dict) -> None:
-    """Check that the configured workers fit the allocated CPUs and memory."""
+    """Check that the configured workers fit the allocated CPUs and memory.
+
+    Parameters
+    ----------
+    resources : dict
+        ``cpus``, ``memory_gb``, ``workers``, ``ram_gb``, ``timeout_minutes`` and ``native_threads``.
+
+    Raises
+    ------
+    ValueError
+        If a value is not a positive integer, workers exceed CPUs, or the FragPipe heap
+        leaves no memory for Python workers.
+    """
     for name in (
         "cpus",
         "memory_gb",
@@ -153,6 +189,16 @@ def read_cohort(path: Path) -> list[dict]:
 
     The CSV columns are ``sample,group,injection,prediction_csv,mzml``. Technical
     injection numbers identify the fixed folds; other groups leave injection blank.
+
+    Parameters
+    ----------
+    path : Path
+        Cohort CSV; relative file paths resolve against its directory.
+
+    Returns
+    -------
+    list of dict
+        One record per acquisition, sorted by sample, with ``run`` set to the sample.
     """
     with path.open(newline="") as handle:
         reader = csv.DictReader(handle)
@@ -179,7 +225,20 @@ def read_cohort(path: Path) -> list[dict]:
 
 
 def cohort_folds(rows: list[dict], folds: dict[str, list[int]]) -> dict:
-    """Return splits with eight discovery injections and four held-out injections."""
+    """Return splits with eight discovery injections and four held-out injections.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Acquisitions from :func:`read_cohort`.
+    folds : dict of str to list of int
+        Technical injection numbers held out in each fold.
+
+    Returns
+    -------
+    dict
+        For each fold, the ``discovery`` and ``heldout`` sample names.
+    """
     technical = sorted((row for row in rows if row["group"] == "Technical"), key=lambda row: row["injection"])
     return {
         fold: {
@@ -191,7 +250,21 @@ def cohort_folds(rows: list[dict], folds: dict[str, list[int]]) -> dict:
 
 
 def search_populations(rows: list[dict], folds: dict[str, list[int]]) -> list[dict]:
-    """List the eleven independent MSFragger searches and rescoring runs."""
+    """List the eleven independent MSFragger searches and rescoring runs.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Acquisitions from :func:`read_cohort`.
+    folds : dict of str to list of int
+        Technical injection numbers held out in each fold.
+
+    Returns
+    -------
+    list of dict
+        Search ``name``, searched ``run_stems`` and the ``candidates`` set appended to
+        the reference (None for a reference-only search), in submission order.
+    """
     all_runs = [row["sample"] for row in rows]
     folds = cohort_folds(rows, folds)
     searches = [
@@ -222,6 +295,21 @@ def extract_observations(row: dict, selection: dict, fold: str = "physical") -> 
 
     Each saved prediction must pass the score, length and resolved-position
     thresholds. Repeated predictions are kept; I and L are treated as equivalent.
+
+    Parameters
+    ----------
+    row : dict
+        Acquisition record with ``prediction``, ``run`` and ``mzml``.
+    selection : dict
+        ``min_score``, ``min_length`` and ``min_resolved`` thresholds.
+    fold : str, optional
+        Label stored in ``fold`` and in each ``observation_id``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Eligible predictions with sequence, normalized sequence, resolved-position
+        count, spectrum and acquisition columns.
     """
     path = Path(row["prediction"])
     frame = pd.read_csv(path)
@@ -258,7 +346,18 @@ def extract_observations(row: dict, selection: dict, fold: str = "physical") -> 
 
 
 def prepare_inputs(config: dict) -> Path:
-    """Save eligible predictions with their acquisition and prediction file paths."""
+    """Save eligible predictions with their acquisition and prediction file paths.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved configuration from :func:`load_config`.
+
+    Returns
+    -------
+    Path
+        ``inputs/COMPLETE.json`` listing acquisitions, folds, settings and searches.
+    """
     destination = Path(config["output_root"]) / "inputs"
     rows = read_cohort(Path(config["cohort"]))
     sources = {"cohort": config["cohort"], "configuration": config["configuration"]}
@@ -438,7 +537,20 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
 
 
 def search_one(config: dict, name: str) -> Path:
-    """Run one MSFragger search with the configured digestion and modification settings."""
+    """Run one MSFragger search with the configured digestion and modification settings.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved configuration from :func:`load_config`.
+    name : str
+        Search listed in ``PREPARED.json``.
+
+    Returns
+    -------
+    Path
+        The search's ``COMPLETE.json``.
+    """
     root = Path(config["output_root"])
     preparation = root / "PREPARED.json"
     prepared = read_json(preparation)
