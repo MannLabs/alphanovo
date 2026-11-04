@@ -7,7 +7,7 @@ import pytest
 
 from alphanovo.utils.anchor_bag_matcher import VERIFY_CHUNK_SIZE, anchor_bag_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.prepared_bag_mapping import PreparedBagIndex
+from experiments.metaproteomics_explorations.prepared_bag_mapping import PreparedBagIndex
 
 
 def _expected_hits(queries, fasta, normalizer=normalize_peptide_sequence):

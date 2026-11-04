@@ -13,7 +13,6 @@ from omegaconf import DictConfig, OmegaConf
 from pyprojroot import find_root
 
 from alphanovo.cli import dda_search
-from alphanovo.utils import relations
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -22,6 +21,7 @@ from alphanovo.utils.data import (
 )
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import relations
 
 GROUPS = {"Technical": 12, "Workflow": 15, "Intra": 11, "Inter": 10}
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
@@ -295,7 +295,7 @@ def prepare_inputs(config: dict) -> Path:
         "searches": search_populations(rows, config["folds"]),
     }
 
-    relations.atomic_complete(destination / "COMPLETE.json", value, exclusive=True)
+    relations.write_json(destination / "COMPLETE.json", value, exclusive=True)
     return destination / "COMPLETE.json"
 
 
@@ -416,7 +416,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         )
 
     common_reference = str(destination / "reference_targets.faa")
-    relations.atomic_complete(
+    relations.write_json(
         destination / "COMPLETE.json",
         {"status": "complete", "searches": prepared_rows, "common_reference": common_reference},
         exclusive=True,
@@ -433,7 +433,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         "selection": config["selection"],
     }
 
-    relations.atomic_complete(root / "PREPARED.json", record, exclusive=True)
+    relations.write_json(root / "PREPARED.json", record, exclusive=True)
     return root / "PREPARED.json"
 
 

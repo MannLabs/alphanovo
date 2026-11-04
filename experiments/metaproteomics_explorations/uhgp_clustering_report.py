@@ -16,18 +16,11 @@ from alphabase.spectral_library.annotate import annotate_spectrum
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations.mzml_spectra import read_observations
+from experiments.metaproteomics_explorations.relations import read_json, write_json
 from experiments.metaproteomics_explorations.validation import require as _require
 
 MECHANISMS = ("local_substitution", "local_indel", "terminal_missing")
 SERIES = {FRAGMENT_TYPES[name].series_id: name for name in ("b", "y")}
-
-
-def _load(path: Path) -> dict:
-    return json.loads(path.read_text())
-
-
-def _record(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def _plain(value: object) -> object:
@@ -118,7 +111,7 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame) -> dict:
         ``example`` with peaks, annotated fragments and the window fragment's observed and representative
         m/z; ``pairs`` and ``loci`` rows of the selected locus.
     """
-    inputs = _load(root / "population/INPUTS.json")
+    inputs = read_json(root / "population/INPUTS.json")
     settings = evidence.read_settings(inputs["search_settings"]["anplus_fragger_params"])
     _require(settings["fragment_mass_units"] == "1", "Fragment tolerance must be in ppm")
     ppm = float(settings["fragment_mass_tolerance"])
@@ -131,7 +124,7 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame) -> dict:
         root / "population/observations.parquet", filters=[("observation_id", "==", example["observation_id"])]
     ).iloc[0]
     raw = json.loads(observation.psm_raw)
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     source = next(
         evidence.translate_batch(
             [
@@ -299,7 +292,7 @@ def _write_summary_tables(  # noqa: PLR0913 -- explicit scientific inputs and st
     overlaps = peptides.groupby(flags, dropna=False).size().rename("peptides").reset_index()
     overlaps["denominator"] = denominator
     overlaps.to_csv(output / "overlapping_memberships.csv", index=False)
-    _record(
+    write_json(
         output / "COUNTS.json",
         {
             "population_flow": {row["stage"]: row["peptides"] for row in flow},
@@ -327,7 +320,7 @@ def run(root: Path, example: dict) -> Path:
     Path
         The summary completion record.
     """
-    alignment = _load(root / "alignments/COMPLETE.json")
+    alignment = read_json(root / "alignments/COMPLETE.json")
     output = root / "summary"
     output.mkdir(exist_ok=False)
     population = pd.read_parquet(root / "population/peptides.parquet", columns=["accepted_an_plus"])
@@ -360,8 +353,8 @@ def run(root: Path, example: dict) -> Path:
     denominator = _write_summary_tables(
         alignment=alignment, exact=exact, loci=loci, output=output, peptides=peptides, population=population
     )
-    _record(output / "example_data.json", example_data(root, example, loci))
-    _record(
+    write_json(output / "example_data.json", example_data(root, example, loci))
+    write_json(
         output / "COMPLETE.json",
         {
             "complete": True,

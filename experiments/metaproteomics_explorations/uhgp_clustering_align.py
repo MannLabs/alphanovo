@@ -4,8 +4,9 @@ import json
 import resource
 import sys
 import time
+from collections import deque
 from collections.abc import Iterable, Iterator
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from itertools import batched
 from multiprocessing import get_context
@@ -23,6 +24,7 @@ from loguru import logger
 
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations.relations import write_json
 from experiments.metaproteomics_explorations.validation import require as _require
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -124,10 +126,6 @@ ALTERNATIVE_SCHEMA = pa.schema(
         ("cut_mapping_json", pa.string()),
     ]
 )
-
-
-def _json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
 
 
 def _fasta(path: Path, requested_ids: set[str] | None = None) -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -466,27 +464,24 @@ def _compare_batch(tasks: tuple[dict, ...]) -> list[tuple]:
 
 
 def _comparisons(tasks: Iterable[dict], workers: int, batch_size: int) -> Iterator[tuple]:
-    """Read completed alignment batches and match results by their identifiers."""
+    """Yield alignment results in task order while a bounded number of batches run."""
     if workers == 1:
         for task in tasks:
             yield _compare_task(task)
         return
     chunks = iter(batched(tasks, batch_size, strict=False))
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
-        pending = set()
-        for _ in range(workers * 2):
-            chunk = next(chunks, None)
-            if chunk is None:
-                break
-            pending.add(pool.submit(_compare_batch, chunk))
-        while pending:
-            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in completed:
-                pending.remove(future)
-                chunk = next(chunks, None)
-                if chunk is not None:
-                    pending.add(pool.submit(_compare_batch, chunk))
-                yield from future.result()
+        pending = deque()
+        try:
+            for chunk in chunks:
+                pending.append(pool.submit(_compare_batch, chunk))
+                if len(pending) >= workers * 2:
+                    yield from pending.popleft().result()
+            while pending:
+                yield from pending.popleft().result()
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
 
 
 def _alignment_prerequisite(  # noqa: PLR0913 -- explicit immutable inputs and stage state
@@ -731,18 +726,16 @@ def run(
     started = time.monotonic()
     root = output_root.resolve()
     destination = root / "alignments"
-    destination.mkdir(parents=True, exist_ok=True)
+    destination.mkdir(parents=True, exist_ok=False)
     logger.remove()
     logger.add(sys.stdout)
     logger.add(destination / "alignment.log")
-    complete = destination / "COMPLETE.json"
-    complete.unlink(missing_ok=True)
     criteria = dict(
         CRITERIA,
         max_alignment_cells=max_alignment_cells,
         resource_limit_rule="over-limit pairs retained as unresolved, never evidence of absence",
     )
-    _json(destination / "criteria.json", criteria)
+    write_json(destination / "criteria.json", criteria)
     mapping_complete = json.loads((root / "mapping/COMPLETE.json").read_text())
     linkage = json.loads((root / "linkage/extracted/COMPLETE.json").read_text())
     eligible = set(pd.read_parquet(root / "mapping/eligible.parquet", columns=["norm"])["norm"])
@@ -818,7 +811,7 @@ def run(
         "linkage_completion": linkage,
         "denominator": "unique eligible normalized peptides; classifications may overlap across loci",
     }
-    _json(destination / "summary.json", summary)
+    write_json(destination / "summary.json", summary)
     if contradictions:
         logger.error(
             "{} peptides contradict baseline exact absence; reconcile references and mapping", len(contradictions)
@@ -826,7 +819,7 @@ def run(
         raise ValueError(
             "Exact retained searched-reference peptides contradict globally absent eligibility; see alignment summary"
         )
-    _json(complete, summary)
+    write_json(destination / "COMPLETE.json", summary)
     logger.info("Completed {} locus/link assessments for {} eligible peptides", locus_rows.count, len(eligible))
 
 

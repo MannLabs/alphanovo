@@ -5,17 +5,11 @@ from pathlib import Path
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import pytest
 
 from experiments.metaproteomics_explorations import uhgp_clustering_links as links
 
 
-@pytest.mark.parametrize("cached", [True, False])
-def test_release_membership_join_retains_distinct_originals_and_conflicts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, cached: bool
-) -> None:
-    if not cached:
-        monkeypatch.setattr(links, "_membership_lookup", lambda *_args: None)
+def test_release_membership_join_retains_distinct_originals_and_conflicts(tmp_path: Path) -> None:
     eligible, hits = tmp_path / "eligible.parquet", tmp_path / "hits.parquet"
     pd.DataFrame({"norm": ["N"]}).to_parquet(eligible, index=False)
     pd.DataFrame({"norm": ["N"] * 4 + ["EXCLUDED"], "protein_id": ["u1", "u2", "u3", "u4", None]}).to_parquet(
@@ -38,7 +32,6 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(
         baseline=fasta90,
         output=output,
         threads=1,
-        memory_gb=1,
     )
     assert len(pd.read_parquet(output / "queries.parquet")) == 4
     coverage = pd.read_parquet(output / "coverage.parquet").set_index("member_id")
@@ -67,7 +60,6 @@ def test_empty_membership_queries_export_typed_empty_tables(tmp_path: Path) -> N
         eligible=eligible,
         hits=hits,
         output=tmp_path,
-        memory_bytes=1024**2,
     )
     assert count["queries"] == 0
     assert pq.read_table(tmp_path / "links.parquet").num_rows == 0

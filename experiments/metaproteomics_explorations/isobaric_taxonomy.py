@@ -1,30 +1,56 @@
-"""All-hit NCBI attribution under the existing depth-two isobaric matching rules.
+"""All-hit NCBI attribution under depth-one isobaric matching.
+
+A peptide matches a protein when its I/L-normalized sequence occurs there
+exactly or after one substitution of an unmodified residue by a residue of
+equivalent mass.
 
 UniRef100's ``TaxID`` describes the cluster, not its representative organism. No
 organism name, UHGP identifier, or precursor-only mass match supplies taxonomy.
 """
 
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 TAXONOMY_RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
 _TAXONOMY_ID_PATTERN = re.compile(r"(?<!\S)TaxID=(\S*)")
-_LINEAGE_CACHE_SIZE_TAXA = 65_536
+LINEAGE_CACHE_SIZE_TAXA = 65_536
 
 
 @dataclass
 class Taxonomy:
+    """NCBI parent links with the ranks and scientific names of the seven reported ranks.
+
+    Attributes
+    ----------
+    parent : dict[int, int]
+        Parent TaxID of every node.
+    rank : dict[int, str]
+        Reported rank of nodes at one of ``TAXONOMY_RANKS``.
+    name : dict[int, str]
+        Scientific names of the ranked nodes.
+    """
+
     parent: dict[int, int]
     rank: dict[int, str]
     name: dict[int, str]
 
     def lineage(self, taxid: int) -> tuple[int, ...] | None:
-        """Root-first path, or unknown if ancestry or a requested rank's name is missing.
+        """Return the root-first lineage of a TaxID.
 
-        Missing ranks are normal, and do not truncate the path. Missing parents,
-        non-root self-links, and cycles are incomplete taxonomy, never resolved hits.
+        Missing ranks are normal and do not truncate the path. Missing parents,
+        non-root self-links and cycles are incomplete taxonomy, never resolved hits.
+
+        Parameters
+        ----------
+        taxid : int
+            NCBI TaxID.
+
+        Returns
+        -------
+        tuple of int or None
+            TaxIDs from the root to ``taxid``, or None when the ancestry or a
+            ranked node's scientific name is missing.
         """
         path: list[int] = []
         visited: set[int] = set()
@@ -41,7 +67,19 @@ class Taxonomy:
 
 
 def load_taxonomy(nodes: Path, names: Path) -> Taxonomy:
-    """Keep parent links and only the scientific names used in the seven rank columns."""
+    """Load NCBI parent links and the scientific names of the seven reported ranks.
+
+    Parameters
+    ----------
+    nodes, names : Path
+        NCBI ``nodes.dmp`` and ``names.dmp`` files.
+
+    Returns
+    -------
+    Taxonomy
+        Parent links, reported ranks (``superkingdom`` reported as ``domain``)
+        and scientific names.
+    """
     parent: dict[int, int] = {}
     rank: dict[int, str] = {}
     with nodes.open("r", encoding="utf-8") as handle:
@@ -80,7 +118,18 @@ def load_taxonomy(nodes: Path, names: Path) -> Taxonomy:
 
 
 def uniref_taxonomy_id(header: str) -> int:
-    """Require one positive integer cluster TaxID token on every matching entry."""
+    """Read the cluster TaxID of a UniRef100 header.
+
+    Parameters
+    ----------
+    header : str
+        FASTA header without ``>``.
+
+    Returns
+    -------
+    int
+        The single positive ``TaxID=`` value; any other form raises.
+    """
     tokens = _TAXONOMY_ID_PATTERN.findall(header)
     if len(tokens) != 1 or not tokens[0].isascii() or not tokens[0].isdigit() or int(tokens[0]) <= 0:
         msg = f"Matching UniRef header must contain exactly one positive integer TaxID: {header!r}"
@@ -88,42 +137,22 @@ def uniref_taxonomy_id(header: str) -> int:
     return int(tokens[0])
 
 
-def _common_ancestor(first: tuple[int, ...], second: tuple[int, ...]) -> int:
+def common_ancestor(first: tuple[int, ...], second: tuple[int, ...]) -> int:
+    """Return the deepest TaxID shared by two root-first lineages.
+
+    Parameters
+    ----------
+    first, second : tuple of int
+        Root-first lineages from :meth:`Taxonomy.lineage`.
+
+    Returns
+    -------
+    int
+        Last TaxID of the common prefix, or the root ``1``.
+    """
     common = 1
     for current, matched in zip(first, second, strict=False):
         if current != matched:
             break
         common = current
     return common
-
-
-def _read_fasta_partition(path: Path, partition: int, partitions: int) -> Iterator[tuple[str, str]]:
-    """Seek to a byte range and yield complete records whose headers start there."""
-    size = path.stat().st_size
-    start, end = size * partition // partitions, size * (partition + 1) // partitions
-    if start == end:
-        return
-    with path.open("rb") as handle:
-        # Inspect one boundary byte, not the preceding range. This keeps a header
-        # starting exactly at start, but discards a partial UTF-8 line undecoded.
-        if start:
-            handle.seek(start - 1)
-            handle.readline()
-        header: str | None = None
-        chunks: list[str] = []
-        while header is not None or handle.tell() < end:
-            offset = handle.tell()
-            line = handle.readline()
-            if not line:
-                break
-            if line.startswith(b">"):
-                if header is not None:
-                    yield header, "".join(chunks)
-                if offset >= end:
-                    return
-                header = line[1:].decode("utf-8").rstrip("\r\n")
-                chunks = []
-            elif header is not None:
-                chunks.append(line.decode("utf-8").strip())
-        if header is not None:
-            yield header, "".join(chunks)

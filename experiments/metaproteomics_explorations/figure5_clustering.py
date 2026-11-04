@@ -100,7 +100,6 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
         baseline=baseline,
         output=root / "linkage/extracted",
         threads=workers,
-        memory_gb=max(1, config["resources"]["memory_gb"] // 4),
     )
     alignment.run(output_root=root, workers=workers, batch_size=8, max_alignment_cells=25_000_000)
     report.run(root, config["validation"]["example"])
@@ -160,7 +159,7 @@ def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
             "psm_raw",
         )
     }
-    obs.update(arm=mode, norm=row["normalized_sequence"], protein_ids=ids, **flags)
+    obs.update(search=mode, norm=row["normalized_sequence"], protein_ids=ids, **flags)
     recoveries = [
         "full_length_literal"
         if parent[protein] == row["sequence"]
@@ -172,7 +171,7 @@ def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
     assignment = {
         "observation_id": row["observation_id"],
         "norm": row["normalized_sequence"],
-        "arm": mode,
+        "search": mode,
         "accepted": row["accepted"],
         "primary_protein": row["primary_protein"],
         "mapped_proteins": [value for value in ids if value != row["primary_protein"]],
@@ -195,11 +194,11 @@ def _pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> 
                 obs, assignment = _pooled_row(row, parent)
                 observations.append(obs)
                 assignments.append(assignment)
-                counts[obs["arm"]] += 1
+                counts[obs["search"]] += 1
                 item = census.setdefault(
                     obs["norm"], {"minus": 0, "plus": 0, "literals": set(), **dict.fromkeys(population.FLAGS, False)}
                 )
-                item["minus" if obs["arm"] == "AN-" else "plus"] += 1
+                item["minus" if obs["search"] == "AN-" else "plus"] += 1
                 item["literals"].add(obs["sequence"])
                 for key in population.FLAGS:
                     item[key] |= obs[key]

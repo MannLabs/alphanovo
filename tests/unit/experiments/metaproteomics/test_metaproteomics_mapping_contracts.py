@@ -1,59 +1,13 @@
 """Scientific contracts of the extracted canonical Figure 5 mapping helpers."""
 
-import copy
-
 import numpy as np
 import pandas as pd
 import pytest
 from alphabase.peptide.fragment import create_fragment_mz_dataframe
 
-from alphanovo.constants.search import MASS_UNITS_PER_DA
 from experiments.metaproteomics_explorations import mapping_contract as contract
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import mapping_tables as tables
-
-
-@pytest.fixture
-def evidence_row():
-    sequence = "PEPTIDEK"
-    masses = contract.mass_profile()
-    residue_masses = [masses[f"AA_{aa}"] for aa in sequence]
-    profile = {"water_mass_units": masses["WATER"], "calculated_mass_tolerance_da": 0.001}
-    row = {
-        "sample": "run",
-        "source": "appended",
-        "spectrum": "run.7.7.2",
-        "search_arm": "uhgp90",
-        "native_scan": 7,
-        "charge": 2,
-        "norm": sequence,
-        "sequence": sequence,
-        "mods": "",
-        "mod_sites": "",
-        "pattern": "PEP(TIDEK)",
-        "bond_mask": [True, True, True, False, False, False, False],
-        "interval_sequences": ["P", "E", "P", "TIDEK"],
-        "interval_mass_units": [*residue_masses[:3], sum(residue_masses[3:])],
-        "observed_neutral_mass": 950.0,
-        "calculated_neutral_mass": (sum(residue_masses) + masses["WATER"]) / MASS_UNITS_PER_DA,
-    }
-    return row, profile
-
-
-@pytest.mark.parametrize("fault", [None, "owner", "boundaries", "mass"])
-def test_evidence_contract_retains_exact_native_owner_boundaries_and_mass(evidence_row, fault):
-    row, profile = copy.deepcopy(evidence_row)
-    if fault == "owner":
-        row["native_scan"] = 8
-    elif fault == "boundaries":
-        row["interval_sequences"] = ["PEP", "T", "I", "DEK"]
-    elif fault == "mass":
-        row["interval_mass_units"][-1] += 2_000_000
-    if fault is None:
-        contract.validate_evidence_row(row, "run", profile)
-    else:
-        with pytest.raises(ValueError):
-            contract.validate_evidence_row(row, "run", profile)
 
 
 @pytest.fixture
@@ -74,7 +28,7 @@ def taxonomy_preparation(tmp_path):
 
 
 def test_taxonomy_contract_keeps_merged_known_lca_and_invalid_taxids_distinct(taxonomy_preparation):
-    taxonomy, merged, deleted = contract._taxonomy_sources(taxonomy_preparation)
+    taxonomy, merged, deleted = contract.taxonomy_sources(taxonomy_preparation)
     assert taxonomy.lineage(merged[111]) == (1, 2, 10, 11)
     assert deleted == {222}
     assert taxonomy.lineage(999) is None
@@ -85,7 +39,7 @@ def test_taxonomy_contract_keeps_merged_known_lca_and_invalid_taxids_distinct(ta
 
 def test_rank_table_never_promotes_incomplete_known_lca_to_species(taxonomy_preparation):
     table = pd.DataFrame({"norm": ["COMPLETE", "INCOMPLETE"], "taxid": [11, 0], "taxonomy_incomplete": [False, True]})
-    result = tables._rank_annotations(table, taxonomy_preparation).set_index("norm")
+    result = tables.rank_annotations(table, taxonomy_preparation).set_index("norm")
     assert result.loc["COMPLETE", "species"] == "Taxon 11"
     assert result.loc["COMPLETE", "phylum_taxid"] == 10
     assert result.loc["INCOMPLETE", "source_group"] == "unresolved"
@@ -96,17 +50,12 @@ def test_measured_annotation_retains_each_peptidoform_on_one_native_scan():
     sequences = ["PEPTIDEK", "MACKRKR"]
     inputs = []
     for sequence in sequences:
-        masses = [
-            evidence.RESIDUE_MASS_UNITS[aa]
-            + (evidence.MODIFICATION_MASS_UNITS[evidence.CARBAMIDOMETHYL_MODIFICATION] if aa == "C" else 0)
-            for aa in sequence
-        ]
-        neutral = (sum(masses) + evidence.WATER_MASS_UNITS) / MASS_UNITS_PER_DA
+        neutral = 1000.0
         inputs.append(
             {
                 "sample": "run",
                 "source": "appended",
-                "search_arm": "uhgp90",
+                "search_reference": "uhgp90",
                 "native_scan": 7,
                 "spectrum": "run.7.7.2",
                 "sequence": sequence,
@@ -120,7 +69,7 @@ def test_measured_annotation_retains_each_peptidoform_on_one_native_scan():
                 "protein_start": "1",
             }
         )
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATION_MASS_UNITS), 0.0001, {})
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     translated = list(evidence.translate_batch(inputs, translator))
     frame = pd.DataFrame(translated).assign(nAA=lambda value: value.sequence.str.len())
     fragments = ["b_z1", "y_z1"]
@@ -146,7 +95,7 @@ def test_measured_annotation_retains_each_peptidoform_on_one_native_scan():
     assert peaks == len(measured)
     by_sequence = {row["sequence"]: row for row in records}
     assert set(by_sequence) == set(sequences)
-    assert all(all(row["bond_mask"]) for row in records)
+    assert {row["pattern"] for row in records} == set(sequences)
     assert by_sequence["MACKRKR"]["mods"] == evidence.CARBAMIDOMETHYL_MODIFICATION
     assert by_sequence["MACKRKR"]["mod_sites"] == "3"
 

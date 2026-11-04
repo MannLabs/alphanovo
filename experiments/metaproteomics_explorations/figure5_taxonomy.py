@@ -24,16 +24,16 @@ import typer
 from alphabase.peptide.fragment import get_charged_frag_types
 from loguru import logger
 
-from alphanovo.utils import peptides, relations
+from alphanovo.utils import peptides
 from alphanovo.utils.entrapment import passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
-from experiments.metaproteomics_explorations import mapping_contract
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import package_mapping_figures as figure_data
 from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
-from experiments.metaproteomics_explorations import package_mapping_reduce_concurrent as reducer
-from experiments.metaproteomics_explorations import package_mapping_shared as shared
+from experiments.metaproteomics_explorations import package_mapping_reduce as reducer
+from experiments.metaproteomics_explorations import package_mapping_scan as scanner
+from experiments.metaproteomics_explorations import relations
 from experiments.metaproteomics_explorations.mapping_contract import ACCEPTANCE
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
@@ -80,9 +80,9 @@ def _root(run_root: Path, output: Path | None) -> Path:
 
 def _reporting(run_root: Path) -> tuple[dict, dict]:
     prepared_path = run_root / "PREPARED.json"
-    prepared = mapping_contract.read_json(prepared_path)
+    prepared = relations.read_json(prepared_path)
     completion_path = run_root / "reporting/summary/COMPLETE.json"
-    completion = mapping_contract.read_json(completion_path)
+    completion = relations.read_json(completion_path)
     searches = [search for search in prepared["searches"] if search["name"] == "pooled_augmented"]
     if len(searches) != 1:
         raise ValueError("Figure 5 taxonomy requires exactly one pooled augmented search")
@@ -91,7 +91,7 @@ def _reporting(run_root: Path) -> tuple[dict, dict]:
 
 def _raw_references(inputs: Path, search: dict) -> tuple[dict, str]:
     identity = str(inputs)
-    raw = mapping_contract.read_json(Path(identity))
+    raw = relations.read_json(Path(identity))
     samples = [row["sample"] for row in raw["runs"]]
     if len(samples) != len(set(samples)) or set(search["run_stems"]) != set(samples):
         raise ValueError("Pooled taxonomy does not cover the complete raw acquisition cohort")
@@ -114,12 +114,12 @@ def _raw_references(inputs: Path, search: dict) -> tuple[dict, str]:
     }, identity
 
 
-def _annotation_profile(settings: dict, output: Path) -> tuple[dict, dict]:
+def _annotation_profile(output: Path) -> tuple[list[str], dict]:
     fragment_types = get_charged_frag_types(
         ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"], 2
     )
     configuration = output / "ANNOTATION.json"
-    mapping_contract.write_json(
+    relations.write_json(
         configuration,
         {
             "schema": "anchor_annotation_configuration",
@@ -127,10 +127,7 @@ def _annotation_profile(settings: dict, output: Path) -> tuple[dict, dict]:
             "derivation": "Existing prediction-export annotation policy: full a/x/b/y/c/z and neutral-loss series, charges one and two.",
         },
     )
-    effective = {key: value for key, value in settings.items() if key not in {"database_name", "num_threads"}}
-    profile = evidence.make_profile(effective, fragment_types)
-    mapping_contract.validate_profile(profile, mapping_contract.mass_profile())
-    return profile, {"fragment_configuration": str(configuration)}
+    return fragment_types, {"fragment_configuration": str(configuration)}
 
 
 def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, str, dict]:
@@ -173,16 +170,16 @@ def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, s
     return source, norm, values
 
 
-def _stream_observations(  # noqa: PLR0913 -- explicit cohort, source ownership and memory allocation
-    record: str, runs: list[str], mzml: dict[str, str], output: Path, search_name: str, *, memory_bytes: int
+def _stream_observations(
+    record: str, runs: list[str], mzml: dict[str, str], output: Path, search_name: str
 ) -> tuple[dict, dict]:
     output.mkdir()
     run_set = set(runs)
-    per_run = {run: pooled._new_counts() for run in runs}
-    cohort = pooled._new_counts()
+    per_run = {run: pooled.new_counts() for run in runs}
+    cohort = pooled.new_counts()
     columns = sorted(evidence.PSM_COLUMNS | {"Probability", "Mapped Proteins"})
     census_schema = pa.schema([("run", pa.string()), ("spectrum", pa.string())])
-    with TemporaryDirectory(prefix="taxonomy-spectrum-census-") as scratch:
+    with TemporaryDirectory(prefix=".taxonomy-spectrum-census-", dir=output.parent) as scratch:
         with ExitStack() as stack:
             census = stack.enter_context(pq.ParquetWriter(Path(scratch) / "spectrum_census.parquet", census_schema))
             writers = {}
@@ -205,14 +202,11 @@ def _stream_observations(  # noqa: PLR0913 -- explicit cohort, source ownership 
                         counts[source]["accepted"] += 1
                         counts[source]["members"].add(norm)
                 census.write_table(pa.Table.from_pylist(census_rows, schema=census_schema))
-        census = relations.read_table(
-            Path(scratch) / "spectrum_census.parquet",
-            memory_bytes=memory_bytes,
-        )
+        census = relations.read_table(Path(scratch) / "spectrum_census.parquet")
         if len(census.group_by(census_schema.names).aggregate([])) != len(census):
             raise ValueError("Pooled taxonomy has duplicate accepted spectrum owners")
         for run in runs:
-            relations._publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
+            relations.publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
     return per_run, cohort
 
 
@@ -221,7 +215,6 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     output: Path | None = None,
     *,
     inputs: Path,
-    memory_gb: int,
     workers: int = 48,
     batch_size: int = 256,
     progress_seconds: float = 60,
@@ -237,11 +230,9 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     inputs : Path
         JSON listing acquisitions, protein FASTAs and taxonomy files.
     workers : int
-        Number of allocated physical CPUs for spectrum annotation.
+        Number of spectrum annotation processes.
     batch_size : int
         Maximum peptide-spectrum matches annotated together.
-    memory_gb : int
-        Memory budget for sorting peptide queries and their spectrum links.
     progress_seconds : float
         Time between progress messages.
 
@@ -253,10 +244,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     """
     if batch_size < 1:
         raise ValueError("Annotation batch_size must be positive")
-    if memory_gb < 1:
-        raise ValueError("memory_gb must be positive")
     started = time.perf_counter()
-    cpus = pooled._physical_cpus(workers)
     output = _root(run_root, output)
     output.mkdir(parents=True, exist_ok=True)
     configure_logging(output / "prepare.log")
@@ -271,65 +259,53 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     if set(mzml) != set(runs):
         raise ValueError("Frozen raw acquisitions do not cover the pooled cohort exactly")
 
-    parameters = Path(search["parameters"])
-    settings = evidence.read_settings(parameters)
-    evidence._validate_effective_settings(settings, parameters)
-    profile, annotation_binding = _annotation_profile(settings, output)
+    fragment_types, annotation_binding = _annotation_profile(output)
     per_run, cohort = _stream_observations(
         reporting["outputs"]["pooled_observations"],
         runs,
         mzml,
         output / "accepted_by_run",
         search["name"],
-        memory_bytes=memory_gb * 1024**3,
     )
-    assignment = pooled._assignment("AN+", "uhgp90", cohort)
+    assignment = pooled.assignment("AN+", "uhgp90", cohort)
     population = {
         "kind": "anplus_identifications",
-        "search_arm": "uhgp90",
+        "search_reference": "uhgp90",
         "peptide_count": assignment["distinct_normalized_sequences"],
         "accepted_psms": assignment["accepted_spectra"],
         "catalogue_psms": assignment["basis_spectra"],
         "appended_psms": assignment["appended_spectra"],
     }
-    membership_identity, query_identity = pooled._write_memberships(output, runs, per_run, cohort)
+    membership_identity, query_identity = pooled.write_memberships(output, runs, per_run, cohort)
     reporting_identity = str(run_root / "reporting/summary/COMPLETE.json")
     search_bindings = {
         "anplus_workflow": search["inputs"]["fragpipe_workflow"],
         "anplus_fragger_params": search["parameters"],
         "anplus_completion": reporting["inputs"]["search_reports"]["pooled_augmented"],
         "anplus_configuration": search["config"],
-        "effective_settings": profile["search_settings"],
         "annotation": annotation_binding,
     }
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
         os.environ[name] = "1"
-    results = pooled._annotate_all(
+    results = pooled.annotate_all(
         output,
         runs,
         per_run,
         population,
         output / "accepted_by_run",
         mzml,
-        profile,
+        fragment_types,
         search_bindings,
         workers,
-        cpus,
         batch_size,
         progress_seconds,
-        fragment_configuration=Path(annotation_binding["fragment_configuration"]),
     )
-    graph_files, prepared_population, forms, query_counts = pooled._build_graph(
-        preparation_directory,
-        results,
-        profile,
-        population,
-        progress_seconds,
-        memory_gb=memory_gb,
+    graph_files, prepared_population, forms, query_counts = pooled.build_graph(
+        preparation_directory, results, population, progress_seconds
     )
 
     inputs_path = output / "INPUTS.json"
-    mapping_contract.write_json(
+    relations.write_json(
         inputs_path,
         {
             "schema": "figure5_intact_taxonomy_inputs",
@@ -343,7 +319,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
             "raw_inputs": input_identity,
             "pooled_cohort": reporting["outputs"]["pooled_cohort"],
             "pooled_observations": reporting["outputs"]["pooled_observations"],
-            "run_memberships": pooled._run_memberships(per_run),
+            "run_memberships": pooled.run_memberships(per_run),
             "run_evidence": {
                 item["sample"]: {"evidence": item["evidence"], "sidecar": item["sidecar"]} for item in results
             },
@@ -368,7 +344,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         "forms": forms,
         "elapsed_seconds": time.perf_counter() - started,
     }
-    mapping_contract.write_json(preparation_directory / "PREPARATION.json", manifest)
+    relations.write_json(preparation_directory / "PREPARATION.json", manifest)
     logger.info(
         "Prepared {} accepted observations and {} normalized peptides",
         population["accepted_psms"],
@@ -377,13 +353,11 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
     return manifest
 
 
-def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive scan resource controls
+def map_queries(
     run_root: Path,
     output: Path | None = None,
     *,
     workers: int = 32,
-    memory_gb: int,
-    partitions: int = 2560,
     chunk_residues: int = 67108864,
     progress_seconds: float = 60,
 ) -> dict:
@@ -397,12 +371,8 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
         Taxonomy directory; None uses ``run_root / "taxonomy"``.
     workers : int
         Number of allocated CPU workers.
-    memory_gb : int
-        Total memory budget for peptide queries, protein chunks and matches.
-    partitions : int
-        Maximum number of whole-protein file ranges per reference.
     chunk_residues : int
-        Target protein residues per in-memory chunk; reduced to fit memory.
+        Protein residues matched together in one chunk.
     progress_seconds : float
         Time between progress messages.
 
@@ -413,12 +383,10 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
     """
     output = _root(run_root, output)
 
-    result = shared.scan(
+    result = scanner.scan(
         output / "preparation",
         output / "scan",
         workers,
-        memory_gb,
-        partitions=partitions,
         chunk_residues=chunk_residues,
         progress_seconds=progress_seconds,
     )
@@ -428,7 +396,7 @@ def map_queries(  # noqa: PLR0913 -- explicit stage destination and exhaustive s
 
 
 def _food_counts(data: Path, food_catalogue: Path) -> dict:
-    catalogue = mapping_contract.read_json(food_catalogue)
+    catalogue = relations.read_json(food_catalogue)
     frozen_identity = catalogue["outputs"]["food_catalogue.csv"]
     frozen = pd.read_csv(frozen_identity)
     species = pd.read_csv(data / "fig5_species_contributions.csv")
@@ -459,7 +427,6 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
     *,
     scratch_root: Path,
     threads: int = 32,
-    memory_gb: int = 192,
     progress_seconds: float = 60,
     food_catalogue: Path,
 ) -> dict:
@@ -475,8 +442,6 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         Directory for temporary sorting files.
     threads : int
         Number of processing threads.
-    memory_gb : int
-        Memory budget for combining matches and assigning taxa.
     progress_seconds : float
         Time between progress messages.
     food_catalogue : Path
@@ -494,7 +459,7 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         output / "preparation",
         output / "scan",
         output / "reduction",
-        {"memory_gb": memory_gb, "scratch_root": scratch_root, "threads": threads},
+        {"scratch_root": scratch_root, "threads": threads},
         progress_seconds=progress_seconds,
     )
     data = output / "data"
@@ -519,7 +484,7 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         },
         "outputs": {label: str(data / name) for label, name in OUTPUTS.items()},
     }
-    mapping_contract.write_json(output / "COMPLETE.json", record)
+    relations.write_json(output / "COMPLETE.json", record)
     return record
 
 
@@ -528,7 +493,6 @@ def prepare_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation cont
     run_root: Path = typer.Option(..., exists=True),
     output: Path | None = None,
     inputs: Path = typer.Option(..., exists=True, dir_okay=False),
-    memory_gb: int = typer.Option(..., min=1),
     workers: int = 48,
     batch_size: int = 256,
     progress_seconds: float = 60,
@@ -538,7 +502,6 @@ def prepare_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation cont
         run_root,
         output,
         inputs=inputs,
-        memory_gb=memory_gb,
         workers=workers,
         batch_size=batch_size,
         progress_seconds=progress_seconds,
@@ -546,12 +509,10 @@ def prepare_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation cont
 
 
 @app.command("map")
-def map_command(  # noqa: PLR0913 -- explicit CLI destination and exhaustive scan resource controls
+def map_command(
     run_root: Path = typer.Option(..., exists=True),
     output: Path | None = None,
     workers: int = 32,
-    memory_gb: int = typer.Option(..., min=1),
-    partitions: int = 2560,
     chunk_residues: int = 67108864,
     progress_seconds: float = 60,
 ) -> None:
@@ -560,8 +521,6 @@ def map_command(  # noqa: PLR0913 -- explicit CLI destination and exhaustive sca
         run_root,
         output,
         workers=workers,
-        memory_gb=memory_gb,
-        partitions=partitions,
         chunk_residues=chunk_residues,
         progress_seconds=progress_seconds,
     )
@@ -573,7 +532,6 @@ def reduce_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation contr
     output: Path | None = None,
     scratch_root: Path = typer.Option(...),
     threads: int = 32,
-    memory_gb: int = 192,
     progress_seconds: float = 60,
     food_catalogue: Path = typer.Option(..., exists=True, dir_okay=False),
 ) -> None:
@@ -583,7 +541,6 @@ def reduce_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation contr
         output,
         scratch_root=scratch_root,
         threads=threads,
-        memory_gb=memory_gb,
         progress_seconds=progress_seconds,
         food_catalogue=food_catalogue,
     )

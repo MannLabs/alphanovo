@@ -9,13 +9,13 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 
-from experiments.metaproteomics_explorations.isobaric_taxonomy import _common_ancestor
-from experiments.metaproteomics_explorations.mapping_contract import _taxonomy_sources
+from experiments.metaproteomics_explorations.isobaric_taxonomy import common_ancestor
+from experiments.metaproteomics_explorations.mapping_contract import taxonomy_sources
 from experiments.metaproteomics_explorations.taxonomy_summary import TaxonomySummary
 
 
 def _scalar_oracle(preparation: dict) -> Callable[[Iterable[int]], dict]:
-    taxonomy, aliases, deleted = _taxonomy_sources(preparation)
+    taxonomy, aliases, deleted = taxonomy_sources(preparation)
     lineage = lru_cache(maxsize=131072)(taxonomy.lineage)
 
     @lru_cache(maxsize=131072)
@@ -45,7 +45,7 @@ def _scalar_oracle(preparation: dict) -> Callable[[Iterable[int]], dict]:
                 invalid.append({"raw_taxid": raw, "reason": reason})
                 continue
             resolved.add(taxid)
-            known_lca = taxid if not known_lca else _common_ancestor(lineage(known_lca), lineage(taxid))
+            known_lca = taxid if not known_lca else common_ancestor(lineage(known_lca), lineage(taxid))
         return {
             "raw_taxids": sorted(raw_taxids),
             "resolved_taxids": sorted(resolved),
@@ -134,7 +134,7 @@ def test_all_clade_alias_and_invalid_combinations_match_scalar_oracle(
 ):
     oracle = _scalar_oracle(taxonomy_preparation)
     selected = [1, 2, 10, 11, 12, 21, 42, 111, 40, 90, 99]
-    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path, 1024**2) as summary:
+    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path) as summary:
         for count in range(5):
             for group in combinations(selected, count):
                 _assert_oracle(summary, oracle, list(group))
@@ -148,12 +148,12 @@ def test_all_clade_alias_and_invalid_combinations_match_scalar_oracle(
 def test_summary_preserves_cross_batch_counts_and_wide_resolved_taxids(
     taxonomy_preparation, taxonomy_evidence, tmp_path, raw, batch_size
 ):
-    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path, 1024**2) as summary:
+    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path) as summary:
         _assert_oracle(summary, _scalar_oracle(taxonomy_preparation), raw, batch_size)
 
 
 def test_positive_human_ancestry_survives_mixed_and_invalid_hits(taxonomy_preparation, taxonomy_evidence, tmp_path):
-    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path, 1024**2) as summary:
+    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path) as summary:
         raw = pa.array([9606, 63221, 19606, 11, 999], type=pa.int64())
         assert summary.human_hits(raw).to_pylist() == [True, True, True, False, False]
         assert _assessment(summary, [9606, 11], 2)["known_hit_lca"] == 1
@@ -163,7 +163,7 @@ def test_positive_human_ancestry_survives_mixed_and_invalid_hits(taxonomy_prepar
 def test_empty_taxa_and_mapping_lifetime(taxonomy_preparation, tmp_path):
     path = tmp_path / "empty.parquet"
     pq.write_table(pa.table({"taxid": pa.array([], type=pa.int64())}), path)
-    with TaxonomySummary(taxonomy_preparation, [path], tmp_path, 1024**2) as summary:
+    with TaxonomySummary(taxonomy_preparation, [path], tmp_path) as summary:
         work = summary.work
         assert work.is_dir()
         _assert_oracle(summary, _scalar_oracle(taxonomy_preparation), [])
@@ -179,12 +179,12 @@ def test_malformed_evidence_rejects_and_cleans_private_state(taxonomy_preparatio
     path = tmp_path / "malformed.parquet"
     pq.write_table(pa.table({"taxid": values}), path)
     with pytest.raises(ValueError, match="non-null int64"):
-        TaxonomySummary(taxonomy_preparation, [path], tmp_path, 1024**2)
+        TaxonomySummary(taxonomy_preparation, [path], tmp_path)
     assert not list(tmp_path.glob("taxonomy-summary-*"))
 
 
 def test_rank_lookup_requires_bound_ids_and_exact_counts(taxonomy_preparation, taxonomy_evidence, tmp_path):
-    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path, 1024**2) as summary:
+    with TaxonomySummary(taxonomy_preparation, [taxonomy_evidence], tmp_path) as summary:
         with pytest.raises(ValueError, match="outside the bound"):
             summary.ranks(pa.array([123456], type=pa.int64()))
         for raw in ([-(2**63)], [2**63 - 1]):
@@ -193,5 +193,3 @@ def test_rank_lookup_requires_bound_ids_and_exact_counts(taxonomy_preparation, t
             summary.assessment(None, None, 2, 1)
         with pytest.raises(ValueError, match="rank bounds"):
             summary.assessment(None, None, 0, 1)
-        with pytest.raises(MemoryError, match="lookup memory budget"):
-            summary.ranks(pa.array([11] * 65536, type=pa.int64()))

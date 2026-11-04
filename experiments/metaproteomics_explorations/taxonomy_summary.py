@@ -1,9 +1,8 @@
-"""Exact bounded summaries of distinct raw TaxID evidence."""
+"""Exact summaries of distinct raw TaxID evidence."""
 
 import struct
-import sys
-from collections import OrderedDict
 from collections.abc import Iterator
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Self
@@ -12,37 +11,12 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from alphanovo.utils import relations
-from experiments.metaproteomics_explorations.isobaric_taxonomy import Taxonomy, _common_ancestor
-from experiments.metaproteomics_explorations.mapping_contract import _taxonomy_sources
+from experiments.metaproteomics_explorations import relations
+from experiments.metaproteomics_explorations.isobaric_taxonomy import LINEAGE_CACHE_SIZE_TAXA, common_ancestor
+from experiments.metaproteomics_explorations.mapping_contract import taxonomy_sources
 
 RAW_SCHEMA = pa.schema([("raw_taxid", pa.int64())])
 RANK_SCHEMA = pa.schema([("raw_taxid", pa.int64()), ("rank", pa.int64()), ("human_hit", pa.bool_())])
-
-
-class _Lineages:
-    def __init__(self, taxonomy: Taxonomy, budget: int) -> None:
-        self.taxonomy = taxonomy
-        self.budget = budget
-        self.size = 0
-        self.cached = OrderedDict()
-
-    def __call__(self, taxid: int) -> tuple[int, ...] | None:
-        if taxid in self.cached:
-            path, _ = self.cached[taxid]
-            self.cached.move_to_end(taxid)
-            return path
-        path = self.taxonomy.lineage(taxid)
-        size = 256 + sys.getsizeof(taxid) + sys.getsizeof(path)
-        if path is not None:
-            size += sum(sys.getsizeof(value) for value in path)
-        if size <= self.budget:
-            while self.cached and self.size + size > self.budget:
-                _, (_, removed) = self.cached.popitem(last=False)
-                self.size -= removed
-            self.cached[taxid] = (path, size)
-            self.size += size
-        return path
 
 
 class TaxonomySummary:
@@ -56,9 +30,6 @@ class TaxonomySummary:
         Match files with an integer taxonomic identifier in the ``taxid`` column.
     directory : pathlib.Path
         Parent of private temporary processing storage.
-    memory_bytes : int
-        Memory limit for sorting and caching taxonomic ancestry. The taxonomy
-        itself is loaded once.
 
     Notes
     -----
@@ -68,18 +39,15 @@ class TaxonomySummary:
     union of overlapping intermediate summaries cannot sum those counts.
     """
 
-    def __init__(self, preparation: dict, taxa_paths: list[Path], directory: Path, memory_bytes: int) -> None:
-        if memory_bytes < 1024:
-            raise ValueError("Taxonomy summary memory budget is too small")
-        self.memory_bytes = memory_bytes
+    def __init__(self, preparation: dict, taxa_paths: list[Path], directory: Path) -> None:
         self.temporary = TemporaryDirectory(prefix="taxonomy-summary-", dir=directory)
         self.work = Path(self.temporary.name)
         self._maps = []
         self._taxonomy_loaded = False
         self.closed = False
         try:
-            self.taxonomy, aliases, deleted = _taxonomy_sources(preparation)
-            self.lineage = _Lineages(self.taxonomy, memory_bytes // 16)
+            self.taxonomy, aliases, deleted = taxonomy_sources(preparation)
+            self.lineage = lru_cache(maxsize=LINEAGE_CACHE_SIZE_TAXA)(self.taxonomy.lineage)
             self._taxonomy_loaded = True
             self.path_width = max(8, (max(self.taxonomy.parent, default=1).bit_length() + 7) // 8)
             self.path_schema = pa.schema(
@@ -108,7 +76,7 @@ class TaxonomySummary:
                 mapping._mmap.close()
             self._maps.clear()
             if self._taxonomy_loaded:
-                self.lineage.cached.clear()
+                self.lineage.cache_clear()
                 self.taxonomy.parent.clear()
                 self.taxonomy.name.clear()
                 self.taxonomy.rank.clear()
@@ -140,21 +108,16 @@ class TaxonomySummary:
             yield pa.RecordBatch.from_arrays([pc.unique(values)], schema=RAW_SCHEMA)
 
     def _resolved_batches(self, path: Path, aliases: dict[int, int], deleted: set[int]) -> Iterator[pa.RecordBatch]:
-        pending, size = [], 0
-        budget = self.memory_bytes // 8
+        pending = []
         self.valid_count = 0
         for batch in relations.scan_batches(path):
             for value in batch.column(0).to_numpy(zero_copy_only=True):
                 raw = int(value)
                 taxid, lineage = self._resolved(raw, aliases, deleted)
                 encoded = self._encode(lineage) if lineage is not None else None
-                row_size = 320 + (len(encoded) if encoded is not None else 0)
-                if row_size > budget:
-                    raise MemoryError("A taxonomy lineage exceeds the summary memory budget")
-                if pending and (size + row_size > budget or len(pending) >= 65536):
+                if len(pending) >= relations.ROW_GROUP_ROWS:
                     yield pa.RecordBatch.from_pylist(pending, schema=self.path_schema)
                     pending.clear()
-                    size = 0
                 pending.append(
                     {
                         "raw_taxid": raw,
@@ -163,7 +126,6 @@ class TaxonomySummary:
                         "human_hit": lineage is not None and 9606 in lineage,
                     }
                 )
-                size += row_size
                 self.valid_count += lineage is not None
         if pending:
             yield pa.RecordBatch.from_pylist(pending, schema=self.path_schema)
@@ -196,13 +158,12 @@ class TaxonomySummary:
             RAW_SCHEMA,
             ("raw_taxid",),
             self.work / "raw.parquet",
-            memory_bytes=self.memory_bytes,
             unique=True,
         )
         resolved = self.work / "resolved.parquet"
         relations.write_batches(resolved, self.path_schema, self._resolved_batches(raw.paths[0], aliases, deleted))
         ordered = self.work / "ordered.parquet"
-        relations.sort_files(resolved, ordered, ("path", "raw_taxid"), memory_bytes=self.memory_bytes)
+        relations.sort_files(resolved, ordered, ("path", "raw_taxid"))
         canonical_path = self.work / "canonical.npy"
         canonical = np.lib.format.open_memmap(
             canonical_path, mode="w+", dtype=f"V{self.path_width}", shape=(self.valid_count,)
@@ -214,7 +175,7 @@ class TaxonomySummary:
         finally:
             canonical._mmap.close()
         ranks = self.work / "ranks.parquet"
-        relations.sort_files(numbered, ranks, ("raw_taxid",), memory_bytes=self.memory_bytes)
+        relations.sort_files(numbered, ranks, ("raw_taxid",))
         rank_path, key_path, human_path = self.work / "ranks.npy", self.work / "keys.npy", self.work / "human.npy"
         mappings = []
         try:
@@ -243,7 +204,7 @@ class TaxonomySummary:
             path.unlink()
 
     def ranks(self, raw_taxids: pa.Array) -> pa.Array:
-        """Return nullable lineage ranks for a bounded raw TaxID batch.
+        """Return nullable lineage ranks for a raw TaxID batch.
 
         Parameters
         ----------
@@ -254,14 +215,12 @@ class TaxonomySummary:
         -------
         pyarrow.Array
             Int64 lineage ranks, with NULL for unresolved taxonomy. An unseen
-            raw ID or exhausted batch budget raises instead of claiming absence.
+            raw ID raises instead of claiming absence.
         """
         if self.closed:
             raise ValueError("Taxonomy summary is closed")
         if raw_taxids.type != pa.int64() or raw_taxids.null_count:
             raise ValueError("Taxonomy evidence requires non-null int64 raw TaxIDs")
-        if len(raw_taxids) * 32 > self.memory_bytes // 4:
-            raise MemoryError("Taxonomy rank batch exceeds the configured lookup memory budget")
         values = raw_taxids.to_numpy(zero_copy_only=True)
         if not len(values):
             return pa.array([], type=pa.int64())
@@ -328,7 +287,7 @@ class TaxonomySummary:
             upper = self.lineage(int.from_bytes(self._canonical[max_rank].tobytes(), "big"))
             if lower is None or upper is None:
                 raise ValueError("A previously valid taxonomy lineage changed")
-            known_lca = _common_ancestor(lower, upper)
+            known_lca = common_ancestor(lower, upper)
         return {
             "known_hit_lca": known_lca,
             "known_hit_name": self.taxonomy.name.get(known_lca) if known_lca is not None else None,

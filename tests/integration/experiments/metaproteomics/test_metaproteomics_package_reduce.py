@@ -1,5 +1,3 @@
-import copy
-import os
 from functools import partial
 from pathlib import Path
 
@@ -9,21 +7,14 @@ import pytest
 
 from experiments.metaproteomics_explorations import package_mapping_queries as query_io
 from experiments.metaproteomics_explorations import package_mapping_reduce as reducer
-from experiments.metaproteomics_explorations import package_mapping_reduce_concurrent as concurrent_reducer
-from experiments.metaproteomics_explorations.mapping_contract import read_json, write_json
 from experiments.metaproteomics_explorations.package_mapping_queries import POLICY, SEQUENCE_MATCHING_RELATION
 from experiments.metaproteomics_explorations.package_mapping_scan import HIT_SCHEMA, query_coverage
+from experiments.metaproteomics_explorations.relations import read_json, write_json
 
 
-@pytest.fixture(params=["serial", "concurrent"])
-def run_reduction(request, tmp_path):
-    if request.param == "serial":
-        return partial(reducer.reduce, resources={"memory_gb": 1, "threads": 1, "scratch_root": None})
-    if len(os.sched_getaffinity(0)) < 2 or int(os.environ.get("SLURM_CPUS_PER_TASK", "2")) < 2:
-        pytest.skip("Concurrent reduction requires two allocated logical CPUs")
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    return partial(concurrent_reducer.reduce, resources={"memory_gb": 1, "threads": 2, "scratch_root": scratch})
+@pytest.fixture
+def run_reduction(tmp_path):
+    return partial(reducer.reduce, resources={"threads": 1, "scratch_root": tmp_path / "scratch"})
 
 
 def _hit(query_id, taxid, record, reference="uniref100"):
@@ -184,21 +175,7 @@ def _fixture(root: Path, *, reverse=False):
                 hits = list(reversed(hits))
             path = scan / f"{reference}.{partition}.parquet"
             pq.write_table(pa.Table.from_pylist(hits, schema=HIT_SCHEMA), path)
-            size = Path(references[reference]).stat().st_size
-            count = partition_counts[reference]
-            shards.append(
-                {
-                    "reference": reference,
-                    "partition": partition,
-                    "output": str(path),
-                    "records": len(hits),
-                    "hit_count": len(hits),
-                    "queries_consumed": True,
-                    "chunks": int(bool(hits)),
-                    "query_visits": int(bool(hits)) * coverage["counts"]["searchable"],
-                    "bytes": size * (partition + 1) // count - size * partition // count,
-                }
-            )
+            shards.append({"reference": reference, "partition": partition, "output": str(path)})
     if reverse:
         shards.reverse()
     manifest = {
@@ -206,16 +183,9 @@ def _fixture(root: Path, *, reverse=False):
         "scientific_model": SEQUENCE_MATCHING_RELATION,
         "policy": POLICY,
         "complete": True,
-        "execution_complete": True,
-        "queries_consumed": True,
         "preparation": str(prepared / "PREPARATION.json"),
         "references": references,
-        "scanned_references": list(reducer.REFERENCES),
-        "partitions": 2,
         "partition_counts": partition_counts,
-        "chunk_residues": 32,
-        "selected_partitions": [0, 1],
-        "queries": coverage["counts"],
         "query_coverage": coverage,
         "shards": shards,
     }
@@ -227,29 +197,22 @@ def _reduce_fixture(root, run_reduction, *, reverse=False):
     prepared, scan = _fixture(root, reverse=reverse)
     output = root / "result"
     report = run_reduction(prepared, scan, output)
-    owners = {row["owner_id"]: row for row in pq.read_table(output / "owner_outcomes.parquet").to_pylist()}
     peptides = {row["norm"]: row for row in pq.read_table(output / "peptide_maps.parquet").to_pylist()}
     memberships = pq.read_table(output / "memberships.parquet").to_pylist()
-    return report, owners, peptides, memberships
+    return report, peptides, memberships
 
 
 def test_bag_union_form_isolation_shared_variants_and_order_independence(tmp_path, run_reduction):
     first = _reduce_fixture(tmp_path / "forward", run_reduction)
     second = _reduce_fixture(tmp_path / "reverse", run_reduction, reverse=True)
-    report, owners, peptides, memberships = first
+    report, peptides, memberships = first
     assert first[1:] == second[1:]
-    assert set(owners) == set(range(1, 14))
     assert set(peptides) == {"AAA", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "VVV", "KKK"}
-    assert [owners[index]["all_hit_lca"] for index in (1, 2, 11)] == [11, 12, 11]
     assert peptides["AAA"]["all_hit_lca"] == 10
     assert peptides["AAA"]["owner_count"] == 3
     assert peptides["AAA"]["catalogue"]
     assert peptides["AAA"]["appended"]
-    assert owners[3]["status"] == "complete_no_hit"
-    assert owners[3]["all_hit_lca"] is None
-    assert owners[4]["all_hit_lca"] == 21
     assert peptides["CCC"]["all_hit_lca"] == 21
-    assert owners[9]["all_hit_lca"] == 21  # Same query also belongs to another norm's swap.
     assert peptides["VVV"]["all_hit_lca"] == 10  # Exact hit cannot suppress swap evidence.
     assert peptides["VVV"]["human_hit"]
     assert not peptides["VVV"]["host_crap_present"]  # Human representative is not a catalogue match.
@@ -261,7 +224,6 @@ def test_bag_union_form_isolation_shared_variants_and_order_independence(tmp_pat
         ("s1", "AAA", True, True),
         ("s2", "AAA", True, False),
     }
-    assert report["owners"] == 13
     assert report["peptides"] == 9
     assert report["complete"]
     assert report["execution_complete"]
@@ -272,7 +234,7 @@ def test_bag_union_form_isolation_shared_variants_and_order_independence(tmp_pat
 
 
 def test_taxonomy_and_search_completeness_are_independent_of_positive_hits(tmp_path, run_reduction):
-    report, owners, peptides, _ = _reduce_fixture(tmp_path, run_reduction)
+    report, peptides, _ = _reduce_fixture(tmp_path, run_reduction)
     invalid = peptides["GGG"]
     assert invalid["known_hit_lca"] == 11  # Merged ID resolves normally.
     assert invalid["invalid_taxid_count"] == 3  # Deleted, broken lineage, merge cycle; duplicate deletion counts once.
@@ -294,7 +256,6 @@ def test_taxonomy_and_search_completeness_are_independent_of_positive_hits(tmp_p
     assert not incomplete["uniref_search_complete"]
     assert not incomplete["uhgp_search_complete"]
     assert not incomplete["host_crap_search_complete"]
-    assert owners[10]["all_hit_lca"] == 11  # A complete observation is not contaminated by another owner's bag.
     assert peptides["EEE"]["status"] == "incomplete_search_no_known_hits"
     assert peptides["FFF"]["status"] == "complete_no_hit"
     assert peptides["FFF"]["search_complete"]
@@ -333,13 +294,6 @@ def test_taxonomy_summaries_cross_batches_and_union_duplicate_routes(tmp_path, m
         )
         path = Path(shard["output"])
         pq.write_table(pa.Table.from_pylist(rows, schema=HIT_SCHEMA), path, row_group_size=2)
-        shard.update(
-            output=str(path),
-            records=len(rows),
-            hit_count=len(rows),
-            chunks=int(bool(rows)),
-            query_visits=int(bool(rows)) * manifest["queries"]["searchable"],
-        )
     write_json(scan / "SCAN.json", manifest)
     original_batches = reducer.relations.scan_batches
 
@@ -350,19 +304,17 @@ def test_taxonomy_summaries_cross_batches_and_union_duplicate_routes(tmp_path, m
     monkeypatch.setattr(reducer.relations, "scan_batches", small_batches)
     output = tmp_path / "result"
     run_reduction(prepared, scan, output)
-    owner = next(row for row in pq.read_table(output / "owner_outcomes.parquet").to_pylist() if row["owner_id"] == 1)
-    peptide = next(row for row in pq.read_table(output / "peptide_maps.parquet").to_pylist() if row["norm"] == "AAA")
-    for row in (owner, peptide):
-        assert row["invalid_taxid_count"] == 3
-        assert row["known_hit_lca"] == (None if all_invalid else 11)
-        assert row["all_hit_lca"] is None
-        assert row["uniref_hit"]
-        assert not row["taxonomy_complete"]
-        assert row["search_complete"]
-        assert row["status"] == "incomplete_taxonomy"
+    row = next(row for row in pq.read_table(output / "peptide_maps.parquet").to_pylist() if row["norm"] == "AAA")
+    assert row["invalid_taxid_count"] == 3
+    assert row["known_hit_lca"] == (None if all_invalid else 11)
+    assert row["all_hit_lca"] is None
+    assert row["uniref_hit"]
+    assert not row["taxonomy_complete"]
+    assert row["search_complete"]
+    assert row["status"] == "incomplete_taxonomy"
 
 
-@pytest.mark.parametrize("failure", ["probe", "missing", "duplicate", "partial-queries"])
+@pytest.mark.parametrize("failure", ["probe", "missing"])
 def test_rejects_incomplete_reference_or_query_search(tmp_path, failure, run_reduction):
     prepared, scan = _fixture(tmp_path)
     manifest = read_json(scan / "SCAN.json")
@@ -370,10 +322,6 @@ def test_rejects_incomplete_reference_or_query_search(tmp_path, failure, run_red
         manifest["complete"] = False
     elif failure == "missing":
         manifest["shards"].pop()
-    elif failure == "duplicate":
-        manifest["shards"].append(copy.deepcopy(manifest["shards"][0]))
-    elif failure == "partial-queries":
-        manifest["shards"][0]["query_visits"] -= 1
     write_json(scan / "SCAN.json", manifest)
     with pytest.raises(ValueError):
         run_reduction(prepared, scan, tmp_path / "result")
@@ -387,27 +335,8 @@ def test_rejects_unknown_or_unsearchable_hit_queries(tmp_path, query_id, run_red
     shard = next(item for item in manifest["shards"] if item["reference"] == "uniref100")
     path = Path(shard["output"])
     pq.write_table(pa.Table.from_pylist([_hit(query_id, 11, "invalid")], schema=HIT_SCHEMA), path)
-    shard["output"] = str(path)
-    shard["hit_count"] = 1
     write_json(scan / "SCAN.json", manifest)
     with pytest.raises(ValueError, match="Unknown or unsearchable"):
-        run_reduction(prepared, scan, tmp_path / "result")
-    assert not (tmp_path / "result/REDUCTION.json").exists()
-
-
-@pytest.mark.parametrize(("field", "value"), [("header", ""), ("taxid", None), ("taxid", 0)])
-def test_rejects_invalid_protein_evidence_before_deduplication(tmp_path, run_reduction, field, value):
-    prepared, scan = _fixture(tmp_path)
-    manifest = read_json(scan / "SCAN.json")
-    shard = next(item for item in manifest["shards"] if item["reference"] == "uniref100")
-    path = Path(shard["output"])
-    valid = _hit(101, 11, "valid")
-    invalid = {**valid, field: value}
-    pq.write_table(pa.Table.from_pylist([valid, invalid], schema=HIT_SCHEMA), path)
-    shard["output"] = str(path)
-    shard["hit_count"] = 2
-    write_json(scan / "SCAN.json", manifest)
-    with pytest.raises(ValueError, match=r"provenance|TaxID"):
         run_reduction(prepared, scan, tmp_path / "result")
     assert not (tmp_path / "result/REDUCTION.json").exists()
 

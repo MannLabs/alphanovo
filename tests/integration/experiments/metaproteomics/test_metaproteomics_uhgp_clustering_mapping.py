@@ -74,6 +74,7 @@ def test_complete_reference_coordinates_and_eligibility(frozen_run: dict, worker
         baseline=frozen_run["baseline"],
         uhgp100=frozen_run["catalogue"],
         workers=workers,
+        partition_bytes=64,
     )
     output = frozen_run["root"] / "mapping"
     complete = json.loads((output / "COMPLETE.json").read_text())
