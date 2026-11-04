@@ -115,7 +115,7 @@ def species_evidence():
     )
     for rank in tables.isobaric_taxonomy.TAXONOMY_RANKS[:-1]:
         table[rank] = f"common {rank}"
-    table["catalogue_only"] = table["catalogue"] & ~table["appended"]
+    table["appended_only"] = table["appended"] & ~table["catalogue"]
     table["shared_assignments"] = table["catalogue"] & table["appended"]
     table["an_only_species"] = pd.Series(pd.NA, index=table.index, dtype="boolean")
     table["beyond_uhgp90"] = table["uniref_hit"] & ~table["uhgp90_hit"]
@@ -127,7 +127,7 @@ def test_species_counts_partition_peptides_and_do_not_claim_ambiguous_species(sp
     counts = tables.species_counts(annotated).set_index("species_taxid")
     assert counts.loc[
         11, ["catalogue_peptides", "appended_peptides", "shared_assignments_peptides", "total_peptides"]
-    ].tolist() == [1, 2, 1, 3]
+    ].tolist() == [2, 1, 1, 3]
     assert pd.isna(counts.loc[12, "an_only_detected"])
     assert counts.loc[12, "beyond_uhgp90_peptides"] == 1
     assert counts.loc[13, "species"] == counts.loc[12, "species"]

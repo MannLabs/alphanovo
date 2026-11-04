@@ -53,7 +53,11 @@ def _scalar_oracle(preparation: dict) -> Callable[[Iterable[int]], dict]:
             "taxonomy_complete": not invalid,
             "known_hit_lca": known_lca or None,
             "known_hit_name": taxonomy.name.get(known_lca),
-            "known_hit_rank": taxonomy.rank.get(known_lca, "root" if known_lca == 1 else None),
+            "known_hit_rank": None
+            if not known_lca
+            else "root"
+            if known_lca == 1
+            else taxonomy.rank.get(known_lca, "unranked"),
         }
 
     return attribution

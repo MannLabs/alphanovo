@@ -49,7 +49,7 @@ tools:
 
 validation:
   example:
-    observation_id: "pooled_augmented:20181231_QX7_PhGe_LC95_SA_WorkflowReplicates_1_190101200553:79445:2"
+    observation_id: "pooled_augmented:20181231_QX7_PhGe_LC95_SA_WorkflowReplicates_1_190101200553:79445"
     locus_id: '["DFYVSQQQK","MGYG000008498_01143",59602972,117,126,"MGYG000025434_00520"]'
     window_fragment: {series: y, number: 2, charge: 1}
 

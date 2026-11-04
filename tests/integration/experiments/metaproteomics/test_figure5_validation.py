@@ -52,20 +52,20 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
         retention_path = root / f"retention_{fold}.parquet"
         retention.to_parquet(retention_path, index=False)
         populations[fold] = {"retention": str(retention_path)}
-        for arm in ("standard", "augmented"):
-            name = f"crossfit_{fold}_{arm}"
+        for search in ("standard", "augmented"):
+            name = f"crossfit_{fold}_{search}"
             searches.append({"name": name, "run_stems": heldout})
             completion = run_root / f"searches/{name}/COMPLETE.json"
             _write_json(completion, {"status": "complete", "search_name": name, "run_stems": heldout})
             report_dir = run_root / "reporting/searches" / name
             report_dir.mkdir(parents=True)
-            protein = f"a|alphanovo_{fold}_observed" if arm == "augmented" else "reference"
+            protein = f"a|alphanovo_{fold}_observed" if search == "augmented" else "reference"
             row = {
-                "observation_id": f"{name}:{heldout[0]}:1:2",
+                "observation_id": f"{name}:{heldout[0]}:1",
                 "search_name": name,
                 "fold": fold,
-                "condition": "baseline" if arm == "standard" else "heldout_augmented",
-                "arm": arm,
+                "condition": "baseline" if search == "standard" else "heldout_augmented",
+                "search": search,
                 "run": heldout[0],
                 "scan": 1,
                 "charge": 2,
@@ -85,8 +85,8 @@ def _validation_workspace(root: Path, *, empty_search: str | None = None) -> dic
                 "accepted": True,
                 "peptide_report_member": False,
                 "ion_report_member": False,
-                "reference_assignment": arm == "standard",
-                "appended_assignment": arm == "augmented",
+                "reference_assignment": search == "standard",
+                "appended_assignment": search == "augmented",
                 "protein_ids": json.dumps([protein]),
                 "psm_raw": json.dumps({"Probability": "0.99", "Spectrum": f"{heldout[0]}.1.1.2"}),
             }
@@ -153,14 +153,14 @@ def test_prepare_validation_inputs_preserves_frozen_population_and_heldout_owner
         "PEPTLDEK",
     ]
     assert len(observations) == (0 if empty_search == "all" else 6 - int(empty_search is not None))
-    expected_searches = {f"crossfit_{fold}_{arm}" for fold in "ABC" for arm in ("standard", "augmented")} - (
+    expected_searches = {f"crossfit_{fold}_{search}" for fold in "ABC" for search in ("standard", "augmented")} - (
         {empty_search} if empty_search else set()
     )
     assert set(observations.search_name) == (set() if empty_search == "all" else expected_searches)
     assert observations.accepted.all()
     assert observations.observation_id.is_unique
     for row in observations.itertuples():
-        assert row.search_name == f"crossfit_{row.fold}_{row.arm}"
+        assert row.search_name == f"crossfit_{row.fold}_{row.search}"
         assert row.run in workspace["folds"][row.fold]["heldout"]
         assert row.run not in workspace["folds"][row.fold]["discovery"]
 
@@ -184,6 +184,25 @@ def test_recovery_counts_every_candidate_and_only_expanded_matches(tmp_path, emp
     recovery = pd.read_parquet(record["outputs"]["candidate_recovery"]).set_index("candidate_id")
     assert recovery.loc["B-observed", "recovered_runs"].tolist() == [workspace["folds"]["B"]["heldout"][0]]
     assert not recovery.loc["B-unobserved", "recovered"]
+
+
+@pytest.mark.parametrize(
+    ("observed", "search", "recovered"),
+    [
+        ("GGPEPGGK", "augmented", True),
+        ("NPEPGGK", "augmented", True),
+        ("NPEPNK", "augmented", False),
+        ("NPEPGGK", "standard", False),
+    ],
+)
+def test_recovery_accepts_one_mass_equivalent_replacement(observed, search, recovered):
+    candidates = pd.DataFrame({"fold": ["A"], "sequence": ["GGPEPGGK"]})
+    observations = pd.DataFrame(
+        {"fold": ["A"], "search": [search], "accepted": [True], "run": ["run1"], "normalized_sequence": [observed]}
+    )
+    result = validation.candidate_recovery(candidates, observations).iloc[0]
+    assert bool(result.recovered) is recovered
+    assert list(result.recovered_runs) == (["run1"] if recovered else [])
 
 
 def test_heldout_inputs_preserve_disjoint_eight_four_folds():

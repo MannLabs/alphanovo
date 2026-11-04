@@ -4,6 +4,8 @@ Accepted peptide-spectrum matches are read from the search reports and matched
 back to their original mzML spectra. Observed fragments mark which residue orders
 are resolved. The resulting peptide searches are matched against the configured
 protein FASTAs, then matching taxa are summarized by their shared ancestor.
+A peptide counts toward the reference when any of its accepted matches is
+credited to a reference protein, and toward AlphaNovo only otherwise.
 Outputs include per-peptide taxonomy, species peptide counts and food-species
 counts used by the figures.
 """
@@ -178,7 +180,7 @@ def _stream_observations(
     per_run = {run: pooled.new_counts() for run in runs}
     cohort = pooled.new_counts()
     columns = sorted(evidence.PSM_COLUMNS | {"Probability", "Mapped Proteins"})
-    census_schema = pa.schema([("run", pa.string()), ("spectrum", pa.string())])
+    census_schema = pa.schema([("run", pa.string()), ("scan", pa.int64())])
     with TemporaryDirectory(prefix=".taxonomy-spectrum-census-", dir=output.parent) as scratch:
         with ExitStack() as stack:
             census = stack.enter_context(pq.ParquetWriter(Path(scratch) / "spectrum_census.parquet", census_schema))
@@ -196,7 +198,7 @@ def _stream_observations(
                         continue
                     source, norm, values = _taxonomy_observation(row, run_set, mzml)
                     run = row["run"]
-                    census_rows.append({"run": run, "spectrum": row["spectrum"]})
+                    census_rows.append({"run": run, "scan": row["scan"]})
                     writers[run].writerow(values)
                     for counts in (per_run[run], cohort):
                         counts[source]["accepted"] += 1
@@ -204,7 +206,7 @@ def _stream_observations(
                 census.write_table(pa.Table.from_pylist(census_rows, schema=census_schema))
         census = relations.read_table(Path(scratch) / "spectrum_census.parquet")
         if len(census.group_by(census_schema.names).aggregate([])) != len(census):
-            raise ValueError("Pooled taxonomy has duplicate accepted spectrum owners")
+            raise ValueError("Pooled taxonomy has duplicate accepted scans")
         for run in runs:
             relations.publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
     return per_run, cohort
@@ -325,7 +327,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
             },
             "raw_acquisitions": mzml,
             "search_settings": search_bindings,
-            "membership_semantics": "AlphaNovo when every target protein is an appended entry; any AlphaNovo-credited observation takes normalized-peptide precedence within AN+.",
+            "membership_semantics": "AlphaNovo when every target protein is an appended entry; any reference-credited observation takes normalized-peptide precedence within AN+.",
         },
     )
     manifest = {
@@ -411,13 +413,13 @@ def _food_counts(data: Path, food_catalogue: Path) -> dict:
     for name in ("catalogue_peptides", "appended_peptides", "total_peptides"):
         counts[name] = counts[name].fillna(0).astype("int64")
     if not counts["total_peptides"].eq(counts["catalogue_peptides"] + counts["appended_peptides"]).all():
-        raise ValueError("Food peptide counts violate disjoint any-AN precedence")
+        raise ValueError("Food peptide counts violate disjoint reference precedence")
     counts[list(FOOD_COLUMNS)].to_csv(data / "food_counts.csv", index=False)
     shutil.copyfile(frozen_identity, data / "food_catalogue.csv")
     return {
         "catalogue": str(food_catalogue),
         "food_catalogue": frozen_identity,
-        "semantics": "Exact frozen reviewed species selection; fresh species-resolved normalized peptide counts with any AlphaNovo-credited precedence.",
+        "semantics": "Exact frozen reviewed species selection; fresh species-resolved normalized peptide counts with reference-credited precedence.",
     }
 
 

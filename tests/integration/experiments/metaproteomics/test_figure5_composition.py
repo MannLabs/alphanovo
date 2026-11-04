@@ -24,7 +24,7 @@ def test_genus_psm_composition_collapses_peptides_and_normalizes_assigned_counts
     if unassigned_run:
         frequencies.append(("d", "U", 2))
     rows = [
-        {"arm": "augmented", "run": run, "normalized_sequence": norm, "accepted": True, "target": True}
+        {"search": "augmented", "run": run, "normalized_sequence": norm, "accepted": True, "target": True}
         for run, norm, count in frequencies
         for _ in range(count)
     ]
@@ -34,7 +34,7 @@ def test_genus_psm_composition_collapses_peptides_and_normalizes_assigned_counts
     lca["status"] = ["complete_hit"] * 3 + ["complete_no_hit"]
     lca["owner_count"] = lca["norm"].map(frame["normalized_sequence"].value_counts())
     rows.append(
-        {"arm": "standard", "run": "ignored", "normalized_sequence": "ignored", "accepted": False, "target": False}
+        {"search": "standard", "run": "ignored", "normalized_sequence": "ignored", "accepted": False, "target": False}
     )
     observations = tmp_path / "observations.parquet"
     pd.DataFrame(rows).to_parquet(observations, row_group_size=3)

@@ -11,7 +11,8 @@ implements, so changes keep the manuscript numbers reproducible.
 come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's
 `Default.workflow`. Configured paths and stage outputs are trusted: each stage writes a
 `COMPLETE.json` with its input and output paths, settings and counts, and stage order is enforced
-by dependencies, not by re-reading or re-validating earlier outputs. Stage outputs are written
+by `sbatch --dependency=afterok` chaining (`submit --after`), not by re-reading or re-validating
+earlier outputs. Stage outputs are written
 once; a rerun of a stage writes to a new directory.
 
 ## Candidates
@@ -32,12 +33,21 @@ searches the retained candidates. MSFragger digests reference proteins and appen
 with the same rule, so a candidate with internal cleavage sites is searched as its pieces.
 
 - A PSM is credited to AlphaNovo only when every target protein it maps to is an appended entry;
-  otherwise it is credited to the reference.
+  otherwise it is credited to the reference. Decoy-only rows are excluded, not credited. Peptides
+  MSFragger digests from appended entries keep this credit; they are not screened against the
+  references again.
+- Each scan counts once: when a scan is accepted at several charges, the row with the higher
+  reported `Probability` is kept (the earlier report row on ties).
+- An I/L-normalized peptide of the expanded pooled search counts as reference when any of its
+  accepted PSMs is credited to the reference, and as AlphaNovo only when none is. The pooled
+  cohort, taxonomy, species and food counts and the catalogue-omission population follow this
+  reference precedence.
 - Accepted target PSMs require reported `Probability >= 0.99`; FragPipe writes it as one minus the
   Percolator PEP. Peptide-report membership also requires a qualifying PSM.
-- A peptide group (`ambiguity_groups` in the tables) joins observed sequences connected by the
-  mass-equivalent replacement rules; unseen intermediates do not connect groups. A group is
-  AlphaNovo-only when no member is credited to the reference in the search being counted.
+- A peptide group (`ambiguity_groups` in the tables) joins observed sequences from all searches
+  together that differ by one mass-equivalent replacement per link; the D→N and E→Q reversions do
+  not link sequences, and unseen intermediates do not connect groups. A group is AlphaNovo-only
+  when no member is credited to the reference in the search being counted.
 - Groups, distinct peptides and PSMs are reported separately.
 
 ## Held-out recovery
@@ -46,8 +56,9 @@ Each fold searches its four held-out technical injections with candidates from t
 and again with candidates from all twelve. Yield is the number of AlphaNovo-only peptide groups
 with eight-injection candidates divided by the number with twelve-injection candidates. Candidate
 recovery counts every discovery candidate in the denominator; a candidate is recovered when an
-accepted held-out PSM carries its I/L-normalized sequence, and only candidates the digestion
-keeps whole can be recovered. Technical injections are not biological replicates.
+accepted PSM of the expanded held-out search carries its I/L-normalized sequence or one
+mass-equivalent replacement of it, and only candidates the digestion keeps whole can be
+recovered. Technical injections are not biological replicates.
 
 ## Taxonomy and catalogue omissions
 

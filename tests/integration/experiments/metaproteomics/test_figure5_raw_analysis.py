@@ -70,16 +70,16 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
     assert pooled.loc["shared", "observation_count"] == 3
 
 
-def _pooled_row(arm="augmented", *, probability="0.99"):
-    appended = arm == "augmented"
+def _pooled_row(search="augmented", *, probability="0.99", scan=1, appended=None):
+    appended = search == "augmented" if appended is None else appended
     return {
-        "observation_id": f"pooled_{arm}:run:1",
-        "search_name": f"pooled_{arm}",
-        "arm": arm,
+        "observation_id": f"pooled_{search}:run:{scan}",
+        "search_name": f"pooled_{search}",
+        "search": search,
         "run": "run",
-        "scan": 1,
+        "scan": scan,
         "charge": 2,
-        "spectrum": "run.1.1.2",
+        "spectrum": f"run.{scan}.{scan}.2",
         "sequence": "PEPTLDEK",
         "normalized_sequence": "PEPTIDEK",
         "modified_form": "PEPTLDEK/2",
@@ -146,6 +146,22 @@ def test_pooled_projection_keeps_qualifying_target_observations(tmp_path, case):
     assert peptides.iloc[0]["accepted_psms_an_plus"] == peptides.iloc[0]["accepted_psms_an_minus"] == 1
     assert not peptides.iloc[0]["an_plus_exclusive"]
     assert peptides.iloc[0]["baseline_exact_status"] == "not_screened"
+
+
+@pytest.mark.parametrize("reference_in_expanded", [False, True])
+def test_pooled_projection_gives_reference_matches_precedence(tmp_path, reference_in_expanded):
+    rows = [_pooled_row(), _pooled_row("standard", scan=2)]
+    if reference_in_expanded:
+        rows.append(_pooled_row(scan=3, appended=False))
+    source = tmp_path / "source.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), source)
+    candidates = pd.DataFrame({"protein_id": ["a|alphanovo_parent"], "sequence": ["PEPTIDEK"]})
+    output = tmp_path / "population"
+    output.mkdir()
+    _, totals = clustering._pooled_population(source, candidates, output)
+    peptides = pd.read_parquet(output / "peptides.parquet")
+    assert bool(peptides.iloc[0]["appended_assignment"]) is not reference_in_expanded
+    assert totals["appended_norms"] == int(not reference_in_expanded)
 
 
 def test_peptide_flags_count_mechanisms_only_on_verified_omissions():

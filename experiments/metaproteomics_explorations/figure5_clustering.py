@@ -4,6 +4,9 @@ Accepted peptide-spectrum matches are searched against the baseline and UHGP100
 protein FASTAs. Membership TSVs link matching UHGP100 proteins to their UHGP90
 representatives, and sequence alignments locate their differences.
 
+A peptide counts as an AlphaNovo addition only when no accepted match of the
+expanded search credits it to a reference protein.
+
 The output contains peptide matches, membership links, alignments, the nested
 evidence tiers and the configured example for the figure supplement.
 """
@@ -27,7 +30,17 @@ from experiments.metaproteomics_explorations.figure5_inputs import read_json, wr
 
 
 def prepare_population(config: dict, inputs: dict, root: Path) -> None:
-    """Write accepted peptide-spectrum matches and protein-search inputs."""
+    """Write accepted peptide-spectrum matches and protein-search inputs.
+
+    Parameters
+    ----------
+    config : dict
+        Analysis configuration with ``output_root``.
+    inputs : dict
+        Acquisition records linking each sample to its mzML file.
+    root : Path
+        Clustering output directory; ``population/`` is created inside it.
+    """
     run_root = Path(config["output_root"])
     prepared = read_json(run_root / "PREPARED.json")
     summary = read_json(run_root / "reporting/summary/COMPLETE.json")
@@ -122,8 +135,8 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
 
 def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
     if (
-        row["arm"] not in {"augmented", "standard"}
-        or row["search_name"] != f"pooled_{row['arm']}"
+        row["search"] not in {"augmented", "standard"}
+        or row["search_name"] != f"pooled_{row['search']}"
         or row["target"] is not True
         or row["accepted"] is not True
         or not passes_percolator_probability(json.loads(row["psm_raw"])["Probability"])
@@ -134,7 +147,7 @@ def _pooled_row(row: dict, parent: dict) -> tuple[dict, dict]:
     supported = ids if row["appended_assignment"] else []
     literal = any(parent[protein] == row["sequence"] for protein in supported)
     normalized = any(parent[protein] == row["normalized_sequence"] for protein in supported)
-    mode = "AN+" if row["arm"] == "augmented" else "AN-"
+    mode = "AN+" if row["search"] == "augmented" else "AN-"
     flags = {
         "appended_assignment": bool(row["appended_assignment"]),
         "full_length_appended_literal": literal,
@@ -196,9 +209,17 @@ def _pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> 
                 assignments.append(assignment)
                 counts[obs["search"]] += 1
                 item = census.setdefault(
-                    obs["norm"], {"minus": 0, "plus": 0, "literals": set(), **dict.fromkeys(population.FLAGS, False)}
+                    obs["norm"],
+                    {
+                        "minus": 0,
+                        "plus": 0,
+                        "plus_reference": False,
+                        "literals": set(),
+                        **dict.fromkeys(population.FLAGS, False),
+                    },
                 )
                 item["minus" if obs["search"] == "AN-" else "plus"] += 1
+                item["plus_reference"] |= obs["search"] == "AN+" and not obs["appended_assignment"]
                 item["literals"].add(obs["sequence"])
                 for key in population.FLAGS:
                     item[key] |= obs[key]
@@ -211,6 +232,7 @@ def _pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> 
             "accepted_an_plus": row["plus"] > 0,
             "an_plus_exclusive": row["plus"] > 0 and row["minus"] == 0,
             **{key: row[key] for key in population.FLAGS},
+            "appended_assignment": row["appended_assignment"] and not row["plus_reference"],
             "accepted_psms_an_minus": row["minus"],
             "accepted_psms_an_plus": row["plus"],
             "literal_sequences": sorted(row["literals"]),

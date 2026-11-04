@@ -250,6 +250,34 @@ class TaxonomySummary:
         positions = np.searchsorted(self._keys, raw_taxids.to_numpy(zero_copy_only=True))
         return pa.array(self._human[positions])
 
+    def known_rank(self, taxid: int | None) -> str | None:
+        """Return the reported rank of a lowest common ancestor.
+
+        Parameters
+        ----------
+        taxid : int or None
+            NCBI TaxID of the lowest common ancestor, or None without valid hits.
+
+        Returns
+        -------
+        str or None
+            ``"root"`` for TaxID 1, the reported rank for ranked nodes,
+            ``"unranked"`` for NCBI nodes outside the reported ranks, and None
+            without valid hits.
+
+        Raises
+        ------
+        ValueError
+            If the TaxID is absent from the NCBI taxonomy.
+        """
+        if taxid is None:
+            return None
+        if taxid == 1:
+            return "root"
+        if taxid not in self.taxonomy.parent:
+            raise ValueError(f"Lowest common ancestor {taxid} is absent from the NCBI taxonomy")
+        return self.taxonomy.rank.get(taxid, "unranked")
+
     def assessment(self, min_rank: int | None, max_rank: int | None, invalid_count: int, hit_count: int) -> dict:
         """Assess one entity's exact distinct raw TaxID summary.
 
@@ -291,9 +319,7 @@ class TaxonomySummary:
         return {
             "known_hit_lca": known_lca,
             "known_hit_name": self.taxonomy.name.get(known_lca) if known_lca is not None else None,
-            "known_hit_rank": self.taxonomy.rank.get(known_lca, "root" if known_lca == 1 else None)
-            if known_lca is not None
-            else None,
+            "known_hit_rank": self.known_rank(known_lca),
             "taxonomy_complete": invalid_count == 0,
             "invalid_taxid_count": invalid_count,
             "uniref_hit": hit_count > 0,

@@ -5,14 +5,20 @@ selects target peptide-spectrum matches before aggregation. A match is credited
 to AlphaNovo when every target protein it maps to is an appended AlphaNovo entry;
 any reference protein credits the reference instead.
 
+Peptides MSFragger digests from appended entries keep this protein-mapping
+credit; they are not screened against the references again. Each spectrum counts
+once: when one scan is accepted at several charges, the row with the highest
+reported Probability is kept.
+
 Outputs include accepted matches, their reference/AlphaNovo assignments and
-peptide groups linked by the shared mass-equivalent replacement rules. Observed
-peptides connect groups; unseen intermediate sequences do not. Search-level
-confidence estimates do not establish an error rate for an AlphaNovo-only subset."""
+peptide groups. A group joins observed peptides from all searches that differ by
+one mass-equivalent replacement per link, excluding the D->N and E->Q
+deamidation reversions. Observed peptides connect groups; unseen intermediate
+sequences do not. Search-level confidence estimates do not establish an error
+rate for an AlphaNovo-only subset."""
 
 import csv
 import json
-import math
 import multiprocessing
 import sys
 import time
@@ -31,9 +37,9 @@ import typer
 from loguru import logger
 from omegaconf import OmegaConf
 
-from alphanovo.cli.dda_search import APPENDED_PREFIX
+from alphanovo.constants.search import ACCEPT_PROBABILITY
 from alphanovo.utils import mass_equivalent, peptides
-from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
+from alphanovo.utils.entrapment import appended_only, passes_percolator_probability, target_proteins
 from experiments.metaproteomics_explorations import relations
 from experiments.metaproteomics_explorations.validation import require as _require
 
@@ -46,7 +52,7 @@ SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 EXPECTED_SEARCHES = (
     "pooled_standard",
     "pooled_augmented",
-    *(f"crossfit_{fold}_{arm}" for fold in "ABC" for arm in ("standard", "augmented")),
+    *(f"crossfit_{fold}_{search}" for fold in "ABC" for search in ("standard", "augmented")),
     *(f"all12_{fold}" for fold in "ABC"),
 )
 JOIN_POLICY = {
@@ -60,7 +66,7 @@ JOIN_POLICY = {
     "thresholds": {"psm": 0.01, "ion": 0.01, "peptide": 0.01},
     "target_only": True,
     "target_owners": "nonempty union of Protein and Mapped Proteins with at least one non-decoy accession, independent of primary ordering",
-    "spectrum_unit": "acquisition run plus integer native scan; charge excluded",
+    "spectrum_unit": "acquisition run plus integer native scan; a scan accepted at several charges keeps its highest-Probability row, the earlier report row on ties",
 }
 SOURCE_POLICY = {
     "fields": ["Protein", "Mapped Proteins"],
@@ -68,26 +74,28 @@ SOURCE_POLICY = {
     "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
     "categories": "reference_shared if any observation is reference-credited; otherwise an_only",
     "shared_assignments": "any reference-credited AND any AlphaNovo-credited observation of the same sequence",
+    "appended_digests": "peptides MSFragger digests from appended entries keep FragPipe's protein-mapping credit and are not screened against the references again",
+    "decoy_only_rows": "excluded before crediting",
 }
 POLICY = {
     "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
     "probability_comparator": ">=",
     "probability_field": "Probability",
     "probability_aggregation": "inclusive reported PSM Probability >= 0.99 before counting or peptide deduplication",
-    "probability_population": "every target search arm before peptide deduplication",
+    "probability_population": "every target search before peptide deduplication",
     "reinjection_acceptance": JOIN_POLICY,
     "sources": SOURCE_POLICY,
     "pooled_acceptance": "target PSM membership with reported Probability >= 0.99; the independently filtered peptide-report endpoint requires qualifying target PSM support",
     "pooled_main_b": "qualifying target PSM counts and independently filtered peptide-report mass groups with qualifying PSM support",
-    "pooled_main_c_f": "PSM-derived I/L-normalized sequences; any AlphaNovo-credited observation across runs takes precedence",
-    "mass_groups": "connected components over observed I/L-normalized sequences linked by the shared mass-equivalent substitutions, including D->N and E->Q reversions",
+    "pooled_main_c_f": "PSM-derived I/L-normalized sequences of the expanded pooled search; any reference-credited observation across runs makes the sequence reference, and it is appended only when no observation is reference-credited",
+    "mass_groups": "connected components over the observed I/L-normalized sequences of all searches together, one shared mass-equivalent substitution per link, excluding D->N and E->Q reversions",
     "mass_group_an_only": "any reference-credited member excludes that population's entire group from AN-only",
     "mass_group_reference": "in each pooled search, a peptide-report mass group with any reference-credited member "
     "counts as reference and every other group as appended_only",
 }
 OBSERVATION_SCHEMA = pa.schema(
     [
-        *[(name, pa.string()) for name in ("observation_id", "search_name", "fold", "condition", "arm", "run")],
+        *[(name, pa.string()) for name in ("observation_id", "search_name", "fold", "condition", "search", "run")],
         ("scan", pa.int64()),
         ("charge", pa.int64()),
         *[
@@ -113,7 +121,7 @@ PEPTIDE_SCHEMA = pa.schema(
             for name in (
                 "search_name",
                 "condition",
-                "arm",
+                "search",
                 "sequence",
                 "normalized_sequence",
                 "assigned_modifications",
@@ -128,6 +136,25 @@ PEPTIDE_SCHEMA = pa.schema(
 )
 WORKER_SEQUENCE_INDEX: dict[str, int] = {}
 WORKER_MASS_REPLACEMENTS: dict[str, tuple[str, ...]] = {}
+DEAMIDATION_REVERSIONS = {"D": "N", "E": "Q"}
+MASS_COLUMNS = {
+    "calculated_mass": "Calculated Peptide Mass",
+    "observed_mass": "Calibrated Observed Mass",
+    "precursor_mz": "Observed M/Z",
+    "retention": "Retention",
+}
+PSM_COLUMNS = {
+    "Spectrum",
+    "Peptide",
+    "Modified Peptide",
+    "Charge",
+    "Protein",
+    "Mapped Proteins",
+    "Probability",
+    "Assigned Modifications",
+    "Protein Start",
+    *MASS_COLUMNS.values(),
+}
 
 
 def _rows(path: Path, required: set[str]) -> Iterator[dict[str, str]]:
@@ -137,21 +164,6 @@ def _rows(path: Path, required: set[str]) -> Iterator[dict[str, str]]:
         if required - set(reader.fieldnames or ()):
             raise ValueError(f"{path}: missing fields {sorted(required - set(reader.fieldnames or ()))}")
         yield from reader
-
-
-def _proteins(row: dict) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(
-            part.strip().split()[0]
-            for value in (row["Protein"], row["Mapped Proteins"])
-            for part in (value or "").split(",")
-            if part.strip()
-        )
-    )
-
-
-def _target(row: dict) -> bool:
-    return any(not owner.startswith("rev_") for owner in _proteins(row))
 
 
 def _ion_key(row: dict, *, psm: bool) -> tuple[str, str, int]:
@@ -201,12 +213,12 @@ def _search_population(name: str) -> tuple[str, str, str]:
     if name not in EXPECTED_SEARCHES:
         raise ValueError(f"Unknown Figure 5 search: {name}")
     if name.startswith("pooled_"):
-        arm = name.removeprefix("pooled_")
-        return "pooled", name, arm
+        search = name.removeprefix("pooled_")
+        return "pooled", name, search
     if name.startswith("all12_"):
         return name[-1], "all_injection_discovery", "augmented"
-    _, fold, arm = name.split("_")
-    return fold, "baseline" if arm == "standard" else "heldout_augmented", arm
+    _, fold, search = name.split("_")
+    return fold, "baseline" if search == "standard" else "heldout_augmented", search
 
 
 def _report_paths(stage: Path) -> dict[str, str]:
@@ -240,6 +252,11 @@ def sources(row: dict) -> dict:
     dict
         Reference and AlphaNovo flags and the JSON list of target proteins.
 
+    Raises
+    ------
+    ValueError
+        If every protein of the row is a decoy.
+
     Example
     -------
     >>> from experiments.metaproteomics_explorations.figure5_search_results import sources
@@ -248,8 +265,10 @@ def sources(row: dict) -> dict:
     >>> sources({"Protein": "a|alphanovo_pooled_PEPTLDEK", "Mapped Proteins": ""})["appended_assignment"]
     True
     """
-    targets = [protein for protein in _proteins(row) if not protein.startswith("rev_")]
-    appended = all(protein.startswith(APPENDED_PREFIX) for protein in targets)
+    targets = target_proteins(row)
+    if not targets:
+        raise ValueError(f"A decoy-only report row cannot be credited: {row['Protein']!r}")
+    appended = appended_only(targets)
     return {"reference_assignment": not appended, "appended_assignment": appended, "protein_ids": json.dumps(targets)}
 
 
@@ -263,18 +282,18 @@ def _supported_peptides(path: Path) -> set[str]:
     return {
         row["Peptide"]
         for row in _rows(path, {"Peptide", "Protein", "Mapped Proteins", "Probability"})
-        if _target(row) and passes_percolator_probability(row["Probability"])
+        if target_proteins(row) and passes_percolator_probability(row["Probability"])
     }
 
 
 def _write_peptide_report(inputs: SearchInputs, output: Path, supporting: set[str]) -> tuple[set, dict]:
     peptide_members, counts, rows = set(), Counter(), []
-    _, condition, arm = _search_population(inputs.row["name"])
+    _, condition, search = _search_population(inputs.row["name"])
     required = {"Peptide", "Protein", "Mapped Proteins", "Assigned Modifications", "Probability"}
     with pq.ParquetWriter(output / "peptide_report.parquet", PEPTIDE_SCHEMA, compression="zstd") as writer:
         for ordinal, row in enumerate(_rows(Path(inputs.reports["peptide"]), required), 2):
             counts["peptide_report_rows"] += 1
-            if not _target(row):
+            if not target_proteins(row):
                 continue
             if row["Peptide"] not in supporting:
                 counts["peptide_rows_without_qualifying_psm"] += 1
@@ -284,7 +303,7 @@ def _write_peptide_report(inputs: SearchInputs, output: Path, supporting: set[st
                 {
                     "search_name": inputs.row["name"],
                     "condition": condition,
-                    "arm": arm,
+                    "search": search,
                     "sequence": row["Peptide"],
                     "normalized_sequence": peptides.normalize_peptide_sequence(row["Peptide"]),
                     "assigned_modifications": row["Assigned Modifications"],
@@ -303,34 +322,19 @@ def _write_peptide_report(inputs: SearchInputs, output: Path, supporting: set[st
 
 def _ion_members(path: Path) -> set[tuple[str, str, int]]:
     required = {"Peptide Sequence", "Modified Sequence", "Charge", "Protein", "Mapped Proteins"}
-    return {_ion_key(row, psm=False) for row in _rows(path, required) if _target(row)}
-
-
-def _mass_fields(row: dict) -> dict:
-    columns = {
-        "calculated_mass": "Calculated Peptide Mass",
-        "observed_mass": "Calibrated Observed Mass",
-        "precursor_mz": "Observed M/Z",
-        "retention": "Retention",
-    }
-    values = {label: float(row[column]) for label, column in columns.items()}
-    if any(not math.isfinite(value) for value in values.values()):
-        raise ValueError("Accepted observation has nonfinite mass or retention")
-    if any(values[key] <= 0 for key in ("calculated_mass", "observed_mass", "precursor_mz")) or values["retention"] < 0:
-        raise ValueError("Accepted observation has nonphysical mass or retention")
-    return values
+    return {_ion_key(row, psm=False) for row in _rows(path, required) if target_proteins(row)}
 
 
 def _observation(inputs: SearchInputs, ordinal: int, row: dict, member: tuple) -> dict:
-    fold, condition, arm = _search_population(inputs.row["name"])
+    fold, condition, search = _search_population(inputs.row["name"])
     run, scan, charge = _spectrum_identity(row, set(inputs.row["run_stems"]))
     sequence, modified, _ = _ion_key(row, psm=True)
     return {
-        "observation_id": f"{inputs.row['name']}:{run}:{scan}:{charge}",
+        "observation_id": f"{inputs.row['name']}:{run}:{scan}",
         "search_name": inputs.row["name"],
         "fold": fold,
         "condition": condition,
-        "arm": arm,
+        "search": search,
         "run": run,
         "scan": scan,
         "charge": charge,
@@ -339,7 +343,7 @@ def _observation(inputs: SearchInputs, ordinal: int, row: dict, member: tuple) -
         "normalized_sequence": peptides.normalize_peptide_sequence(sequence),
         "modified_form": modified,
         "assigned_modifications": row["Assigned Modifications"],
-        **_mass_fields(row),
+        **{label: float(row[column]) for label, column in MASS_COLUMNS.items()},
         "protein_start": row["Protein Start"],
         "primary_protein": row["Protein"],
         "psm_report_row": ordinal,
@@ -352,44 +356,43 @@ def _observation(inputs: SearchInputs, ordinal: int, row: dict, member: tuple) -
     }
 
 
-def _stream_observations(inputs: SearchInputs, output: Path, members: tuple[set, set]) -> dict:
-    peptide_members, ion_members = members
-    counts, seen, observed_runs, observations = Counter(), set(), set(), []
+def _membership(row: dict, members: tuple[set, set]) -> tuple[bool, bool]:
+    key = _ion_key(row, psm=True)
+    return key[0] in members[0], key in members[1]
+
+
+def _best_scan_rows(inputs: SearchInputs, members: tuple[set, set]) -> tuple[set[int], Counter, set[str]]:
+    counts, observed_runs, best, accepted_rows = Counter(), set(), {}, 0
     runs = set(inputs.row["run_stems"])
-    required = {
-        "Spectrum",
-        "Peptide",
-        "Modified Peptide",
-        "Charge",
-        "Protein",
-        "Mapped Proteins",
-        "Probability",
-        "Assigned Modifications",
-        "Calculated Peptide Mass",
-        "Calibrated Observed Mass",
-        "Observed M/Z",
-        "Retention",
-        "Protein Start",
-    }
+    pooled = inputs.row["name"].startswith("pooled_")
+    for ordinal, row in enumerate(_rows(Path(inputs.reports["psm"]), PSM_COLUMNS), 2):
+        counts["psm_report_rows"] += 1
+        run, scan, _ = _spectrum_identity(row, runs)
+        observed_runs.add(run)
+        accepted = (
+            bool(target_proteins(row))
+            and passes_percolator_probability(row["Probability"])
+            and (pooled or all(_membership(row, members)))
+        )
+        if not accepted:
+            counts["excluded_decoy_or_literal_intersection"] += 1
+            continue
+        probability = float(row["Probability"])
+        if (run, scan) not in best or probability > best[run, scan][0]:
+            best[run, scan] = (probability, ordinal)
+        accepted_rows += 1
+    counts["lower_probability_charge_rows"] = accepted_rows - len(best)
+    return {ordinal for _, ordinal in best.values()}, counts, observed_runs
+
+
+def _stream_observations(inputs: SearchInputs, output: Path, members: tuple[set, set]) -> dict:
+    kept, counts, observed_runs = _best_scan_rows(inputs, members)
+    observations = []
     with pq.ParquetWriter(output / "accepted.parquet", OBSERVATION_SCHEMA, compression="zstd") as writer:
-        for ordinal, row in enumerate(_rows(Path(inputs.reports["psm"]), required), 2):
-            counts["psm_report_rows"] += 1
-            owner = _spectrum_identity(row, runs)
-            if owner in seen:
-                raise ValueError(f"Duplicate report-owned spectrum/charge: {owner}")
-            seen.add(owner)
-            observed_runs.add(owner[0])
-            key = _ion_key(row, psm=True)
-            membership = key[0] in peptide_members, key in ion_members
-            accepted = (
-                _target(row)
-                and passes_percolator_probability(row["Probability"])
-                and (inputs.row["name"].startswith("pooled_") or all(membership))
-            )
-            if not accepted:
-                counts["excluded_decoy_or_literal_intersection"] += 1
+        for ordinal, row in enumerate(_rows(Path(inputs.reports["psm"]), PSM_COLUMNS), 2):
+            if ordinal not in kept:
                 continue
-            observation = _observation(inputs, ordinal, row, membership)
+            observation = _observation(inputs, ordinal, row, _membership(row, members))
             observations.append(observation)
             counts["accepted_psms"] += 1
             for flag in SOURCE_FLAGS:
@@ -398,7 +401,7 @@ def _stream_observations(inputs: SearchInputs, output: Path, members: tuple[set,
                 _flush(writer, observations, OBSERVATION_SCHEMA)
         _flush(writer, observations, OBSERVATION_SCHEMA)
     counts["runs_with_report_psms"] = len(observed_runs)
-    counts["runs_without_report_psms"] = len(runs - observed_runs)
+    counts["runs_without_report_psms"] = len(set(inputs.row["run_stems"]) - observed_runs)
     return dict(counts)
 
 
@@ -463,6 +466,15 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
         return output / "COMPLETE.json"
     finally:
         logger.remove(sink)
+
+
+def _grouping_replacements() -> dict[str, tuple[str, ...]]:
+    table = mass_equivalent.build_swap_table()
+    replacements = {
+        fragment: tuple(value for value in values if DEAMIDATION_REVERSIONS.get(fragment) != value)
+        for fragment, values in table.items()
+    }
+    return {fragment: values for fragment, values in replacements.items() if values}
 
 
 def _group_worker(index: dict, rules: dict) -> None:
@@ -536,9 +548,9 @@ def _edge_batches(
 def mass_groups(sequences: set[str], workers: int = 1) -> pd.DataFrame:
     """Group observed peptides connected by mass-equivalent replacements.
 
-    A directional replacement connects its two observed sequences for grouping.
-    Reference filtering still applies that replacement in its specified direction.
-    Unobserved intermediate sequences do not connect separate groups.
+    Two observed sequences are linked when one mass-equivalent replacement turns
+    one into the other. The D->N and E->Q deamidation reversions do not link
+    sequences. Unobserved intermediate sequences do not connect separate groups.
 
     Parameters
     ----------
@@ -561,7 +573,7 @@ def mass_groups(sequences: set[str], workers: int = 1) -> pd.DataFrame:
     index = {sequence: offset for offset, sequence in enumerate(ordered)}
     parent, sizes = array("I", range(len(ordered))), array("I", [1]) * len(ordered)
     completed, processed = set(), 0
-    for begin, count, edges in _edge_batches(ordered, index, mass_equivalent.build_swap_table(), workers):
+    for begin, count, edges in _edge_batches(ordered, index, _grouping_replacements(), workers):
         if begin in completed:
             raise ValueError("Duplicate mass-group work unit")
         completed.add(begin)
@@ -625,9 +637,6 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
     member = membership.merge(groups, on="normalized_sequence", validate="many_to_one")
     grouped = member.groupby(["fold", "condition", "group_id"], as_index=False)[list(SOURCE_FLAGS)].any()
     grouped["an_only"] = grouped.appended_assignment & ~grouped.reference_assignment
-    membership.to_parquet(output / "reinjection_membership.parquet", index=False)
-    groups.to_parquet(output / "sequence_groups.parquet", index=False)
-    grouped.to_parquet(output / "reinjection_source_groups.parquet", index=False)
     yields = {"status": "complete", "policy": POLICY, "per_fold": _yield_rows(grouped)}
     _record(output / "reinjection_yields.json", yields)
     frames = [stage for name, stage in stages.items() if not name.startswith("pooled_")]
@@ -635,9 +644,6 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
     return {
         name: str(output / filename)
         for name, filename in (
-            ("reinjection_membership", "reinjection_membership.parquet"),
-            ("sequence_groups", "sequence_groups.parquet"),
-            ("reinjection_source_groups", "reinjection_source_groups.parquet"),
             ("reinjection_yields", "reinjection_yields.json"),
             ("reinjection_observations", "reinjection_observations.parquet"),
         )
@@ -647,35 +653,36 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
 def _pooled_cohort(frame: pd.DataFrame) -> pd.DataFrame:
     grouped = frame.groupby("normalized_sequence", sort=True)
     cohort = grouped.agg(
-        appended=("appended_assignment", "any"),
-        any_reference=("reference_assignment", "any"),
+        any_appended=("appended_assignment", "any"),
+        reference=("reference_assignment", "any"),
         runs=("run", lambda runs: json.dumps(sorted(set(runs)))),
         literal_sequences=("sequence", lambda values: json.dumps(sorted(set(values)))),
         accepted_psms=("sequence", "size"),
     ).reset_index()
-    cohort["reference"] = cohort.any_reference & ~cohort.appended
-    return cohort.drop(columns="any_reference")
+    cohort["appended"] = cohort.any_appended & ~cohort.reference
+    return cohort.drop(columns="any_appended")
 
 
 def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
     names = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
     columns = ["normalized_sequence", *SOURCE_FLAGS]
     peptide_frames = {
-        arm: pd.read_parquet(stages[name]["outputs"]["peptide_report"], columns=columns) for arm, name in names.items()
+        search: pd.read_parquet(stages[name]["outputs"]["peptide_report"], columns=columns)
+        for search, name in names.items()
     }
     groups = mass_groups(set().union(*(set(frame.normalized_sequence) for frame in peptide_frames.values())), workers)
     result = {"policy": POLICY, "psm": {}, "ambiguity_groups": {}}
-    for arm, name in names.items():
+    for search, name in names.items():
         counts = stages[name]["counts"]
-        result["psm"][arm] = {
+        result["psm"][search] = {
             "reference": counts.get("reference_assignment", 0),
             "appended": counts.get("appended_assignment", 0),
             "total": counts.get("accepted_psms", 0),
         }
-        frame = peptide_frames[arm].merge(groups, on="normalized_sequence", validate="many_to_one")
+        frame = peptide_frames[search].merge(groups, on="normalized_sequence", validate="many_to_one")
         flags = frame.groupby("group_id")[list(SOURCE_FLAGS)].any()
         reference, appended = flags.reference_assignment, flags.appended_assignment
-        result["ambiguity_groups"][arm] = {
+        result["ambiguity_groups"][search] = {
             "reference": int(reference.sum()),
             "appended_only": int((appended & ~reference).sum()),
             "total": len(flags),
@@ -687,22 +694,17 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
 def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:
     pooled = [stages[name] for name in ("pooled_standard", "pooled_augmented")]
     _concatenate(pooled, "accepted", output / "pooled_observations.parquet", OBSERVATION_SCHEMA)
-    _concatenate(pooled, "peptide_report", output / "pooled_peptide_reports.parquet", PEPTIDE_SCHEMA)
-    columns = ["normalized_sequence", "sequence", "run", "arm", *SOURCE_FLAGS]
+    columns = ["normalized_sequence", "sequence", "run", "search", *SOURCE_FLAGS]
     observations = pd.read_parquet(output / "pooled_observations.parquet", columns=columns)
-    cohort = _pooled_cohort(observations.loc[observations.arm.eq("augmented")])
+    cohort = _pooled_cohort(observations.loc[observations.search.eq("augmented")])
     cohort.to_parquet(output / "pooled_cohort.parquet", index=False)
-    membership = observations.groupby(["normalized_sequence", "arm"], as_index=False)[list(SOURCE_FLAGS)].any()
-    membership.to_parquet(output / "pooled_membership.parquet", index=False)
     result = _pooled_endpoints(stages, output, workers)
     result.update(
         {
             name: str(output / filename)
             for name, filename in (
                 ("pooled_observations", "pooled_observations.parquet"),
-                ("pooled_peptide_reports", "pooled_peptide_reports.parquet"),
                 ("pooled_cohort", "pooled_cohort.parquet"),
-                ("pooled_membership", "pooled_membership.parquet"),
             )
         }
     )

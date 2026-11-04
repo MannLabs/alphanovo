@@ -8,6 +8,9 @@ run inside SLURM jobs; the same configuration supplies their paths and resources
 Run from the repository root::
 
     uv run python -m experiments.metaproteomics_explorations.figure5_workflow --help
+
+``submit`` sends one stage to SLURM and prints its job ID; ``--after`` makes the
+job wait for earlier jobs to succeed, so the stages can be chained in one go.
 """
 
 import os
@@ -48,7 +51,18 @@ class Stage(StrEnum):
 
 
 def allocation(config: dict) -> None:
-    """Check that the requested CPUs and memory fit the current SLURM job."""
+    """Check that the requested CPUs and memory fit the current SLURM job.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+
+    Raises
+    ------
+    ValueError
+        If no SLURM job is active or the configured resources exceed it.
+    """
     if not os.environ.get("SLURM_JOB_ID"):
         raise ValueError("Run scientific stages inside SLURM; use the submit command from a login node")
     resources = config["resources"]
@@ -66,7 +80,13 @@ def _raw(config: dict) -> dict:
 
 
 def prepare_inputs(config: dict) -> None:
-    """Save eligible predictions with their acquisition and prediction file paths."""
+    """Save eligible predictions with their acquisition and prediction file paths.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    """
     inputs.prepare_inputs(config)
 
 
@@ -75,7 +95,15 @@ def _sequence_preparation(config: dict) -> dict:
 
 
 def candidates(config: dict, scope: str | None = None) -> None:
-    """Select discovery peptides for one or every discovery set."""
+    """Select discovery peptides for one or every discovery set.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    scope : str or None, optional
+        Discovery set from ``figure5_screening.discovery_scopes``; None runs every set.
+    """
     raw = _raw(config)
     scopes = list(screening.discovery_scopes(raw))
     if scope is not None:
@@ -88,14 +116,28 @@ def candidates(config: dict, scope: str | None = None) -> None:
 
 
 def prepare(config: dict) -> None:
-    """Combine the discovery sets and prepare the searches."""
+    """Combine the discovery sets and prepare the searches.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    """
     raw = _raw(config)
     populations = screening.combine_candidates(_sequence_preparation(config), raw)
     inputs.prepare_searches(config, raw, populations)
 
 
 def search(config: dict, name: str | None = None) -> None:
-    """Run each selected database search and its confidence estimation."""
+    """Run each selected database search and its confidence estimation.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    name : str or None, optional
+        Search listed in ``PREPARED.json``; None runs every search.
+    """
     prepared = inputs.read_json(Path(config["output_root"]) / "PREPARED.json")
     names = [row["name"] for row in prepared["searches"]]
     if name is not None:
@@ -108,7 +150,13 @@ def search(config: dict, name: str | None = None) -> None:
 
 
 def report(config: dict) -> None:
-    """Count target peptide-spectrum matches with reported Probability >= 0.99."""
+    """Count target peptide-spectrum matches with reported Probability >= 0.99.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    """
     root = Path(config["output_root"])
     prepared = inputs.read_json(root / "PREPARED.json")
     for row in prepared["searches"]:
@@ -117,7 +165,13 @@ def report(config: dict) -> None:
 
 
 def map_taxonomy(config: dict) -> None:
-    """Map accepted peptide matches to the configured protein references and taxa."""
+    """Map accepted peptide matches to the configured protein references and taxa.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    """
     root = Path(config["output_root"])
     resources = config["resources"]
     output = root / "taxonomy"
@@ -138,14 +192,26 @@ def map_taxonomy(config: dict) -> None:
 
 
 def validate(config: dict) -> None:
-    """Check held-out peptide recovery and UHGP-90 clustering omissions for AlphaNovo matches."""
+    """Check held-out peptide recovery and UHGP-90 clustering omissions for AlphaNovo matches.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    """
     root = Path(config["output_root"])
     validation.run_reinjection(root, root / "validation" / "reinjection")
     clustering.run(config, _raw(config), output=root / "validation" / "pooled")
 
 
 def render(config: dict) -> None:
-    """Draw the main figure and supplement from the completed result tables."""
+    """Draw the main figure and supplement from the completed result tables.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    """
     root = Path(config["output_root"])
     rendering.render(
         results_root=root / "reporting" / "summary",
@@ -163,13 +229,29 @@ def render(config: dict) -> None:
 
 
 def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope: str | None = None) -> None:
-    """Run the selected processing steps in the current allocation."""
-    if stage != Stage.RENDER:
-        allocation(config)
+    """Run the selected processing steps in the current allocation.
+
+    Rendering alone runs without a SLURM allocation or scratch directory.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+    stage : Stage
+        Step to run, or ``Stage.ALL`` for every step in order.
+    search_name : str or None, optional
+        Single search for ``Stage.SEARCH``.
+    scope : str or None, optional
+        Single discovery set for ``Stage.CANDIDATES``.
+    """
     if search_name is not None and stage != Stage.SEARCH:
         raise ValueError("--search-name is valid only for --stage search")
     if scope is not None and stage != Stage.CANDIDATES:
         raise ValueError("--scope is valid only for --stage candidates")
+    if stage == Stage.RENDER:
+        render(config)
+        return
+    allocation(config)
     functions = {
         Stage.INPUTS: prepare_inputs,
         Stage.CANDIDATES: candidates,
@@ -234,14 +316,16 @@ def submit_cli(
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     stage: Annotated[Stage, typer.Option()] = Stage.ALL,
     search_name: Annotated[str | None, typer.Option()] = None,
-    search_parallelism: Annotated[int, typer.Option(min=1, max=11)] = 1,
+    array_parallelism: Annotated[int, typer.Option(min=1, help="Array tasks running at once")] = 1,
+    after: Annotated[list[str] | None, typer.Option(help="Job ID that must succeed first; repeatable")] = None,
 ) -> None:
-    """Submit the selected processing steps as a CPU SLURM job."""
+    """Submit the selected processing steps as a CPU SLURM job and print its job ID."""
     configuration = inputs.load_config(config)
     if search_name is not None and stage != Stage.SEARCH:
         raise ValueError("--search-name is valid only for --stage search")
-    if search_parallelism != 1 and (stage != Stage.SEARCH or search_name is not None):
-        raise ValueError("--search-parallelism requires stage search without --search-name")
+    array = stage == Stage.CANDIDATES or (stage == Stage.SEARCH and search_name is None)
+    if array_parallelism != 1 and not array:
+        raise ValueError("--array-parallelism requires stage candidates, or stage search without --search-name")
     resources = configuration["resources"]
     logs = Path(configuration["output_root"]) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -287,17 +371,19 @@ def submit_cli(
     ]
     if configuration["slurm"]["account"] is not None:
         arguments.append(f"--account={configuration['slurm']['account']}")
+    if after:
+        arguments.append(f"--dependency=afterok:{':'.join(after)}")
     wrapped = shlex.join(command)
-    if stage == Stage.SEARCH and search_name is None:
-        prepared = inputs.read_json(Path(configuration["output_root"]) / "PREPARED.json")
-        if len(prepared["searches"]) != 11:
-            raise ValueError("Require all eleven prepared independent search populations")
-        arguments.append(f"--array=0-10%{search_parallelism}")
-        wrapped += ' --search-index "$SLURM_ARRAY_TASK_ID"'
-    if stage == Stage.CANDIDATES:
-        scopes = screening.discovery_scopes(_raw(configuration))
-        arguments.append(f"--array=0-{len(scopes) - 1}")
-        wrapped += ' --scope-index "$SLURM_ARRAY_TASK_ID"'
+    if array:
+        rows = inputs.read_cohort(Path(configuration["cohort"]))
+        if stage == Stage.SEARCH:
+            tasks = len(inputs.search_populations(rows, configuration["folds"]))
+            wrapped += ' --search-index "$SLURM_ARRAY_TASK_ID"'
+        else:
+            raw = {"runs": rows, "folds": inputs.cohort_folds(rows, configuration["folds"])}
+            tasks = len(screening.discovery_scopes(raw))
+            wrapped += ' --scope-index "$SLURM_ARRAY_TASK_ID"'
+        arguments.append(f"--array=0-{tasks - 1}%{array_parallelism}")
     arguments.extend(["--wrap", wrapped])
     result = subprocess.run(arguments, check=True, capture_output=True, text=True)  # noqa: S603
     typer.echo(result.stdout.strip())
