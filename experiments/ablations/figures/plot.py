@@ -11,7 +11,7 @@ from omegaconf import OmegaConf
 from alphanovo.utils.logging import configure_logging
 from experiments.ablations.figures import beam_curve, peptide_recall
 from experiments.ablations.figures.forest import render_forest, species_groups
-from experiments.ablations.figures.regimes import SPECIES_COHORTS
+from experiments.ablations.species import SPECIES_COHORTS
 
 app = typer.Typer(no_args_is_help=True)
 

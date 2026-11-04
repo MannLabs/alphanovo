@@ -13,6 +13,7 @@ from pyteomics import mgf
 
 from alphanovo.peptides import parse_modified_sequence, reference_residue_masses
 from alphanovo.tokenizers import Alphabet, BatchConverter
+from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import MassAUC, MassPrecisionRecallBatched, MassRecallAtFDR
 
 PredictionData = tuple[list[str], list[str], list[str], torch.Tensor | None]
@@ -188,10 +189,9 @@ def calculate_metrics(prepared: PreparedPredictions) -> dict[str, Any]:
 
 
 def _export_rows(prepared: PreparedPredictions) -> pd.DataFrame:
-    metric = MassPrecisionRecallBatched(Alphabet())
     rows = prepared.rows.copy()
     rows["is_correct"] = [
-        bool(metric.aa_pep_matching_masses([pred], [ref], conf=None, threshold=None)[4])
+        mass_peptide_match(ref, pred)
         for pred, ref in zip(prepared.prediction_masses, prepared.reference_masses, strict=True)
     ]
     return rows

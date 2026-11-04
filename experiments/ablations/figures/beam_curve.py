@@ -18,10 +18,9 @@ from experiments.ablations.figures.inference_results import (
     load_aligned_panel,
 )
 from experiments.ablations.figures.peptide_recall import BootstrapResult, absolute_bootstrap
-from experiments.ablations.figures.regimes import SPECIES_COHORTS
 from experiments.ablations.figures.shared import panel_style
 from experiments.ablations.figures.statistics import write_statistics
-from experiments.ablations.species import SPECIES, Species
+from experiments.ablations.species import SPECIES, SPECIES_COHORTS, Species
 
 
 def select_sources(sources: list[dict], split: str) -> tuple[dict[str, InferenceSelection], dict[str, int]]:

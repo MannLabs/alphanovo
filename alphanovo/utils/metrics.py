@@ -23,8 +23,8 @@ import torch
 import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
 
-from alphanovo.peptides.matching import mass_aa_match_count
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.mass_metrics import mass_aa_match_count
 from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
@@ -841,7 +841,12 @@ class MassMetrics(AbstractPeptideMetric):
         masses_pred: list[float],
     ) -> int:
         """Number of AA matches with novor method."""
-        return mass_aa_match_count(masses_targ, masses_pred, self.cum_mass_threshold, self.ind_mass_threshold)
+        return mass_aa_match_count(
+            masses_targ,
+            masses_pred,
+            cum_mass_threshold=self.cum_mass_threshold,
+            ind_mass_threshold=self.ind_mass_threshold,
+        )
 
 
 class MassAUC(MassMetrics):

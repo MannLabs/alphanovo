@@ -15,13 +15,10 @@ from experiments.ablations.figures.inference_results import (
     PairedSpectrumCorrectness,
     load_aligned_panel,
 )
-from experiments.ablations.figures.regimes import (
-    NONTRYPTIC,
-    TEST_REGIMES,
-)
 from experiments.ablations.figures.statistics import write_statistics
 from experiments.ablations.figures.study_inputs import panel_groups
 from experiments.ablations.labels import LABELS
+from experiments.ablations.species import NONTRYPTIC, TEST_REGIMES
 
 MEASURE = "spectrum_weighted_absolute_peptide_recall"
 

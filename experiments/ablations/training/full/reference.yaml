@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /hydra/launcher: slurm_dais_b200_gpu
+  - override /hydra/launcher: slurm_dais_gpu
   - _self_
 
 logs:
@@ -11,4 +11,17 @@ logs:
 
 hydra:
   launcher:
+    tasks_per_node: ${compute.devices}
+    cpus_per_task: 12
+    mem_gb: 512
+    timeout_min: 1440
     qos: g0008
+    additional_parameters:
+      gres: gpu:b200:${compute.devices}
+    srun_args:
+      - --gpu-bind=none
+      - --gres-flags=allow-task-sharing
+      - --kill-on-bad-exit=1
+    setup:
+      - export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" MKL_NUM_THREADS="$SLURM_CPUS_PER_TASK"
+      - export DDP_TIMEOUT_SECONDS=600

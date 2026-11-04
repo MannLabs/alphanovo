@@ -15,12 +15,10 @@ def test_v083_data_and_two_gpu_overrides_compose() -> None:
             config_name="train",
             overrides=[
                 "data=dais_metaptcm_v083_hf",
-                "hydra/launcher=slurm_dais_h200_gpu1",
+                "hydra/launcher=slurm_dais_gpu1",
                 "hydra.launcher.cpus_per_task=8",
                 "hydra.launcher.tasks_per_node=2",
                 "hydra.launcher.mem_gb=480",
-                "~hydra.launcher.gpus_per_node",
-                "~hydra.launcher.gpus_per_task",
                 "hydra.launcher.additional_parameters.gres=gpu:h200:2",
             ],
             return_hydra_config=True,

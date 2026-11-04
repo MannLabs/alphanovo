@@ -1,8 +1,9 @@
 # Ablation figures
 
 Compare peptide recall across model variants, inference settings and beam budgets.
-Recall is the percentage of all evaluated spectra sequenced correctly, with the
-recorded `score >= 0` gate. Validation and test species are shown separately.
+Recall is the fraction of all evaluated spectra sequenced correctly, with the
+recorded `score >= 0` gate. Forest panels display recall from zero to one.
+Validation and test species are shown separately.
 
 Run from the repository root after completing [inference](../inference/README.md).
 The study selects evaluation manifests, cohorts and bootstrap settings; the beam
@@ -16,7 +17,8 @@ uv run --no-sync python -m experiments.ablations.figures.plot beam \
 ```
 
 Both commands calculate statistics and save PDF and PNG panels under `figures/`,
-alongside measured geometry in `layout.json`. Use a fresh output directory.
+alongside measured geometry in `layout.json`. Saved statistics include the
+analysis metadata, interval table and paired bootstrap draws. Use a fresh output directory.
 To redraw saved estimates and intervals without recalculating statistics:
 
 ```bash
@@ -28,7 +30,10 @@ uv run --no-sync python -m experiments.ablations.figures.plot render \
 Recall axes scale automatically. For fixed or broken axes, add `--plot-config`
 with a YAML file whose `x_ranges` maps every displayed cohort to one range,
 `[[minimum, maximum]]`, or two, `[[minimum, break_start], [break_end, maximum]]`,
-in percent. Each estimate and confidence interval must fit within one range.
+as fractions from zero to one. Each estimate and confidence interval must fit
+within one range. A cohort's axis is shared by all rows, including MassiveKB.
+Ticks use regular intervals within the visible ranges. Each column heading
+reports the reference model's recall.
 
 The paired 95% percentile confidence intervals resample unmodified,
 I/L-normalized peptide-backbone clusters with replacement, retaining spectrum

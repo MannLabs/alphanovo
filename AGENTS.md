@@ -99,6 +99,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Use `pyprojroot` for repository discovery instead of fixed parent counts. Anchor discovery to the source file when it must work outside the repository's working directory.
 - Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.

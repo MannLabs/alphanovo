@@ -10,7 +10,7 @@ from matplotlib.ticker import MaxNLocator
 
 @dataclass(frozen=True)
 class IntervalRow:
-    """One supplied metric estimate and its already computed confidence interval."""
+    """One recall estimate and its supplied confidence interval, as fractions."""
 
     variant: str
     label: str
@@ -40,7 +40,7 @@ def _interval_values(record: Mapping) -> tuple[list[float], str, bool]:
     is_reference = record["is_reference"]
     if any(not 0 <= value <= 100 for value in values if math.isfinite(value)):
         raise ValueError("Absolute recall requires empirical intervals and values between zero and 100 percent.")
-    return values, status, is_reference
+    return [value / 100 for value in values], status, is_reference
 
 
 def _rows(records: Sequence[Mapping]) -> list[IntervalRow]:
@@ -63,6 +63,6 @@ def _ticks(rows: Sequence[IntervalRow]) -> tuple[np.ndarray, tuple[str, ...]]:
     upper = max(max(row.upper, row.estimate) if row.ci_available else row.estimate for row in rows)
     span = upper - lower or 1.0
     ticks = MaxNLocator(nbins=4, min_n_ticks=3).tick_values(lower - span * 0.05, upper + span * 0.05)
-    ticks = np.unique(np.clip(ticks, 0.0, 100.0))
+    ticks = np.unique(np.clip(ticks, 0.0, 1.0))
     labels = tuple(f"{value:g}" for value in ticks)
     return ticks, labels

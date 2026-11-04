@@ -8,6 +8,7 @@ import numpy as np
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
+from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import MassRecallAtFDR
 from experiments.ablations.prediction_inputs import (
     align_prediction_rows,
@@ -92,7 +93,7 @@ def score_predictions(rows: list[dict], alphabet: Alphabet) -> tuple[np.ndarray,
         raise ValueError("Prediction scores must be finite.")
     matches = np.asarray(
         [
-            bool(metric.aa_pep_matching_masses([prediction], [target], conf=None, threshold=None)[4])
+            mass_peptide_match(target, prediction)
             for prediction, target in zip(
                 alphabet.residue_mass_rows(predictions), alphabet.residue_mass_rows(targets), strict=True
             )

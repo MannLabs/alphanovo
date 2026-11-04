@@ -4,7 +4,7 @@
 #
 # Usage:
 #   uv run python scripts/train.py \
-#   +multi_gpu=multi_gpu_16x hydra/launcher=slurm_dais_h200_gpu \
+#   +multi_gpu=multi_gpu_16x hydra/launcher=slurm_dais_gpu hydra.launcher.tasks_per_node=8 \
 #   hydra.launcher.additional_parameters.gres=gpu:b200:8 -m
 
 defaults:

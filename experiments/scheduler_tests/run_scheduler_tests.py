@@ -5,18 +5,18 @@ Usage
 -----
 One B200 GPU on DAIS:
     uv run python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_tests=1gpu_baseline hydra/launcher=slurm_dais_h200_gpu1 \\
+        +scheduler_tests=1gpu_baseline hydra/launcher=slurm_dais_gpu1 \\
         hydra.launcher.additional_parameters.gres=gpu:b200:1 -m
 
 Eight B200 GPUs on one node:
     uv run python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_tests=8gpu_1node hydra/launcher=slurm_dais_h200_gpu1 \\
-        hydra.launcher.gpus_per_node=8 hydra.launcher.gpus_per_task=8 \\
+        +scheduler_tests=8gpu_1node hydra/launcher=slurm_dais_gpu1 \\
+        hydra.launcher.tasks_per_node=8 \\
         hydra.launcher.additional_parameters.gres=gpu:b200:8 -m
 
 Sixteen B200 GPUs across two nodes:
     uv run python experiments/scheduler_tests/run_scheduler_tests.py \\
-        +scheduler_tests=16gpu_2node hydra/launcher=slurm_dais_h200_gpu \\
+        +scheduler_tests=16gpu_2node hydra/launcher=slurm_dais_gpu hydra.launcher.tasks_per_node=8 \\
         hydra.launcher.additional_parameters.gres=gpu:b200:8 -m
 
 Local execution:

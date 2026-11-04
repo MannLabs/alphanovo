@@ -14,6 +14,7 @@ from alphanovo.peptides import (
     reference_residue_masses,
 )
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
+from alphanovo.utils.mass_metrics import mass_peptide_match
 from alphanovo.utils.metrics import MassAUC, MassPrecisionRecall, MassPrecisionRecallBatched, MassRecallAtFDR
 
 
@@ -107,6 +108,40 @@ def test_chemical_denominators_include_abstentions_and_unresolved_predictions(al
     assert float(result["aa_recall"]) == pytest.approx(1 / 3)
     assert float(result["pep_precision"]) == pytest.approx(0.5)
     assert float(result["pep_recall"]) == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize(
+    ("target", "prediction", "expected"),
+    [
+        ([100.0, 110.0], [100.0, 110.0], True),
+        ([100.0, 110.0], [100.0625, 109.9375], True),
+        ([100.0, 110.0], [101.0, 109.0], False),
+        ([100.0, 110.0], [100.0, 110.0, 120.0], False),
+        ([100.0, 110.0], [100.0, float("nan")], False),
+        ([100.0, 110.0], [], False),
+        ([], [100.0], False),
+        ([], [], False),
+    ],
+)
+def test_shared_peptide_matching_preserves_metric_correctness(alphabet, target, prediction, expected):
+    assert mass_peptide_match(target, prediction) is expected
+    metric = MassRecallAtFDR(alphabet)
+    counts = metric.aa_pep_matching_masses([prediction], [target], conf=None, threshold=None)
+    assert bool(counts[4]) is expected
+
+
+@pytest.mark.parametrize(
+    ("target", "prediction", "tolerances"),
+    [
+        ([100.0], [100.0625], {"ind_mass_threshold": 0.0625}),
+        ([100.0, 100.0], [100.0625, 100.0625], {"cum_mass_threshold": 0.125}),
+    ],
+)
+def test_shared_peptide_matching_keeps_exclusive_tolerance_boundaries(alphabet, target, prediction, tolerances):
+    assert mass_peptide_match(target, prediction)
+    assert not mass_peptide_match(target, prediction, **tolerances)
+    metric = MassRecallAtFDR(alphabet, **tolerances)
+    assert metric.aa_pep_matching_masses([prediction], [target], conf=None, threshold=None)[4] == 0
 
 
 def test_fdr_recall_keeps_abstaining_references_in_denominator(alphabet):

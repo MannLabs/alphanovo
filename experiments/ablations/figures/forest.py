@@ -14,6 +14,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.path import Path as MarkerPath
 from matplotlib.text import Text
+from matplotlib.ticker import MaxNLocator
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -87,7 +88,7 @@ def species_groups() -> tuple[ColumnGroup, ...]:
 
 @dataclass(frozen=True)
 class AxisSegment:
-    """An explicitly visible recall range and its unchanged tick positions."""
+    """A visible recall range and its regular tick positions."""
 
     limits: tuple[float, float]
     ticks: tuple[float, ...]
@@ -180,7 +181,8 @@ def _headings(rows: list[DisplayRow], spec: FigureSpec) -> tuple[str, ...]:
     headings = []
     for index, (_, title) in enumerate(spec.cohorts):
         interval = rows[0].intervals[index]
-        headings.append(f"{title}\nn = {interval.n_spectra:,}")
+        baseline = spec.baselines["training"][index]
+        headings.append(f"{title}\nn = {interval.n_spectra:,}\nBaseline = {baseline:.3f}")
     return tuple(headings)
 
 
@@ -195,14 +197,15 @@ def _axis_segments(rows: list[DisplayRow], cohorts: tuple, x_ranges: dict | None
         if not (np.diff(ranges.ravel()) > 0).all():
             raise ValueError(f"Recall ranges must be increasing and separated in {panel}.")
         _validate_visible_intervals(rows, index, panel, ranges)
-        columns.append(
-            tuple(
-                AxisSegment(
-                    tuple(limits), tuple(limits), tuple(np.format_float_positional(value, trim="-") for value in limits)
-                )
-                for limits in ranges
-            )
-        )
+        segments = []
+        for lower, upper in ranges:
+            ticks = MaxNLocator(nbins=3, steps=[1, 2, 5, 10]).tick_values(lower, upper)
+            decimals = max(2, -int(np.floor(np.log10(ticks[1] - ticks[0]))))
+            ticks = np.round(ticks, decimals)
+            ticks = ticks[(lower <= ticks) & (ticks <= upper)]
+            labels = tuple(f"{value:.{decimals}f}" for value in ticks)
+            segments.append(AxisSegment((lower, upper), tuple(ticks), labels))
+        columns.append(tuple(segments))
     return tuple(columns)
 
 
@@ -235,13 +238,25 @@ def _break_extent(fig: Figure) -> tuple[float, float]:
 def _column_minimum(
     fig: Figure, segments: tuple[AxisSegment, ...], break_gap: float, intervals: list[IntervalRow]
 ) -> float:
-    gap = plot_settings.font_sizes["small"] / 2
+    gap = plot_settings.font_sizes["small"] / 4
     total_span = sum(segment.limits[1] - segment.limits[0] for segment in segments)
     minimum = 0.0
     for segment in segments:
         widths = [text_size(fig, label, plot_settings.axes["tick_size"])[0] for label in segment.labels]
-        required = sum((left + right) / 2 + gap for left, right in pairwise(widths))
-        required += (widths[0] + widths[-1]) / 2
+        lower, upper = segment.limits
+        bounds = []
+        for tick, width in zip(segment.ticks, widths, strict=True):
+            position = (tick - lower) / (upper - lower)
+            left = 0 if tick == lower else -width if tick == upper else -width / 2
+            bounds.append((position, left, left + width))
+        required = 0.0
+        for position, left, right in bounds:
+            if position > 0:
+                required = max(required, -left / position)
+            if position < 1:
+                required = max(required, right / (1 - position))
+        for (left_position, _, right), (right_position, left, _) in pairwise(bounds):
+            required = max(required, (right - left + gap) / (right_position - left_position))
         if any(not row.ci_available and segment.limits[0] <= row.estimate <= segment.limits[1] for row in intervals):
             required = max(required, text_size(fig, "CI unavailable", plot_settings.font_sizes["small"])[0])
         fraction = (segment.limits[1] - segment.limits[0]) / total_span
@@ -361,7 +376,7 @@ def _layout(
     width = selected * 72 / 25.4
     column_width = (width - left - right - (len(cohorts) - 1) * column_gap) / len(cohorts)
     column_groups = _wrap_group_headings(fig, column_groups, column_width, column_gap)
-    measure = "Peptide recall (% of all spectra)"
+    measure = "Peptide recall (fraction of all spectra)"
     xlabel = wrap_text(fig, measure, plot_settings.axes["label_size"], width - 2 * pad)
     tick_band = (
         max(mpl.rcParams["xtick.major.size"], break_height / 2)
@@ -451,9 +466,12 @@ def _draw_baselines(ax: Axes, layout: ForestLayout, index: int) -> None:
         line.set_gid(f"baseline-{index}-decoder-direction")
 
 
-def _inset_tick_labels(labels: list[Text]) -> None:
-    labels[0].set_horizontalalignment("left")
-    labels[-1].set_horizontalalignment("right")
+def _inset_tick_labels(labels: list[Text], limits: tuple[float, float]) -> None:
+    for label in labels:
+        if label.get_position()[0] == limits[0]:
+            label.set_horizontalalignment("left")
+        elif label.get_position()[0] == limits[1]:
+            label.set_horizontalalignment("right")
 
 
 def _draw_column(
@@ -485,7 +503,7 @@ def _draw_column(
         ax.set_xlim(lower, upper)
         ax.set_ylim(0, layout.plot_height)
         ax.set_xticks(segment.ticks, segment.labels, fontsize=plot_settings.axes["tick_size"])
-        _inset_tick_labels(ax.get_xticklabels())
+        _inset_tick_labels(ax.get_xticklabels(), segment.limits)
         ax.set_yticks([])
         ax.spines["left"].set_visible(False)
         _draw_baselines(ax, layout, index)
@@ -616,7 +634,7 @@ def render_forest(
     column_groups : tuple of ColumnGroup
         Headings spanning adjacent cohort columns.
     x_ranges : dict, optional
-        Visible recall ranges keyed by cohort, or an automatic continuous scale.
+        Visible recall fractions keyed by cohort, or an automatic continuous scale.
 
     Returns
     -------
@@ -635,6 +653,7 @@ def render_forest(
         plt.close(fig)
     metadata = {
         "measure": "spectrum_weighted_absolute_peptide_recall",
+        "recall_unit": "fraction",
         "bootstrap": report["bootstrap"],
         "bootstrap_sample_sizes": dict(zip((panel for panel, _ in cohorts), spec.bootstrap_sizes, strict=True)),
         "ablation_colors": panel_style.ABLATION_COLORS,

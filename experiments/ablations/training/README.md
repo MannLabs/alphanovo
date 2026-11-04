@@ -32,9 +32,10 @@ uv run --no-sync python -m scripts.train --multirun \
 ```
 
 Hydra/Submitit saves resolved configurations, logs and checkpoints per run.
-The full training preset requests one uninterrupted 24-hour allocation per variant,
-with requeue, timeout retries and checkpoint resumption disabled. Keep the checkout
-unchanged until its jobs finish.
+The full training preset requests B200 GPUs on DAIS in one uninterrupted 24-hour
+allocation per variant, with requeue, timeout retries and checkpoint resumption
+disabled. Its resource settings override the shared `gpu` partition launcher.
+Keep the checkout unchanged until its jobs finish.
 
 The `full=massive` preset trains the reference architecture on a finalized,
 balanced MASSIVE corpus. Set `ALPHANOVO_MASSIVE_DATA_ROOT` and
