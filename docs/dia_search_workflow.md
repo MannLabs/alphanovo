@@ -10,7 +10,7 @@ flowchart LR
     S --> A[Analyze report]
 ```
 
-[`config/dia_search.yaml`](../config/dia_search.yaml) defines stage resources and workflow settings.
+[`config/search_stages/shared.yaml`](../config/search_stages/shared.yaml) holds the inference and FASTA-extension settings and stages shared with the [DDA workflow](dda_search_workflow.md); [`config/dia_search.yaml`](../config/dia_search.yaml) adds the spectral-library, search and analysis stages. [`alphanovo/cli/search.py`](../alphanovo/cli/search.py) selects and submits the stages of both workflows.
 
 The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 

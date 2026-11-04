@@ -35,7 +35,7 @@ def executors(monkeypatch):
     for index, executor in enumerate(executors):
         executor.submit.return_value.job_id = str(101 + index)
     executors[0].map_array.return_value = [SimpleNamespace(job_id="101_0")]
-    monkeypatch.setattr(dia_search.submitit, "AutoExecutor", Mock(side_effect=executors))
+    monkeypatch.setattr(search.submitit, "AutoExecutor", Mock(side_effect=executors))
     return executors
 
 
@@ -69,7 +69,7 @@ def test_preflight_checks_generated_inputs_before_submission(dia_config, executo
         dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
     assert not Path(dia_config.paths.output_dir).exists()
-    dia_search.submitit.AutoExecutor.assert_not_called()
+    search.submitit.AutoExecutor.assert_not_called()
 
 
 def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
@@ -98,7 +98,7 @@ def test_extend_fasta_filters_composed_reference_alternatives(
     dia_config.paths.predictions = [str(predictions)]
     dia_config.filter.mass_equiv_max_substitutions = substitutions
 
-    search.run_extend_fasta_job(dia_config, tmp_path)
+    search.run_extend_fasta_job(dia_config)
 
     fasta = (Path(dia_config.paths.output_dir) / "extended.fasta").read_text(encoding="utf-8")
     assert ("VEIIANDQGDR" in fasta) is appended
@@ -175,7 +175,7 @@ def test_submit_pipeline_can_run_search_only(dia_config, monkeypatch, executors)
     assert job_ids == {"search": "101"}
     assert executors[0].submit.call_args.args[0] is dia_search._run_search_job
     assert all("slurm_dependency" not in call.kwargs for call in executors[0].update_parameters.call_args_list)
-    dia_search.submitit.AutoExecutor.assert_called_once()
+    search.submitit.AutoExecutor.assert_called_once()
 
 
 def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, monkeypatch) -> None:

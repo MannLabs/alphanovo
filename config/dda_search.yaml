@@ -1,14 +1,10 @@
 defaults:
+  - search_stages: shared
   - _self_
   - dda_search/dataset: null
 
 paths:
-  checkpoint: null
-  hdf_dir: null
-  predictions: []
-  reference_fastas: []
   dda_files: []
-  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/dda_search
   scratch_root: null
   target_decoy_fasta: null
   fragpipe_workflow: null
@@ -18,17 +14,6 @@ tools:
   fragpipe: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/bin/fragpipe
   tools_folder: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/tools
   java_home: /fs/pool/pool-apps-rzg/system/SLE_15/packages/x86_64/jdk/17.0.10
-
-inference:
-  hydra_overrides: []
-
-filter:
-  min_score: 0.9
-  use_anchor_bags: true
-  mass_equiv: true
-  mass_equiv_max_substitutions: 2
-  require_full_coverage: false
-  remove_precursor_penalty: false
 
 msfragger:
   workflow_template: /fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe/workflows/Default.workflow
@@ -53,37 +38,11 @@ msfragger:
     percolator.keep-tsv-files: "true"
 
 workflow:
-  from_stage: inference
-  only_stage: null
-  hardware:
-    gpu_partition: p.hpcl91
-    cpu_partition: p.hpcl94c
-  executor:
-    cluster: slurm
-    folder: ${paths.output_dir}/logs/submitit/%j
-    slurm_max_num_timeout: 0
   stages:
     inference:
-      slurm_partition: ${workflow.hardware.gpu_partition}
-      timeout_min: 300
-      cpus_per_task: 10
-      gpus_per_node: 1
-      slurm_gpus_per_task: 1
-      tasks_per_node: 1
-      mem_gb: 120
-      name: alphanovo-inference
-      slurm_signal_delay_s: 120
       slurm_array_parallelism: 4
     extend_fasta:
-      slurm_partition: ${workflow.hardware.cpu_partition}
       timeout_min: 60
-      cpus_per_task: 1
-      gpus_per_node: 0
-      slurm_gpus_per_task: 0
-      tasks_per_node: 1
-      mem_gb: 16
-      name: extend-fasta
-      slurm_signal_delay_s: 120
     search:
       slurm_partition: ${workflow.hardware.cpu_partition}
       nodes: 1

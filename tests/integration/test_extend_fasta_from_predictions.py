@@ -697,3 +697,18 @@ class TestPerformAnchorBagSearch:
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable
         assert searched == 1
+
+    @pytest.mark.parametrize(("protein", "found"), [("XYZACDEFGHIKXYZ", {"ACDEFGHIK"}), ("XYZMMMMMMMMXYZ", set())])
+    def test_peptide_with_any_searchable_bag_is_searched(self, tmp_path, protein, found):
+        """A peptide is unsearchable only when all its bags are; otherwise its searchable bags decide."""
+        fasta_path = tmp_path / "test.fasta"
+        write_fasta(fasta_path, {"prot1": protein})
+        peptide_to_bag = {"ACDEFGHIK": {"ACDEF[GH]IK", "[ACD]EF[GHI]K"}}
+
+        found_by_bags, unsearchable, searched = _perform_anchor_bag_search(
+            {"ACDEFGHIK"}, peptide_to_bag, parse_fasta(fasta_path), 1
+        )
+
+        assert found_by_bags == found
+        assert unsearchable == set()
+        assert searched == 1

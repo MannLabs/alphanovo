@@ -20,30 +20,24 @@ from contextlib import contextmanager, nullcontext
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, cast
+from typing import cast
 
-import submitit
-import typer
 from loguru import logger
-from omegaconf import DictConfig, ListConfig, OmegaConf
-from pyprojroot import find_root
+from omegaconf import DictConfig, OmegaConf
 from pyteomics import fasta
 
-from alphanovo.cli.extend_fasta import resolve_prediction_paths
-from alphanovo.cli.search import inference_inputs, run_extend_fasta_job, run_inference_job
-from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
-from alphanovo.utils.peptides import normalize_peptide_sequence
-from scripts.dda_search.fragpipe import (
+from alphanovo.cli import search
+from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
+from alphanovo.utils.entrapment import appended_only, passes_percolator_probability, target_proteins
+from alphanovo.utils.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
     fragpipe_environment,
     prepare_acquisitions,
     read_fragpipe_manifest,
 )
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
-app = typer.Typer(add_completion=False, no_args_is_help=True)
-APPENDED_PREFIX = "a|"
-DECOY_PREFIX = "rev_"
 DATABASE_LINE = re.compile(r"^([ \t]*database\.db-path[ \t]*=)[^\r\n]*", re.MULTILINE)
 INPUT_PATHS = ("target_decoy_fasta", "fragpipe_workflow", "fragpipe_manifest")
 TOOL_PATHS = ("fragpipe", "tools_folder", "java_home")
@@ -51,9 +45,7 @@ TOOL_PATHS = ("fragpipe", "tools_folder", "java_home")
 PERCOLATOR_MAX_THREADS = 128
 
 
-def _workflow_fields(path: Path) -> tuple[str, dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as handle:
-        contents = handle.read()
+def _workflow_fields(contents: str) -> dict[str, str]:
     fields = {}
     for line in contents.splitlines():
         stripped = line.strip()
@@ -63,11 +55,21 @@ def _workflow_fields(path: Path) -> tuple[str, dict[str, str]]:
         if not separator or key.strip() in fields:
             raise ValueError(f"Invalid or repeated FragPipe workflow field: {line}")
         fields[key.strip()] = value.strip()
+    return fields
+
+
+def _check_workflow_fields(fields: dict[str, str]) -> None:
     if fields.get("database.decoy-tag") != DECOY_PREFIX:
         raise ValueError(f"FragPipe workflow must set database.decoy-tag={DECOY_PREFIX}")
     if fields.get("msfragger.run-msfragger") != "true":
         raise ValueError("FragPipe workflow must set msfragger.run-msfragger=true")
-    return contents, fields
+
+
+def _read_workflow(path: Path) -> str:
+    with path.open(newline="", encoding="utf-8") as handle:
+        contents = handle.read()
+    _check_workflow_fields(_workflow_fields(contents))
+    return contents
 
 
 def _search_resources(config: DictConfig) -> tuple[int, int]:
@@ -120,7 +122,7 @@ def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
     if Path(resolved.paths.output_dir).exists():
         raise FileExistsError(f"Search output directory already exists: {resolved.paths.output_dir}")
     _search_resources(resolved)
-    _workflow_fields(Path(resolved.paths.fragpipe_workflow))
+    _read_workflow(Path(resolved.paths.fragpipe_workflow))
     read_fragpipe_manifest(Path(resolved.paths.fragpipe_manifest))
     return resolved
 
@@ -155,7 +157,7 @@ def _search_logging(stage: Path) -> Iterator[None]:
 
 
 def _search_workflow(config: DictConfig, stage: Path) -> Path:
-    contents, _ = _workflow_fields(Path(config.paths.fragpipe_workflow))
+    contents = _read_workflow(Path(config.paths.fragpipe_workflow))
     # MSFragger writes its peptide index next to the database, so every search reads a private link.
     database = stage / "database" / Path(config.paths.target_decoy_fasta).name
     database.parent.mkdir()
@@ -181,9 +183,11 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
     )
     with _search_logging(stage), directory_context as directory:
         execution_root = Path(directory)
-        # MSFragger writes its outputs next to each acquisition, so every search reads private copies.
         manifest, execution_inputs = prepare_acquisitions(
-            Path(config.paths.fragpipe_manifest), stage, acquisition_dir=execution_root / "inputs"
+            Path(config.paths.fragpipe_manifest),
+            stage,
+            acquisition_dir=execution_root / "inputs",
+            copy=scratch_root is not None,
         )
         ram_gb, threads_configured = _search_resources(config)
         threads = min(
@@ -215,7 +219,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
 
 
 def run_dda_search(config: DictConfig, *, scratch_root: Path | None = None) -> dict:
-    """Run one prepared FragPipe search with private acquisition copies.
+    """Run one prepared FragPipe search on private acquisition copies or links.
 
     Parameters
     ----------
@@ -223,6 +227,7 @@ def run_dda_search(config: DictConfig, *, scratch_root: Path | None = None) -> d
         Target/decoy FASTA, FragPipe workflow, acquisition manifest, tools and resources.
     scratch_root : Path or None
         Existing directory for temporary acquisition copies and working files.
+        Without it, the search links to the acquisitions from its output directory.
 
     Returns
     -------
@@ -244,6 +249,7 @@ class DDASearchStep(StrEnum):
 
 
 DDA_SEARCH_STEPS = tuple(DDASearchStep)
+SEARCH_STAGE_DIRECTORIES = ("search_inputs", "search")
 
 
 def select_steps(config: DictConfig) -> tuple[DDASearchStep, ...]:
@@ -259,13 +265,7 @@ def select_steps(config: DictConfig) -> tuple[DDASearchStep, ...]:
     tuple of DDASearchStep
         Selected stages in execution order.
     """
-    first = DDASearchStep(config.workflow.from_stage)
-    selected = config.workflow.only_stage
-    if selected is not None:
-        if first != DDASearchStep.INFERENCE:
-            raise ValueError("workflow.from_stage and workflow.only_stage cannot both select stages")
-        return (DDASearchStep(selected),)
-    return DDA_SEARCH_STEPS[DDA_SEARCH_STEPS.index(first) :]
+    return search.select_steps(config, DDA_SEARCH_STEPS)
 
 
 def read_dda_files(config: DictConfig) -> list[Path]:
@@ -282,45 +282,37 @@ def read_dda_files(config: DictConfig) -> list[Path]:
     list of Path
         Acquisitions in the configured order.
     """
-    source = config.paths.dda_files
-    if isinstance(source, (list, ListConfig)):
-        acquisitions = [Path(path) for path in source]
-    else:
-        with Path(source).open(newline="", encoding="utf-8") as stream:
-            records = csv.reader(stream)
-            next(records)
-            acquisitions = [Path(record[1]) for record in records]
-    if not acquisitions:
-        raise ValueError("paths.dda_files must contain at least one acquisition")
+    acquisitions = search.read_acquisition_files(config.paths.dda_files)
     if len({path.stem for path in acquisitions}) != len(acquisitions):
         raise ValueError("DDA acquisition stems must be unique for MSFragger output files")
     return acquisitions
 
 
-def _extension_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -> list[Path]:
-    if not config.paths.reference_fastas:
-        raise ValueError("paths.reference_fastas is required for FASTA extension")
-    required = list(map(Path, config.paths.reference_fastas))
-    if DDASearchStep.INFERENCE not in steps:
-        predictions = resolve_prediction_paths(config.paths.predictions)
-        if not predictions:
-            raise FileNotFoundError("No prediction CSV files match paths.predictions")
-        required.extend(predictions)
-    return required
-
-
-def _search_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -> tuple[list[Path], list[Path]]:
+def _search_stage_inputs(config: DictConfig, steps: tuple[DDASearchStep, ...]) -> list[Path]:
+    output = Path(config.paths.output_dir)
+    for name in SEARCH_STAGE_DIRECTORIES:
+        if (output / name).exists():
+            raise FileExistsError(f"Search stage directory already exists: {output / name}")
     acquisitions = read_dda_files(config)
-    required = [*acquisitions, Path(config.tools.fragpipe)]
-    required.append(Path(config.msfragger.workflow_template))
     _search_resources(config)
+    template = Path(config.msfragger.workflow_template)
+    required = [
+        *(("DDA acquisition", path) for path in acquisitions),
+        ("FragPipe executable", Path(config.tools.fragpipe)),
+        ("FragPipe workflow template", template),
+    ]
     if DDASearchStep.EXTEND_FASTA not in steps:
-        required.append(Path(config.paths.output_dir) / "extended.fasta")
-    return required, acquisitions
+        required.append(("extended FASTA", output / "extended.fasta"))
+    search.require_files(required)
+    _check_workflow_fields(fragpipe_workflow_settings(config, output / "search_inputs" / "target_decoy.faa"))
+    return acquisitions
 
 
 def validate_selected_steps(config: DictConfig, steps: tuple[DDASearchStep, ...]) -> tuple[list[Path], list[Path]]:
     """Check inputs that the selected earlier stages will not produce.
+
+    The search stage also checks its FragPipe workflow and refuses existing
+    stage directories, so a bad template or a rerun fails before submission.
 
     Parameters
     ----------
@@ -334,25 +326,13 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DDASearchStep, ...]
     tuple of lists of Path
         Inference HDF files and DDA acquisitions.
     """
-    required = []
-    hdf_files, acquisitions = [], []
-    output = Path(config.paths.output_dir)
-    if DDASearchStep.INFERENCE in steps:
-        if config.paths.checkpoint is None:
-            raise ValueError("paths.checkpoint is required for inference")
-        required.append(Path(config.paths.checkpoint))
-        hdf_files = inference_inputs(config)
-        required.extend(hdf_files)
-    if DDASearchStep.EXTEND_FASTA in steps:
-        required.extend(_extension_stage_inputs(config, steps))
+    required, hdf_files = search.shared_stage_inputs(config, steps)
+    search.require_files(required)
+    acquisitions = []
     if DDASearchStep.SEARCH in steps:
-        search_inputs, acquisitions = _search_stage_inputs(config, steps)
-        required.extend(search_inputs)
+        acquisitions = _search_stage_inputs(config, steps)
     elif DDASearchStep.ANALYSIS in steps:
-        _psm_reports(output / "search")
-    for path in required:
-        if not path.is_file():
-            raise FileNotFoundError(f"Required DDA workflow input is missing: {path}")
+        _psm_reports(Path(config.paths.output_dir) / "search")
     return hdf_files, acquisitions
 
 
@@ -362,7 +342,7 @@ def prepare_target_decoys(source: Path, destination: Path) -> None:
     Reference proteins are reversed whole. Appended AlphaNovo peptides are reversed
     except for their C-terminal residue: whole reversal would move a tryptic peptide's
     K or R to the N terminus, so its decoy would no longer look like a tryptic target.
-    A peptide decoy identical to an appended target is dropped.
+    A peptide decoy that is I/L-equivalent to an appended target is dropped.
 
     Parameters
     ----------
@@ -389,18 +369,45 @@ def prepare_target_decoys(source: Path, destination: Path) -> None:
     >rev_a|alphanovo_1
     EDCAK
     """
-    appended = {sequence for header, sequence in fasta.read(str(source)) if header.startswith(APPENDED_PREFIX)}
+    appended = {
+        normalize_peptide_sequence(sequence)
+        for header, sequence in fasta.read(str(source))
+        if header.startswith(APPENDED_PREFIX)
+    }
     with destination.open("x", encoding="utf-8") as handle:
         for header, sequence in fasta.read(str(source)):
             handle.write(f">{header}\n{sequence}\n")
             is_appended = header.startswith(APPENDED_PREFIX)
             decoy = fasta.reverse(sequence, keep_cterm=is_appended)
-            if not (is_appended and decoy in appended):
+            if not (is_appended and normalize_peptide_sequence(decoy) in appended):
                 handle.write(f">{DECOY_PREFIX}{header}\n{decoy}\n")
 
 
+def fragpipe_workflow_settings(config: DictConfig, database: Path) -> dict[str, str]:
+    """Combine the FragPipe workflow template, overrides, database and slice count.
+
+    Parameters
+    ----------
+    config : DictConfig
+        MSFragger template path, workflow overrides and database slice count.
+    database : Path
+        Target/decoy FASTA for this search batch.
+
+    Returns
+    -------
+    dict of str to str
+        Workflow fields in template order, overridden fields replaced.
+    """
+    settings = _workflow_fields(Path(config.msfragger.workflow_template).read_text(encoding="utf-8"))
+    settings.update({key: str(value) for key, value in config.msfragger.workflow_overrides.items()})
+    settings.update(
+        {"database.db-path": str(database), "msfragger.misc.slice-db": str(config.msfragger.database_slices)}
+    )
+    return settings
+
+
 def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path) -> dict[str, str]:
-    """Write the entrapment search settings with this batch's database and slice count.
+    """Write the search settings with this batch's database and slice count.
 
     Parameters
     ----------
@@ -416,15 +423,8 @@ def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path
     dict of str to str
         Scientific and reporting settings written to the workflow.
     """
-    settings = {}
-    for line in Path(config.msfragger.workflow_template).read_text().splitlines():
-        if "=" in line and not line.lstrip().startswith("#"):
-            key, value = line.split("=", 1)
-            settings[key.strip()] = value.strip()
-    settings.update({key: str(value) for key, value in config.msfragger.workflow_overrides.items()})
-    settings.update(
-        {"database.db-path": str(database), "msfragger.misc.slice-db": str(config.msfragger.database_slices)}
-    )
+    settings = fragpipe_workflow_settings(config, database)
+    _check_workflow_fields(settings)
     workflow.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
     return settings
 
@@ -484,6 +484,11 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     output_path : Path
         Destination for a short text summary. Counts use reported probability
         at least 0.99 and distinguish PSMs from I/L-equivalent peptide sequences.
+
+    Raises
+    ------
+    ValueError
+        If a reported probability is missing, nonfinite or outside [0, 1].
     """
     reports = _psm_reports(search_dir)
     psm_count = alphanovo_psm_count = 0
@@ -491,19 +496,14 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     for report in reports:
         with report.open(newline="") as stream:
             for match in csv.DictReader(stream, delimiter="\t"):
-                probability = float(match["Probability"])
-                proteins = set(re.split(r"[;,]", match["Protein"] + ";" + match["Mapped Proteins"]))
-                targets = {
-                    protein.strip()
-                    for protein in proteins
-                    if protein.strip() and not protein.strip().startswith("rev_")
-                }
-                if not math.isfinite(probability) or probability < ACCEPT_PROBABILITY or not targets:
+                accepted = passes_percolator_probability(match["Probability"])
+                targets = target_proteins(match)
+                if not accepted or not targets:
                     continue
                 sequence = normalize_peptide_sequence(match["Peptide"])
                 psm_count += 1
                 peptides.add(sequence)
-                if all(protein.startswith(APPENDED_PREFIX) for protein in targets):
+                if appended_only(targets):
                     alphanovo_psm_count += 1
                     alphanovo_peptides.add(sequence)
     output_path.write_text(
@@ -521,20 +521,9 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     )
 
 
-def _run_analysis_job(config: DictConfig, repository_root: Path) -> None:
+def _run_analysis_job(config: DictConfig) -> None:
     output = Path(config.paths.output_dir)
     analyze_dda_reports(output / "search", output / "dda_search_report.txt")
-
-
-def _write_submission(
-    config: DictConfig, steps: tuple[DDASearchStep, ...], job_ids: dict[str, str], status: str
-) -> None:
-    output = Path(config.paths.output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    _write_json(
-        output / "dda_search_submission.json",
-        {"status": status, "selected_stages": [step.value for step in steps], "job_ids": job_ids},
-    )
 
 
 def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dict[str, str]:
@@ -545,7 +534,7 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     config : DictConfig
         Dataset paths, filtering settings, MSFragger setup and stage resources.
     repository_root : Path
-        Working directory for inference and shared FASTA preparation.
+        Working directory for inference.
 
     Returns
     -------
@@ -554,53 +543,10 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     """
     steps = select_steps(config)
     hdf_files, acquisitions = validate_selected_steps(config, steps)
-    resolved = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
-    if DDASearchStep.INFERENCE in steps:
-        resolved.paths.predictions = [str(Path(resolved.paths.output_dir) / "predictions/*_predictions.csv")]
-    job_ids = {}
-    previous_job_id = None
-    _write_submission(resolved, steps, job_ids, "submitting")
-    try:
-        for step in steps:
-            executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
-            executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
-            if previous_job_id is not None:
-                executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
-            if step == DDASearchStep.INFERENCE:
-                jobs = executor.map_array(
-                    run_inference_job, [resolved] * len(hdf_files), [repository_root] * len(hdf_files), hdf_files
-                )
-                job_id = str(jobs[0].job_id).split("_", 1)[0]
-            elif step == DDASearchStep.SEARCH:
-                job_id = str(executor.submit(_run_search_job, resolved, acquisitions).job_id).split("_", 1)[0]
-            else:
-                runner = run_extend_fasta_job if step == DDASearchStep.EXTEND_FASTA else _run_analysis_job
-                job_id = str(executor.submit(runner, resolved, repository_root).job_id).split("_", 1)[0]
-            job_ids[step.value] = job_id
-            previous_job_id = job_id
-            _write_submission(resolved, steps, job_ids, "submitting")
-    except Exception:
-        _write_submission(resolved, steps, job_ids, "partial" if job_ids else "failed")
-        raise
-    _write_submission(resolved, steps, job_ids, "submitted")
-    return job_ids
-
-
-@app.command("run")
-def run_cli(
-    config: Annotated[Path, typer.Option("--config", exists=True, dir_okay=False)],
-    scratch_root: Annotated[Path | None, typer.Option("--scratch-root", file_okay=False)] = None,
-) -> None:
-    """Run one already prepared search inside the current allocation."""
-    run_dda_search(OmegaConf.load(config), scratch_root=scratch_root)
-
-
-@app.command("submit")
-def submit_cli(config: Annotated[Path, typer.Option("--config", exists=True, dir_okay=False)]) -> None:
-    """Submit a staged DDA workflow from a YAML configuration."""
-    repository = find_root("pyproject.toml", start=Path(__file__).resolve().parent)
-    typer.echo(submit_dda_search_pipeline(OmegaConf.load(config), repository))
-
-
-if __name__ == "__main__":
-    app()
+    stage_calls = {
+        DDASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),
+        DDASearchStep.EXTEND_FASTA: (search.run_extend_fasta_job, ()),
+        DDASearchStep.SEARCH: (_run_search_job, (acquisitions,)),
+        DDASearchStep.ANALYSIS: (_run_analysis_job, ()),
+    }
+    return search.submit_stages(config, steps, stage_calls, "dda_search_submission.json")

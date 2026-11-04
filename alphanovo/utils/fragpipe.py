@@ -1,4 +1,9 @@
-"""FragPipe runtimes, commands and private acquisition staging."""
+"""FragPipe runtimes, commands and private acquisition staging.
+
+MSFragger writes its outputs next to each acquisition, so every search reads
+the acquisitions from a private directory: copies on local scratch when a
+scratch directory is available, and links to the originals otherwise.
+"""
 
 import os
 import shutil
@@ -136,22 +141,30 @@ def read_fragpipe_manifest(path: Path) -> list[Path]:
     return files
 
 
-def _copy_acquisition(source: Path, destination: Path) -> str:
-    with source.open("rb") as input_handle, destination.open("xb") as output_handle:
-        shutil.copyfileobj(input_handle, output_handle, length=COPY_CHUNK_BYTES)
-    return str(destination.resolve())
+def _stage_acquisition(source: Path, destination: Path, *, copy: bool) -> str:
+    if copy:
+        with source.open("rb") as input_handle, destination.open("xb") as output_handle:
+            shutil.copyfileobj(input_handle, output_handle, length=COPY_CHUNK_BYTES)
+    else:
+        destination.symlink_to(source.resolve())
+    return str(destination)
 
 
-def prepare_acquisitions(manifest: Path, stage: Path, *, acquisition_dir: Path) -> tuple[str, dict[str, str]]:
-    """Stage private acquisition copies and change only manifest path columns.
+def prepare_acquisitions(
+    manifest: Path, stage: Path, *, acquisition_dir: Path, copy: bool
+) -> tuple[str, dict[str, str]]:
+    """Stage private acquisition copies or links and change only manifest path columns.
 
     Parameters
     ----------
     manifest, stage : pathlib.Path
         Frozen caller manifest and existing private search directory.
     acquisition_dir : pathlib.Path
-        New private directory for copied acquisitions, inside either the shared
+        New private directory for staged acquisitions, inside either the shared
         search stage or its temporary scratch workspace.
+    copy : bool
+        Copy acquisitions, for temporary scratch, or link to the originals, for
+        a durable search stage.
 
     Returns
     -------
@@ -171,6 +184,6 @@ def prepare_acquisitions(manifest: Path, stage: Path, *, acquisition_dir: Path) 
             if not separator:
                 raise ValueError("DDA acquisition manifest requires tab-separated fields")
             destination = acquisition_dir / source.name
-            copies[f"acquisition_{number}"] = _copy_acquisition(source, destination)
+            copies[f"acquisition_{number}"] = _stage_acquisition(source, destination, copy=copy)
             output_handle.write(str(destination) + separator + fields)
     return str((private_manifest).resolve()), copies
