@@ -57,3 +57,29 @@ Experiment code can prepare specialized candidate FASTAs and search populations,
 `paths.output_dir` has no default; dataset profiles or an explicit override set it, so two runs never share prediction CSVs or `extended.fasta`.
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
 Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.
+
+## Database grounding
+
+`uv run python -m alphanovo.cli.database_grounding --config /path/to/grounding.yaml` filters existing AlphaNovo predictions using reference-search labels. Example configuration:
+
+```yaml
+paths:
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/grounding/output
+acquisitions:
+  sample.a:
+    predictions: /path/to/predictions.csv
+    source_file: /path/to/sample.a.hdf
+  sample.b:
+    predictions: /path/to/predictions.csv
+    source_file: /path/to/sample.b.hdf
+psm_reports: [/path/to/psm.tsv]
+groups: {condition_a: [sample.a], condition_b: [sample.b]}
+```
+
+Acquisition keys are the basenames in FragPipe's `Spectrum` column, including any dots. `source_file` must equal the prediction CSV value, and `spec_idx` must be the acquisition's actual scan number; no scan offsets are inferred. Predictions use the current `Alphabet` token IDs in `peptide_prediction`, with `score` and `beam_rank`; only rank zero contributes, once per acquisition and scan. Labels retain modifications through AlphaBase's MSFragger translator and use the existing mass-based peptide matching, including I/L equivalence. Conflicting labels for one scan raise an error.
+
+Supply reference-only Philosopher `psm.tsv` reports after the existing 1% filters; targets must also pass `Probability >= 0.99`. To run a search first, set `search` to a prepared DDA YAML with explicit reference target/decoy FASTA, FragPipe workflow and manifest paths. Its digestion and modification settings are used unchanged. The existing Submitit search stage runs the DDA worker followed by filtering. Its output directory must differ from the grounding output directory; `psm_reports` names the reports it will produce.
+
+The cutoff is the lowest score giving at least `1 - fdr` agreement on labelled spectra, accepting tied scores together with `score >= threshold`. Defaults are `fdr: 0.05` and `filtering: pooled`. The pooled calculation always runs; configured groups must partition acquisitions and are calculated separately. Set `filtering: group` to apply each group's own cutoff. Groups without labels or a valid cutoff accept nothing, with no pooled substitution. Omit `groups` for a pooled-only calculation.
+
+`accepted_predictions.csv` preserves prediction columns and adds acquisition (`raw_name`) and group. `thresholds.csv` reports each cutoff, population size, labelled count, accepted labelled/unlabelled counts, agreement and status. Pooled counts include all groups; group rows partition that population. Their accepted counts describe each row's own cutoff. The resolved configuration and log are saved alongside these outputs. This surrogate FDR transfers labelled-subset agreement to unlabelled spectra; it does not separately estimate errors among novel peptides.

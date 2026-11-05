@@ -32,7 +32,6 @@ Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
 in batches; call compute_unbatched() with the full dataset instead of update()/compute().
 """
 
-import bisect
 import inspect
 import warnings
 from abc import ABC, abstractmethod
@@ -1036,8 +1035,12 @@ class MassRecallAtFDR(MassMetrics):
         conf: list[float],
         fdr: float = 0.05,
     ) -> tuple[float, float]:
-        """Get model recall and threshold for specified FDR."""
+        """Return recall and the lowest inclusive score cutoff; infinity accepts nothing."""
         conf_arr = np.array(conf)
+        if not 0 <= fdr <= 1 or not np.isfinite(conf_arr).all():
+            raise ValueError("FDR must be between zero and one, and scores must be finite")
+        if not len(conf_arr):
+            return 0.0, float("inf")
         order = conf_arr.argsort()[::-1]
         matches = np.array(self._get_peptide_matches(targs, preds))
         matches = matches[order]
@@ -1047,14 +1050,13 @@ class MassRecallAtFDR(MassMetrics):
         precision = csum / (np.arange(len(matches)) + 1)
         recall = csum / len(matches)
 
-        # if precision never greater than FDR
-        if all(precision < (1 - fdr)):
-            # recall = 0, threshold = 1
-            return 0.0, 1.0
-
-        # bisect requires ascending order
-        idx = len(precision) - bisect.bisect_right(precision[::-1], 1 - fdr) - 1
-        return recall[idx], conf_arr[idx]
+        # Equal scores must be accepted together; cumulative precision can recover.
+        boundaries = np.r_[conf_arr[:-1] != conf_arr[1:], True]
+        valid = np.flatnonzero(boundaries & (precision >= 1 - fdr))
+        if not len(valid):
+            return 0.0, float("inf")
+        idx = valid[-1]
+        return float(recall[idx]), float(conf_arr[idx])
 
     def _get_peptide_matches(
         self,

@@ -1,0 +1,122 @@
+from unittest.mock import Mock
+
+import pandas as pd
+import pytest
+from omegaconf import OmegaConf
+
+from alphanovo.cli import database_grounding
+from alphanovo.utils.metrics import MassRecallAtFDR
+
+
+@pytest.mark.parametrize(
+    ("matches", "scores", "threshold", "recall"),
+    [
+        ([True] * 19 + [False], list(range(20, 0, -1)), 1, 0.95),
+        ([False] + [True] * 19, list(range(20, 0, -1)), 1, 0.95),
+        ([True, False], [0.9, 0.9], float("inf"), 0),
+        ([False, True], [0.9, 0.9], float("inf"), 0),
+        ([False], [1.0], float("inf"), 0),
+        ([True, True], [1.0, 1.0], 1.0, 1.0),
+    ],
+)
+def test_inclusive_cutoff(matches, scores, threshold, recall, alphabet, encode_peptides):
+    targets = encode_peptides(["PEPTIDE"] * len(matches))
+    predictions = encode_peptides(["PEPTIDE" if match else "AAAAAAA" for match in matches])
+    metric = MassRecallAtFDR(alphabet)
+    assert metric.find_recall_at_fdr(targets, predictions, scores) == pytest.approx((recall, threshold))
+    assert metric.find_recall_at_fdr([], [], []) == (0, float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        metric.find_recall_at_fdr(targets, predictions, [float("nan")] * len(matches))
+
+
+@pytest.fixture
+def grounding_config(tmp_path, alphabet):
+    predictions, report = tmp_path / "predictions.csv", tmp_path / "psm.tsv"
+    frames = []
+    for name, scores in {"run.a": [0.9] * 19 + [0.8], "run.b": [0.8, 1.0], "run.c": [1.0]}.items():
+        frame = pd.DataFrame({"spec_idx": range(1, len(scores) + 1), "score": scores})
+        frame["source_file"] = f"{name}.hdf"
+        frame["beam_rank"] = 0
+        frame["peptide_prediction"] = [alphabet.encode("PEPTIDEM", "Oxidation@M", "8")] * len(scores)
+        frames.append(frame)
+    pd.concat([*frames, frames[0].iloc[[0]].assign(beam_rank=1, score=1)]).to_csv(predictions, index=False)
+    rows = [("run.a", scan, "8M(15.9949)", 0.99, "ref") for scan in range(1, 20)]
+    rows += [rows[0], ("run.a", 20, "", 0.98, "ref"), ("run.b", 1, "", 0.99, "ref"), ("run.c", 1, "", 1, "rev_ref")]
+    pd.DataFrame(
+        [
+            (f"{name}.{scan}.{scan}.2", "PEPTLDEM", mods, probability, protein, "")
+            for name, scan, mods, probability, protein in rows
+        ],
+        columns=["Spectrum", "Peptide", "Assigned Modifications", "Probability", "Protein", "Mapped Proteins"],
+    ).to_csv(report, sep="\t", index=False)
+    config = OmegaConf.create(
+        {
+            "paths": {"output_dir": str(tmp_path / "output")},
+            "psm_reports": [str(report)],
+            "acquisitions": {
+                name: {"predictions": str(predictions), "source_file": f"{name}.hdf"}
+                for name in ("run.a", "run.b", "run.c")
+            },
+            "groups": {"a": ["run.a"], "b": ["run.b"], "c": ["run.c"]},
+        }
+    )
+    return config, tmp_path / "grounding.yaml"
+
+
+@pytest.mark.parametrize(("filtering", "count"), [("pooled", 23), ("group", 19)])
+@pytest.mark.parametrize("search", [False, True])
+def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, count, search):
+    config, path = grounding_config
+    config.filtering = filtering
+    submit, worker = Mock(), Mock()
+    monkeypatch.setattr(database_grounding, "submit_stages", submit)
+    monkeypatch.setattr(database_grounding, "run_dda_search", worker)
+    if search:
+        search_path = path.with_name("search.yaml")
+        OmegaConf.save(
+            OmegaConf.create({"paths": {"output_dir": "search", "scratch_root": None}, "workflow": {}}), search_path
+        )
+        config.search = str(search_path)
+    OmegaConf.save(config, path)
+    database_grounding.main(path)
+    if search:
+        submitted, steps, calls, _ = submit.call_args.args
+        assert steps == (database_grounding.DDASearchStep.SEARCH,)
+        function, arguments = calls["search"]
+        function(submitted, *arguments)
+        worker.assert_called_once_with(submitted.search, scratch_root=None)
+    else:
+        submit.assert_not_called()
+        worker.assert_not_called()
+    accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
+    summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
+    assert len(accepted) == count
+    assert accepted.beam_rank.eq(0).all()
+    assert set(accepted.raw_name) == ({"run.a", "run.b", "run.c"} if filtering == "pooled" else {"run.a"})
+    assert summary.threshold.tolist() == [0.8, 0.9, float("inf"), float("inf")]
+    assert summary.status.tolist() == ["ok", "ok", "no_valid_cutoff", "no_labels"]
+    counts = summary.loc["pooled", ["labelled", "accepted_labelled", "accepted_unlabelled", "agreement"]]
+    assert counts.tolist() == [20, 20, 3, 0.95]
+
+
+@pytest.mark.parametrize("conflict", ["label", "group"])
+def test_conflicting_labels_and_groups_fail(grounding_config, conflict):
+    config, path = grounding_config
+    if conflict == "label":
+        labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
+        pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAA")]).to_csv(
+            config.psm_reports[0], sep="\t", index=False
+        )
+    else:
+        config.groups.b.append("run.a")
+    OmegaConf.save(config, path)
+    with pytest.raises(ValueError):
+        database_grounding.main(path)
+
+
+def test_empty_report_accepts_nothing(grounding_config):
+    config, path = grounding_config
+    pd.read_csv(config.psm_reports[0], sep="\t").iloc[:0].to_csv(config.psm_reports[0], sep="\t", index=False)
+    OmegaConf.save(config, path)
+    database_grounding.main(path)
+    assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty

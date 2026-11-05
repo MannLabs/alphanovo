@@ -118,6 +118,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Let `uv run` manage Python interpreters and environments; avoid custom interpreter selection and `PYTHONPATH` setup for project entry points.
 - Run saved inference configurations through `scripts.inference`; use analysis indexes only to locate evaluation outputs.
 - Keep changes small: reuse existing helpers, remove redundant wrappers and validation, and add code only for a concrete requirement. Before implementing a helper, check existing project helpers and external dependency APIs for equivalent functionality.
+- Prefer fewer lines without code golf; use established names, plain functions and existing implementations. Search the repository and `origin/main` before adding helpers.
+- Before finishing, make a second self-review for duplication, naming, unnecessary classes, defensive coding and code without a concrete purpose.
 - For experiment inputs and artifacts, load configured paths directly and record
   those paths in configuration and artifact records. Do not add file-content
   hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link
