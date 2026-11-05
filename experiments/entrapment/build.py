@@ -4,7 +4,7 @@ import json
 import random
 import tempfile
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -512,6 +512,7 @@ def _filter_candidates(
     scores: Sequence[float],
     filter_reference: dict[str, str],
     prediction_path: Path,
+    workers: int = 1,
 ) -> FilterResult:
     """Screen candidate sequences through the production novelty filter.
 
@@ -530,6 +531,7 @@ def _filter_candidates(
         [prediction_path],
         filter_reference,
         _filter_options(),
+        workers=workers,
     )
 
 
@@ -553,6 +555,42 @@ def _build_filtered_shuffles(
     all_target_predictions: set[str],
     filter_reference: dict[str, str],
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
+    with tempfile.TemporaryDirectory(prefix="entrapment-shuffle-filter-") as temp_dir:
+        directory = Path(temp_dir)
+
+        def screen(candidates: dict[str, str]) -> tuple[set[str], dict[str, object]]:
+            result = _filter_shuffles(candidates, target_scores, filter_reference, directory)
+            return set(result.novel_peptides), _result_receipt(result)
+
+        return build_shuffled_pairs(target_peptides, all_target_predictions, screen)
+
+
+def build_shuffled_pairs(
+    target_peptides: list[str],
+    all_target_predictions: set[str],
+    screen: Callable[[dict[str, str]], tuple[set[str], dict[str, object]]],
+) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
+    """Pair targets with screened, C-terminus-preserving shuffled controls.
+
+    Parameters
+    ----------
+    target_peptides : list of str
+        Distinct I/L-normalized candidates.
+    all_target_predictions : set of str
+        Unselected predictions excluded from the controls, including their
+        mass-equivalent alternatives.
+    screen : callable
+        Screen a target-to-shuffle mapping and return accepted shuffled
+        sequences and the screening record. The same deterministic draws and
+        retry limits apply to every caller.
+
+    Returns
+    -------
+    tuple
+        Sorted pairs, screening records and targets without a valid control.
+        Callers requiring an unchanged target population must reject any
+        nonempty list of unpaired targets before searching.
+    """
     rng = random.Random(SHUFFLED_SEED)  # noqa: S311 - deterministic entrapment shuffling
     universe_lookup_table = _invert_swap_table(build_swap_table())
     forbidden = set(target_peptides) | all_target_predictions
@@ -562,45 +600,54 @@ def _build_filtered_shuffles(
     dropped_targets: set[str] = set()
     iterations: list[dict[str, object]] = []
 
-    with tempfile.TemporaryDirectory(prefix="entrapment-shuffle-filter-") as temp_dir:
-        directory = Path(temp_dir)
-        for iteration in range(100):
-            for target in sorted(active_targets):
-                if target in candidates:
-                    continue
-                candidate = _shuffle(target, rng, forbidden, universe_lookup_table)
-                if candidate is None:
-                    active_targets.remove(target)
-                    dropped_targets.add(target)
-                    continue
-                candidates[target] = candidate
-                forbidden.add(candidate)
+    for iteration in range(100):
+        logger.info(
+            "Shuffle iteration {}: drawing partners for {} targets",
+            iteration + 1,
+            len(active_targets - candidates.keys()),
+        )
+        for target in sorted(active_targets):
+            if target in candidates:
+                continue
+            candidate = _shuffle(target, rng, forbidden, universe_lookup_table)
+            if candidate is None:
+                active_targets.remove(target)
+                dropped_targets.add(target)
+                continue
+            candidates[target] = candidate
+            forbidden.add(candidate)
 
-            result = _filter_shuffles(candidates, target_scores, filter_reference, directory)
-            accepted = set(result.novel_peptides)
-            rejected_targets = {target for target, candidate in candidates.items() if candidate not in accepted}
-            for target in rejected_targets:
-                rejection_counts[target] += 1
-            exhausted_targets = {
-                target for target in rejected_targets if rejection_counts[target] >= MAX_SHUFFLE_FILTER_ATTEMPTS
+        accepted, filter_record = screen(candidates)
+        rejected_targets = {target for target, candidate in candidates.items() if candidate not in accepted}
+        for target in rejected_targets:
+            rejection_counts[target] += 1
+        exhausted_targets = {
+            target for target in rejected_targets if rejection_counts[target] >= MAX_SHUFFLE_FILTER_ATTEMPTS
+        }
+        logger.info(
+            "Shuffle iteration {}: {} accepted, {} rejected, {} targets without a partner",
+            iteration + 1,
+            len(accepted),
+            len(rejected_targets),
+            len(dropped_targets | exhausted_targets),
+        )
+        iterations.append(
+            {
+                "iteration": iteration + 1,
+                "candidate_count": len(candidates),
+                "accepted_count": len(accepted),
+                "rejected_count": len(rejected_targets),
+                "rejected_targets": sorted(rejected_targets),
+                "exhausted_targets": sorted(exhausted_targets),
+                "filter": filter_record,
             }
-            iterations.append(
-                {
-                    "iteration": iteration + 1,
-                    "candidate_count": len(candidates),
-                    "accepted_count": len(accepted),
-                    "rejected_count": len(rejected_targets),
-                    "rejected_targets": sorted(rejected_targets),
-                    "exhausted_targets": sorted(exhausted_targets),
-                    "filter": _result_receipt(result),
-                }
-            )
-            for target in rejected_targets:
-                del candidates[target]
-            active_targets.difference_update(exhausted_targets)
-            dropped_targets.update(exhausted_targets)
-            if not (rejected_targets - exhausted_targets):
-                return sorted(candidates.items()), iterations, sorted(dropped_targets)
+        )
+        for target in rejected_targets:
+            del candidates[target]
+        active_targets.difference_update(exhausted_targets)
+        dropped_targets.update(exhausted_targets)
+        if not (rejected_targets - exhausted_targets):
+            return sorted(candidates.items()), iterations, sorted(dropped_targets)
 
     raise RuntimeError("Shuffled entrapment filtering did not converge after 100 iterations")
 

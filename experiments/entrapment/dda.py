@@ -88,8 +88,8 @@ PAGE_W_PT = plot_settings.preset_sizes["single"] * PT_PER_MM
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def _philosopher(arguments: list[str], cwd: Path) -> None:
-    subprocess.run([str(PHILOSOPHER_BIN), *arguments], cwd=cwd, check=True)  # noqa: S603
+def _philosopher(arguments: list[str], cwd: Path, executable: Path = PHILOSOPHER_BIN) -> None:
+    subprocess.run([str(executable), *arguments], cwd=cwd, check=True)  # noqa: S603
 
 
 def _filter_arguments(level: float) -> list[str]:
@@ -157,18 +157,25 @@ def _target_decoy_fasta(run_dir: Path) -> Path:
     return Path(db_path)
 
 
-def _filter_level(run_dir: Path, target_decoy_fasta: Path, level: float) -> None:
+def _filter_level(
+    run_dir: Path,
+    target_decoy_fasta: Path,
+    level: float,
+    experiment_name: str = EXPERIMENT_NAME,
+    executable: Path = PHILOSOPHER_BIN,
+) -> None:
     """Rerun Philosopher's filter and report at one FDR level in its own workspace."""
     level_dir = run_dir / "sweep" / f"fdr_{level:g}"
     level_dir.mkdir(parents=True)
-    _philosopher(["workspace", "--init", "--nocheck"], level_dir)
-    _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir)
+    _philosopher(["workspace", "--init", "--nocheck"], level_dir, executable)
+    _philosopher(["database", "--annotate", str(target_decoy_fasta), "--prefix", DECOY_PREFIX], level_dir, executable)
     _philosopher(
-        ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / EXPERIMENT_NAME)],
+        ["filter", *_filter_arguments(level), "--tag", DECOY_PREFIX, "--pepxml", str(run_dir / experiment_name)],
         level_dir,
+        executable,
     )
-    _philosopher(["report"], level_dir)
-    _philosopher(["workspace", "--clean", "--nocheck"], level_dir)
+    _philosopher(["report"], level_dir, executable)
+    _philosopher(["workspace", "--clean", "--nocheck"], level_dir, executable)
     if not (level_dir / "psm.tsv").is_file():
         raise RuntimeError(f"philosopher wrote no psm.tsv in {level_dir}")
 
@@ -213,15 +220,15 @@ def load_accepted(psm_path: Path) -> pd.DataFrame:
     return flag_entrapment_hits(frame, protein_ids, frame["Peptide"], MIN_LENGTH)
 
 
-def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> list[dict]:
+def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_length: int | None) -> list[dict]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
-    Panel members longer than ``SEARCHABLE_MAX_LENGTH``, the search's digest bound, cannot be
-    identified whole and are not counted. The paired estimator ranks by the best Percolator
+    Panel members longer than ``max_length``, the search's digest bound, cannot be identified
+    whole and are not counted. The paired estimator ranks by the best Percolator
     probability of each peptide, the DDA counterpart of ranking by PEP.
     """
-    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, SEARCHABLE_MAX_LENGTH)
-    pairs = panel_pairs(receipt, MIN_LENGTH, SEARCHABLE_MAX_LENGTH)
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
+    pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
@@ -254,7 +261,13 @@ def analyze(
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
-        rows.extend(sweep_rows(receipt, {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS}))
+        rows.extend(
+            sweep_rows(
+                receipt,
+                {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS},
+                SEARCHABLE_MAX_LENGTH,
+            )
+        )
         logger.info("swept {}", run_dir)
     if not rows:
         raise RuntimeError(f"no completed DDA searches under {output_root}")

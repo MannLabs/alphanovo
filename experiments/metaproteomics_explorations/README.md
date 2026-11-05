@@ -41,3 +41,47 @@ the Arimo font.
 - **Peptide group**: observed peptides connected by equal-mass residue replacements.
 - **Cluster representative**: the protein UHGP-90 keeps for a cluster; the other proteins are its
   members.
+
+## Pooled shuffled entrapment
+
+The entrapment experiment adds one shuffled control for every retained pooled
+candidate, including candidates with unresolved residue order. The explicit
+`excluded_targets` list removes `ESDNFPFFER` and `INAEHSNIHK`, whose possible
+shuffles are all covered by other proposed bags, and `QQQQQQQQQQII`,
+`QQQQQQQQQQQII`, `EQEEEERGR` and `IFDNDIYTK`, whose alternatives all match the
+reference or other predictions.
+Their predictions remain in
+the control exclusion checks. Controls preserve
+composition, length and the C-terminal residue. They exclude reference matches,
+all proposed sequences and mass-equivalent alternatives, and all proposed
+ambiguity patterns at every score and beam. A control compatible with its parent
+or any other prediction is redrawn. Preparation stops if it cannot retain every
+remaining candidate with a valid control. The pairing receipt records both the
+original candidate count and the explicit exclusions.
+
+Controls that already passed the fixed prediction and reference exclusions stay
+accepted during retries; only newly drawn controls are screened again. Each
+screening pass saves accepted pairs and the remaining parents in scratch storage.
+`prepared_controls` can point to a completed pairing receipt; set it to `null`
+to construct controls from scratch. When recovering controls in a preceding
+job, pass its ID with `submit --after` so search preparation waits for completion.
+
+```bash
+uv run python -m experiments.metaproteomics_explorations.entrapment submit \
+  --config experiments/metaproteomics_explorations/entrapment.yaml
+```
+
+The configuration selects the saved pooled search and a fresh output directory.
+Submission chains preparation, one search, analysis and rendering through hpcl11.
+The saved FragPipe settings and pooled rescoring population are reused. Each
+candidate sits next to its control in the FASTA, followed by their reversed
+search decoys; entrapment controls are ordinary search targets.
+
+Analysis refilters the scored search at the existing DDA FDR thresholds and reports
+the shared lower, combined and paired estimates, before and after requiring PSM
+probability ≥0.99. Counts use distinct complete I/L-equivalent candidate/control
+sequences of 9–30 residues. The denominator excludes reference-shared assignments
+and shorter digestion products. Per-acquisition summaries use the pooled filters.
+The output directory holds the pairing receipt, construction exclusions, pooled
+and per-acquisition sweep CSVs, the 1% summary and editable PDF/PNG calibration
+plots. Temporary files and caches also stay in that directory.
