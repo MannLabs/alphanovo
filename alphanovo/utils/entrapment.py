@@ -7,7 +7,10 @@ Its target proteins are the non-decoy accessions in ``Protein`` and
 protein is an appended ``a|`` entry, and to the reference otherwise.
 """
 
+import csv
 import math
+from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
 
@@ -62,6 +65,29 @@ def target_proteins(row: dict[str, str]) -> list[str]:
         if part.strip()
     )
     return [protein for protein in proteins if not protein.startswith(DECOY_PREFIX)]
+
+
+def iter_accepted_psms(reports: Iterable[str | Path]) -> Iterator[tuple[dict[str, str], list[str]]]:
+    """Read accepted target PSMs from FragPipe reports one row at a time.
+
+    Parameters
+    ----------
+    reports : iterable of str or Path
+        Independently filtered Philosopher PSM reports.
+
+    Yields
+    ------
+    tuple of dict and list of str
+        Report row and its non-decoy protein accessions. Rows must pass
+        :func:`passes_percolator_probability` and have a target protein.
+    """
+    for report in reports:
+        with Path(report).open(newline="") as stream:
+            for match in csv.DictReader(stream, delimiter="\t"):
+                accepted = passes_percolator_probability(match["Probability"])
+                targets = target_proteins(match)
+                if accepted and targets:
+                    yield match, targets
 
 
 def appended_only(targets: list[str]) -> bool:

@@ -8,7 +8,6 @@ appended peptides get decoys reversed except for their C-terminal residue.
 Experiments can also call the prepared-search worker directly.
 """
 
-import csv
 import json
 import os
 import re
@@ -27,7 +26,7 @@ from pyteomics import fasta
 
 from alphanovo.cli import search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
-from alphanovo.utils.entrapment import appended_only, passes_percolator_probability, target_proteins
+from alphanovo.utils.entrapment import appended_only, iter_accepted_psms
 from alphanovo.utils.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
@@ -491,19 +490,13 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     reports = _psm_reports(search_dir)
     psm_count = alphanovo_psm_count = 0
     peptides, alphanovo_peptides = set(), set()
-    for report in reports:
-        with report.open(newline="") as stream:
-            for match in csv.DictReader(stream, delimiter="\t"):
-                accepted = passes_percolator_probability(match["Probability"])
-                targets = target_proteins(match)
-                if not accepted or not targets:
-                    continue
-                sequence = normalize_peptide_sequence(match["Peptide"])
-                psm_count += 1
-                peptides.add(sequence)
-                if appended_only(targets):
-                    alphanovo_psm_count += 1
-                    alphanovo_peptides.add(sequence)
+    for match, targets in iter_accepted_psms(reports):
+        sequence = normalize_peptide_sequence(match["Peptide"])
+        psm_count += 1
+        peptides.add(sequence)
+        if appended_only(targets):
+            alphanovo_psm_count += 1
+            alphanovo_peptides.add(sequence)
     output_path.write_text(
         "\n".join(
             (

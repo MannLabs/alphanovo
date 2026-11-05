@@ -21,28 +21,42 @@ from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATION_ALIASES, no
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import canonicalize_predictions
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.entrapment import passes_percolator_probability, target_proteins
+from alphanovo.utils.entrapment import iter_accepted_psms
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.metrics import MassRecallAtFDR
 
 
 def _read_labels(reports: list[str], alphabet: Alphabet) -> pd.DataFrame:
-    """Read accepted target PSMs as modified token labels keyed by acquisition and scan."""
-    labels = pd.concat([pd.read_csv(path, sep="\t", keep_default_na=False) for path in reports], ignore_index=True)
-    targets = labels.apply(target_proteins, axis=1, result_type="reduce").map(bool)
-    accepted = targets & labels.Probability.map(passes_percolator_probability)
-    labels = labels[accepted].copy()
+    """Convert accepted DDA matches into modified peptide labels.
+
+    Keep the actual scan number from Spectrum, including acquisition names
+    containing dots. Encode supported modifications without substituting
+    unknown tokens, and collapse identical labels before the spectrum join.
+    """
+    rows = []
+    for match, _ in iter_accepted_psms(reports):
+        rows.append((match["Spectrum"], match["Peptide"], match["Assigned Modifications"]))
+    labels = pd.DataFrame(rows, columns=["Spectrum", "Peptide", "Assigned Modifications"])
+
     spectrum = labels.Spectrum.str.rsplit(".", n=3)
     labels["raw_name"] = spectrum.str[0]
     labels["spec_idx"] = spectrum.str[1].astype(int)
-    modifications = {MODIFICATION_ALIASES.get(name, name): name for name in METAPTCM_MODIFICATIONS}
-    translator = MSFraggerModificationTranslator(list(modifications), 0.0001, {})
-    labels = translator.translate(labels.assign(_tmp_mods=labels["Assigned Modifications"]))
-    labels["mods"] = labels.mods.map(lambda mods: normalize_mod_names(mods, modifications))
-    labels["target"] = [
-        tuple(alphabet.tok_to_idx[token] for token in alphabet.tokenize(sequence, mods, sites))
-        for sequence, mods, sites in zip(labels.Peptide, labels.mods, labels.mod_sites, strict=True)
-    ]
+
+    modification_mapping = {MODIFICATION_ALIASES.get(name, name): name for name in METAPTCM_MODIFICATIONS}
+    translator = MSFraggerModificationTranslator(
+        mass_mapped_mods=list(modification_mapping), mod_mass_tol=0.0001, rev_mod_mapping={}
+    )
+    labels["_tmp_mods"] = labels["Assigned Modifications"]
+    labels = translator.translate(labels)
+    labels["mods"] = labels.mods.map(lambda mods: normalize_mod_names(mods, modification_mapping))
+
+    targets = []
+    for sequence, mods, mod_sites in labels[["Peptide", "mods", "mod_sites"]].itertuples(index=False, name=None):
+        target = alphabet.encode(sequence, mods, mod_sites)
+        if alphabet.unk_idx in target:
+            raise ValueError(f"Unsupported peptide label: {sequence}, {mods}, {mod_sites}")
+        targets.append(tuple(target))
+    labels["target"] = targets
     return labels[["raw_name", "spec_idx", "target"]].drop_duplicates()
 
 

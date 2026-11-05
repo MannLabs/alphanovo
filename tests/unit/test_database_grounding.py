@@ -44,11 +44,11 @@ def grounding_config(tmp_path, alphabet):
         frame["peptide_prediction"] = [alphabet.encode("PEPTIDEM", "Oxidation@M", "8")] * len(scores)
         frames.append(frame)
     pd.concat([*frames, frames[0].iloc[[0]].assign(beam_rank=1, score=1)]).to_csv(predictions, index=False)
-    rows = [("run.a", scan, "8M(15.9949)", 0.99, "ref") for scan in range(1, 20)]
+    rows = [("run.a", scan, "8M(15.9949)", 0.99, "rev_ref") for scan in range(1, 20)]
     rows += [rows[0], ("run.a", 20, "", 0.98, "ref"), ("run.b", 1, "", 0.99, "ref"), ("run.c", 1, "", 1, "rev_ref")]
     pd.DataFrame(
         [
-            (f"{name}.{scan}.{scan}.2", "PEPTLDEM", mods, probability, protein, "")
+            (f"{name}.{scan}.{scan}.2", "PEPTLDEM", mods, probability, protein, "ref" if name == "run.a" else "")
             for name, scan, mods, probability, protein in rows
         ],
         columns=["Spectrum", "Peptide", "Assigned Modifications", "Probability", "Protein", "Mapped Proteins"],
@@ -97,7 +97,7 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
     else:
         submit.assert_not_called()
         worker.assert_not_called()
-    assert reader.call_count == 2
+    reader.assert_called_once_with(config.acquisitions["run.a"].predictions)
     matcher.assert_called_once()
     assert len(matcher.call_args.args[1]) == 20
     accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
@@ -112,30 +112,40 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
     assert summary.agreement["pooled"] == 0.95
 
 
-@pytest.mark.parametrize("conflict", ["label", "group"])
-def test_conflicting_labels_and_groups_fail(grounding_config, conflict):
-    """Reject ambiguous labels and overlapping acquisition groups."""
+@pytest.mark.parametrize(
+    ("invalid_input", "message"),
+    [("label", "not a one-to-one merge"), ("group", "partition"), ("unknown_residue", "Unsupported peptide label")],
+)
+def test_invalid_labels_and_groups_fail(grounding_config, invalid_input, message):
+    """Reject ambiguous or unsupported labels and overlapping acquisition groups."""
     config, path = grounding_config
-    if conflict == "label":
-        labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
-        pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAA")]).to_csv(
-            config.psm_reports[0], sep="\t", index=False
-        )
-    else:
+    if invalid_input == "group":
         config.groups.b.append("run.a")
+    else:
+        labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
+        if invalid_input == "unknown_residue":
+            labels["Peptide"] = "PEPTXDEM"
+        else:
+            labels = pd.concat([labels, labels.iloc[[0]].assign(Peptide="AAAAAAAA")])
+        labels.to_csv(config.psm_reports[0], sep="\t", index=False)
     OmegaConf.save(config, path)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         database_grounding.main(path)
 
 
-@pytest.mark.parametrize("empty_input", ["report", "predictions"])
+@pytest.mark.parametrize("empty_input", ["report", "predictions", "rejected_report"])
 def test_empty_input_accepts_nothing(grounding_config, empty_input):
-    """An empty label report or prediction file produces no accepted predictions."""
+    """Missing accepted labels or predictions produce no accepted predictions."""
     config, path = grounding_config
     source, separator = config.psm_reports[0], "\t"
     if empty_input == "predictions":
         source, separator = config.acquisitions["run.a"].predictions, ","
-    pd.read_csv(source, sep=separator).head(0).to_csv(source, sep=separator, index=False)
+    frame = pd.read_csv(source, sep=separator)
+    if empty_input == "rejected_report":
+        frame["Probability"] = 0.98
+    else:
+        frame = frame.head(0)
+    frame.to_csv(source, sep=separator, index=False)
     OmegaConf.save(config, path)
     database_grounding.main(path)
     assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty
