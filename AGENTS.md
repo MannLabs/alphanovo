@@ -121,8 +121,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Prefer fewer lines without code golf; use established names, plain functions and existing implementations. Search the repository and `origin/main` before adding helpers.
 - Before finishing, review every new or changed function twice for duplication, naming, unnecessary classes, defensive coding and code without a concrete purpose.
 - Choose data-processing approaches by measured runtime and memory at representative scale; resolve equivalent indexing choices without asking the user. Document helpers as well as public functions.
-- The database-grounding 300-line budget covers production code, including docstrings; tests and usage documentation are outside that count.
-- Database grounding combines peptides accepted by the selected pooled or group cutoffs into one extended FASTA, using the existing reference-matching filters.
+- The pseudo-FDR filtering 300-line budget covers production code, including docstrings; tests and usage documentation are outside that count.
+- Pseudo-FDR filtering (`pseudo_fdr`) combines peptides accepted by the selected pooled or group cutoffs into one extended FASTA, using the existing reference-matching filters.
 - For experiment inputs and artifacts, load configured paths directly and record
   those paths in configuration and artifact records. Do not add file-content
   hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link

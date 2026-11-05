@@ -113,10 +113,10 @@ def _calibrate(predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictC
     return pd.DataFrame(rows).set_index("group")
 
 
-def _run_grounding(config: DictConfig) -> None:
+def _run_pseudo_fdr(config: DictConfig) -> None:
     """Run the configured search, calibrate predictions and optionally extend the FASTA."""
     output = Path(config.paths.output_dir)
-    configure_logging(output / "database_grounding.log")
+    configure_logging(output / "pseudo_fdr.log")
     members = [name for acquisitions in config.groups.values() for name in acquisitions]
     if config.groups and (len(members) != len(set(members)) or set(members) != set(config.acquisitions)):
         raise ValueError("Groups must partition the configured acquisitions exactly once")
@@ -143,7 +143,7 @@ def _run_grounding(config: DictConfig) -> None:
     accepted = predictions[predictions.score >= thresholds].drop(columns="target")
     accepted.to_csv(output / "accepted_predictions.csv", index=False)
     summary.to_csv(output / "thresholds.csv")
-    OmegaConf.save(config, output / "database_grounding.yaml", resolve=True)
+    OmegaConf.save(config, output / "pseudo_fdr.yaml", resolve=True)
     logger.info("{}\nAccepted {} predictions using {} thresholds", summary.to_string(), len(accepted), config.filtering)
     if "extend_fasta" in config:
         extension = config.extend_fasta
@@ -158,7 +158,7 @@ def _run_grounding(config: DictConfig) -> None:
 
 
 def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Run database grounding and optional FASTA extension.
+    """Run pseudo-FDR filtering and optional FASTA extension.
 
     Parameters
     ----------
@@ -168,15 +168,15 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
     defaults = {"fdr": 0.05, "filtering": "pooled", "groups": {}, "search": None}
     configuration = OmegaConf.merge(defaults, OmegaConf.load(config))
     if configuration.search is None:
-        _run_grounding(configuration)
+        _run_pseudo_fdr(configuration)
     else:
         configuration.search = OmegaConf.to_container(OmegaConf.load(configuration.search), resolve=True)
         configuration.workflow = configuration.search.workflow
         submit_stages(
             configuration,
             (DDASearchStep.SEARCH,),
-            {"search": (_run_grounding, ())},
-            "database_grounding_jobs.json",
+            {"search": (_run_pseudo_fdr, ())},
+            "pseudo_fdr_jobs.json",
         )
 
 

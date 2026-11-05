@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
-from alphanovo.cli import database_grounding
+from alphanovo.cli import pseudo_fdr
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.metrics import MassRecallAtFDR
 
@@ -44,7 +44,7 @@ def test_invalid_fdr_fails(alphabet, fdr):
 
 
 @pytest.fixture
-def grounding_config(tmp_path, alphabet):
+def pseudo_fdr_config(tmp_path, alphabet):
     """Share one CSV across acquisitions, with modified, wrong and missing labels."""
     predictions, report = tmp_path / "predictions.csv", tmp_path / "psm.tsv"
     frames = []
@@ -78,13 +78,13 @@ def grounding_config(tmp_path, alphabet):
             "groups": {"a": ["run.a"], "b": ["run.b"], "c": ["run.c"]},
         }
     )
-    return config, tmp_path / "grounding.yaml"
+    return config, tmp_path / "pseudo_fdr.yaml"
 
 
 @pytest.fixture
-def grounding_fasta_config(grounding_config, alphabet):
+def pseudo_fdr_fasta_config(pseudo_fdr_config, alphabet):
     """Add unlabelled peptides spanning cutoffs and the existing FASTA filters."""
-    config, path = grounding_config
+    config, path = pseudo_fdr_config
     reference = path.with_name("reference.fasta")
     reference.write_text(">sp|REF|REFERENCE\nPEPTLDEMPPPPPPPPKACDEFGQK\n")
     candidates = pd.DataFrame(
@@ -115,9 +115,9 @@ def grounding_fasta_config(grounding_config, alphabet):
 @pytest.mark.parametrize(("filtering", "count"), [("pooled", 23), ("group", 19)])
 @pytest.mark.parametrize("search", [False, True])
 @pytest.mark.parametrize("shared_file", [False, True])
-def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, count, search, shared_file):
+def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering, count, search, shared_file):
     """Reuse file reads and peptide matches while applying pooled or group cutoffs."""
-    config, path = grounding_config
+    config, path = pseudo_fdr_config
     config.filtering = filtering
     if not shared_file:
         predictions = pd.read_csv(config.acquisitions["run.a"].predictions)
@@ -126,8 +126,8 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
             predictions[predictions.source_file == source.source_file].to_csv(destination, index=False)
             source.predictions = str(destination)
     submit, worker = Mock(), Mock()
-    monkeypatch.setattr(database_grounding, "submit_stages", submit)
-    monkeypatch.setattr(database_grounding, "run_dda_search", worker)
+    monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
+    monkeypatch.setattr(pseudo_fdr, "run_dda_search", worker)
     reader = Mock(wraps=pd.read_csv)
     matcher = create_autospec(MassRecallAtFDR.get_peptide_matches, side_effect=MassRecallAtFDR.get_peptide_matches)
     monkeypatch.setattr(pd, "read_csv", reader)
@@ -139,10 +139,10 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
         )
         config.search = str(search_path)
     OmegaConf.save(config, path)
-    database_grounding.main(path)
+    pseudo_fdr.main(path)
     if search:
         submitted, steps, calls, _ = submit.call_args.args
-        assert steps == (database_grounding.DDASearchStep.SEARCH,)
+        assert steps == (pseudo_fdr.DDASearchStep.SEARCH,)
         function, arguments = calls["search"]
         function(submitted, *arguments)
         worker.assert_called_once_with(submitted.search, scratch_root=None)
@@ -174,9 +174,9 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
         ("group", 0.05, False, -1, {"ACDEFGHIK", "KIMNPQRST"}),
     ],
 )
-def test_grounding_extends_one_fasta(grounding_fasta_config, filtering, fdr, full_coverage, score_offset, expected):
+def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, full_coverage, score_offset, expected):
     """Append the accepted union after reference matching, I/L deduplication and coverage filtering."""
-    config, path = grounding_fasta_config
+    config, path = pseudo_fdr_fasta_config
     config.filtering = filtering
     config.fdr = fdr
     config.extend_fasta.options.require_full_coverage = full_coverage
@@ -186,7 +186,7 @@ def test_grounding_extends_one_fasta(grounding_fasta_config, filtering, fdr, ful
         predictions["score"] += score_offset
         predictions.to_csv(prediction_path, index=False)
     OmegaConf.save(config, path)
-    database_grounding.main(path)
+    pseudo_fdr.main(path)
     reference = parse_fasta(config.extend_fasta.reference_fastas[0])
     extended = parse_fasta(f"{config.paths.output_dir}/extended.fasta")
     assert {header: extended[header] for header in reference} == reference
@@ -199,9 +199,9 @@ def test_grounding_extends_one_fasta(grounding_fasta_config, filtering, fdr, ful
     ("invalid_input", "message"),
     [("label", "not a one-to-one merge"), ("group", "partition"), ("unknown_residue", "Unsupported peptide label")],
 )
-def test_invalid_labels_and_groups_fail(grounding_config, invalid_input, message):
+def test_invalid_labels_and_groups_fail(pseudo_fdr_config, invalid_input, message):
     """Reject ambiguous or unsupported labels and overlapping acquisition groups."""
-    config, path = grounding_config
+    config, path = pseudo_fdr_config
     if invalid_input == "group":
         config.groups.b.append("run.a")
     else:
@@ -213,13 +213,13 @@ def test_invalid_labels_and_groups_fail(grounding_config, invalid_input, message
         labels.to_csv(config.psm_reports[0], sep="\t", index=False)
     OmegaConf.save(config, path)
     with pytest.raises(ValueError, match=message):
-        database_grounding.main(path)
+        pseudo_fdr.main(path)
 
 
 @pytest.mark.parametrize("empty_input", ["report", "predictions", "rejected_report"])
-def test_empty_input_accepts_nothing(grounding_fasta_config, empty_input):
+def test_empty_input_accepts_nothing(pseudo_fdr_fasta_config, empty_input):
     """Missing accepted labels or predictions produce no accepted predictions."""
-    config, path = grounding_fasta_config
+    config, path = pseudo_fdr_fasta_config
     source, separator = config.psm_reports[0], "\t"
     if empty_input == "predictions":
         source, separator = config.acquisitions["run.a"].predictions, ","
@@ -230,7 +230,7 @@ def test_empty_input_accepts_nothing(grounding_fasta_config, empty_input):
         frame = frame.head(0)
     frame.to_csv(source, sep=separator, index=False)
     OmegaConf.save(config, path)
-    database_grounding.main(path)
+    pseudo_fdr.main(path)
     assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty
     assert parse_fasta(f"{config.paths.output_dir}/extended.fasta") == parse_fasta(
         config.extend_fasta.reference_fastas[0]
