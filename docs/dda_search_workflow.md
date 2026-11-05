@@ -83,3 +83,16 @@ Supply reference-only Philosopher `psm.tsv` reports after the existing 1% filter
 The cutoff is the lowest score giving at least `1 - fdr` agreement on labelled spectra, accepting tied scores together with `score >= threshold`. Defaults are `fdr: 0.05` and `filtering: pooled`. The pooled calculation always runs; configured groups must partition acquisitions and are calculated separately. Set `filtering: group` to apply each group's own cutoff. Groups without labels or a valid cutoff accept nothing, with no pooled substitution. Omit `groups` for a pooled-only calculation.
 
 `accepted_predictions.csv` preserves prediction columns and adds acquisition (`raw_name`) and group. `thresholds.csv` reports each cutoff, population size, labelled count, accepted labelled/unlabelled counts, agreement and status. Pooled counts include all groups; group rows partition that population. Their accepted counts describe each row's own cutoff. The resolved configuration and log are saved alongside these outputs. This surrogate FDR transfers labelled-subset agreement to unlabelled spectra; it does not separately estimate errors among novel peptides.
+
+To append accepted peptides to one combined reference FASTA, add:
+
+```yaml
+extend_fasta:
+  reference_fastas: [/path/to/reference.fasta]
+  options: {}
+  workers: 1
+```
+
+Grounding passes `accepted_predictions.csv` to the existing `alphanovo.cli.extend_fasta.extend_fasta` function and writes `extended.fasta` under `paths.output_dir`. Selection uses `score >= threshold`, including ties, with each prediction's pooled or group cutoff. The extension applies no additional score cutoff. Its existing I/L deduplication, exact reference matching, anchor-bag matching and mass-equivalent reference matching determine which sequences are appended. With no accepted predictions, the output contains the references alone.
+
+Prediction CSVs must retain the normal AlphaNovo export columns used by FASTA extension: `peptide_prediction_detokenized_unmodified`, `peptide_prediction_detokenized` for modification-aware matching, and `sequence_with_bags` for anchor-bag or full-coverage filtering. `options` accepts the existing `FilterOptions` settings, such as `require_full_coverage: true` or `use_mass_equiv: false`; leave it empty to use their defaults. The grounding cutoff supplies `score_min`. Omit `extend_fasta` to produce the calibrated predictions without extending a reference.

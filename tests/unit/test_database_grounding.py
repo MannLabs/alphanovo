@@ -5,31 +5,42 @@ import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.cli import database_grounding
+from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.metrics import MassRecallAtFDR
 
 
 @pytest.mark.parametrize(
-    ("matches", "scores", "threshold", "recall"),
+    ("matches", "scores", "fdr", "threshold", "recall"),
     [
-        ([True] * 19 + [False], list(range(20, 0, -1)), 1, 0.95),
-        ([False] + [True] * 19, list(range(20, 0, -1)), 1, 0.95),
-        ([True, False], [0.9, 0.9], float("inf"), 0),
-        ([False, True], [0.9, 0.9], float("inf"), 0),
-        ([False], [1.0], float("inf"), 0),
-        ([True, True], [1.0, 1.0], 1.0, 1.0),
+        ([True] * 19 + [False], list(range(20, 0, -1)), 0.05, 1, 0.95),
+        ([False] + [True] * 19, list(range(20, 0, -1)), 0.05, 1, 0.95),
+        ([True, False], [0.9, 0.9], 0.05, float("inf"), 0),
+        ([False, True], [0.9, 0.9], 0.05, float("inf"), 0),
+        ([False], [1.0], 0.05, float("inf"), 0),
+        ([True, True], [1.0, 1.0], 0.05, 1.0, 1.0),
+        ([True, False], [0.9, 0.8], 0, 0.9, 0.5),
+        ([True, False], [0.9, 0.8], 0.5, 0.8, 0.5),
+        ([False], [-0.2], 1, -0.2, 0),
     ],
 )
-def test_inclusive_cutoff(matches, scores, threshold, recall, alphabet, encode_peptides):
+def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, encode_peptides):
     """Preserve mass matching and evaluate only inclusive score boundaries."""
     targets = encode_peptides(["PEPTIDE"] * len(matches))
     predictions = encode_peptides(["PEPTIDE" if match else "AAAAAAA" for match in matches])
-    metric = MassRecallAtFDR(alphabet)
+    metric = MassRecallAtFDR(alphabet, fdr=fdr)
     peptide_matches = metric.get_peptide_matches(targets, predictions)
     assert peptide_matches == matches
     assert metric.find_recall_at_fdr(peptide_matches, scores) == pytest.approx((recall, threshold))
     assert metric.find_recall_at_fdr([], []) == (0, float("inf"))
     with pytest.raises(ValueError, match="finite"):
         metric.find_recall_at_fdr(matches, [float("nan")] * len(matches))
+
+
+@pytest.mark.parametrize("fdr", [-0.1, 1.1, float("nan")])
+def test_invalid_fdr_fails(alphabet, fdr):
+    """Reject invalid FDR settings before matching or running a search."""
+    with pytest.raises(ValueError, match="FDR must be between zero and one"):
+        MassRecallAtFDR(alphabet, fdr=fdr)
 
 
 @pytest.fixture
@@ -42,6 +53,9 @@ def grounding_config(tmp_path, alphabet):
         frame["source_file"] = f"{name}.hdf"
         frame["beam_rank"] = 0
         frame["peptide_prediction"] = [alphabet.encode("PEPTIDEM", "Oxidation@M", "8")] * len(scores)
+        frame["peptide_prediction_detokenized_unmodified"] = "PEPTIDEM"
+        frame["peptide_prediction_detokenized"] = "PEPTIDEM[Oxidation@M]"
+        frame["sequence_with_bags"] = "PEPTIDEM"
         frames.append(frame)
     pd.concat([*frames, frames[0].iloc[[0]].assign(beam_rank=1, score=1)]).to_csv(predictions, index=False)
     rows = [("run.a", scan, "8M(15.9949)", 0.99, "rev_ref") for scan in range(1, 20)]
@@ -67,12 +81,50 @@ def grounding_config(tmp_path, alphabet):
     return config, tmp_path / "grounding.yaml"
 
 
+@pytest.fixture
+def grounding_fasta_config(grounding_config, alphabet):
+    """Add unlabelled peptides spanning cutoffs and the existing FASTA filters."""
+    config, path = grounding_config
+    reference = path.with_name("reference.fasta")
+    reference.write_text(">sp|REF|REFERENCE\nPEPTLDEMPPPPPPPPKACDEFGQK\n")
+    candidates = pd.DataFrame(
+        [
+            ("run.a.hdf", 21, 0.9, "ACDEFGHIK"),
+            ("run.a.hdf", 22, 0.9, "ACDEFGHLK"),
+            ("run.a.hdf", 23, 0.1, "GGGGGGGGK"),
+            ("run.a.hdf", 24, 0.9, "PPPPPPPPK"),
+            ("run.a.hdf", 25, 0.9, "ACDEFGAGK"),
+            ("run.a.hdf", 26, 0.8, "VVVVVVVVK"),
+            ("run.a.hdf", 27, 0.9, "KLMNPQRST"),
+            ("run.b.hdf", 3, 0.9, "FFFFFFFFK"),
+            ("run.c.hdf", 2, 1.0, "TTTTTTTTK"),
+        ],
+        columns=["source_file", "spec_idx", "score", "peptide_prediction_detokenized_unmodified"],
+    )
+    sequences = candidates.peptide_prediction_detokenized_unmodified
+    candidates["peptide_prediction"] = [alphabet.encode(sequence, "", "") for sequence in sequences]
+    candidates["peptide_prediction_detokenized"] = sequences
+    candidates["sequence_with_bags"] = sequences.replace({"KLMNPQRST": "KLMN[PQ]RST"})
+    candidates["beam_rank"] = 0
+    predictions = config.acquisitions["run.a"].predictions
+    pd.concat([pd.read_csv(predictions), candidates], ignore_index=True).to_csv(predictions, index=False)
+    config.extend_fasta = {"reference_fastas": [str(reference)], "options": {}, "workers": 1}
+    return config, path
+
+
 @pytest.mark.parametrize(("filtering", "count"), [("pooled", 23), ("group", 19)])
 @pytest.mark.parametrize("search", [False, True])
-def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, count, search):
+@pytest.mark.parametrize("shared_file", [False, True])
+def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, count, search, shared_file):
     """Reuse file reads and peptide matches while applying pooled or group cutoffs."""
     config, path = grounding_config
     config.filtering = filtering
+    if not shared_file:
+        predictions = pd.read_csv(config.acquisitions["run.a"].predictions)
+        for name, source in config.acquisitions.items():
+            destination = path.with_name(f"{name}.csv")
+            predictions[predictions.source_file == source.source_file].to_csv(destination, index=False)
+            source.predictions = str(destination)
     submit, worker = Mock(), Mock()
     monkeypatch.setattr(database_grounding, "submit_stages", submit)
     monkeypatch.setattr(database_grounding, "run_dda_search", worker)
@@ -97,7 +149,7 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
     else:
         submit.assert_not_called()
         worker.assert_not_called()
-    reader.assert_called_once_with(config.acquisitions["run.a"].predictions)
+    assert reader.call_count == len({source.predictions for source in config.acquisitions.values()})
     matcher.assert_called_once()
     assert len(matcher.call_args.args[1]) == 20
     accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
@@ -110,6 +162,37 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
     assert summary.labelled["pooled"] == summary.accepted_labelled["pooled"] == 20
     assert summary.accepted_unlabelled["pooled"] == 3
     assert summary.agreement["pooled"] == 0.95
+
+
+@pytest.mark.parametrize(
+    ("filtering", "fdr", "full_coverage", "score_offset", "expected"),
+    [
+        ("pooled", 0.05, False, 0, {"ACDEFGHIK", "VVVVVVVVK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
+        ("group", 0.05, False, 0, {"ACDEFGHIK", "KIMNPQRST"}),
+        ("group", 0.05, True, 0, {"ACDEFGHIK"}),
+        ("pooled", 0, False, 0, {"ACDEFGHIK", "KIMNPQRST", "FFFFFFFFK", "TTTTTTTTK"}),
+        ("group", 0.05, False, -1, {"ACDEFGHIK", "KIMNPQRST"}),
+    ],
+)
+def test_grounding_extends_one_fasta(grounding_fasta_config, filtering, fdr, full_coverage, score_offset, expected):
+    """Append the accepted union after reference matching, I/L deduplication and coverage filtering."""
+    config, path = grounding_fasta_config
+    config.filtering = filtering
+    config.fdr = fdr
+    config.extend_fasta.options.require_full_coverage = full_coverage
+    if score_offset:
+        prediction_path = config.acquisitions["run.a"].predictions
+        predictions = pd.read_csv(prediction_path)
+        predictions["score"] += score_offset
+        predictions.to_csv(prediction_path, index=False)
+    OmegaConf.save(config, path)
+    database_grounding.main(path)
+    reference = parse_fasta(config.extend_fasta.reference_fastas[0])
+    extended = parse_fasta(f"{config.paths.output_dir}/extended.fasta")
+    assert {header: extended[header] for header in reference} == reference
+    appended = [sequence for header, sequence in extended.items() if header.startswith("a|alphanovo_")]
+    assert len(appended) == len(expected)
+    assert set(appended) == expected
 
 
 @pytest.mark.parametrize(
@@ -134,9 +217,9 @@ def test_invalid_labels_and_groups_fail(grounding_config, invalid_input, message
 
 
 @pytest.mark.parametrize("empty_input", ["report", "predictions", "rejected_report"])
-def test_empty_input_accepts_nothing(grounding_config, empty_input):
+def test_empty_input_accepts_nothing(grounding_fasta_config, empty_input):
     """Missing accepted labels or predictions produce no accepted predictions."""
-    config, path = grounding_config
+    config, path = grounding_fasta_config
     source, separator = config.psm_reports[0], "\t"
     if empty_input == "predictions":
         source, separator = config.acquisitions["run.a"].predictions, ","
@@ -149,3 +232,6 @@ def test_empty_input_accepts_nothing(grounding_config, empty_input):
     OmegaConf.save(config, path)
     database_grounding.main(path)
     assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty
+    assert parse_fasta(f"{config.paths.output_dir}/extended.fasta") == parse_fasta(
+        config.extend_fasta.reference_fastas[0]
+    )

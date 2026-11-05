@@ -815,12 +815,8 @@ class MassMetrics(AbstractPeptideMetric):
             pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
             conf_i = conf[i]
 
-            masses_targ = [
-                self.alphabet.idx_to_mass[x.item()] for x in targ if x.item() not in self.alphabet.special_indices
-            ]
-            masses_pred = [
-                self.alphabet.idx_to_mass[x.item()] for x in pred if x.item() not in self.alphabet.special_indices
-            ]
+            masses_targ = self._token_masses(targ)
+            masses_pred = self._token_masses(pred)
 
             n_targ_aa += len(masses_targ)
             if conf_i >= threshold and len(masses_pred) > 0:
@@ -866,6 +862,14 @@ class MassMetrics(AbstractPeptideMetric):
             aa_prec = n_match_aa / n_pred_aa
 
         return aa_prec, aa_recall, pep_recall, pep_precision
+
+    def _token_masses(self, sequence: torch.Tensor) -> list[float]:
+        """Convert a sequence to token masses, excluding metric special tokens."""
+        return [
+            self.alphabet.idx_to_mass[token]
+            for token in sequence.tolist()
+            if token not in self.alphabet.special_indices
+        ]
 
     def _novor_match(
         self,
@@ -1010,6 +1014,8 @@ class MassAUC(MassMetrics):
 class MassRecallAtFDR(MassMetrics):
     def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
+        if not 0 <= fdr <= 1:
+            raise ValueError("FDR must be between zero and one")
         self.fdr = fdr
 
     @property
@@ -1031,43 +1037,39 @@ class MassRecallAtFDR(MassMetrics):
     def find_recall_at_fdr(
         self,
         matches: list[bool] | np.ndarray,
-        conf: list[float] | np.ndarray | torch.Tensor,
-        fdr: float = 0.05,
+        scores: list[float] | np.ndarray | torch.Tensor,
     ) -> tuple[float, float]:
         """Find an inclusive score cutoff from precomputed peptide matches.
 
         Parameters
         ----------
-        matches, conf : array-like
+        matches, scores : array-like
             Match flags and scores for the same labelled spectra.
-        fdr : float, optional
-            Maximum disagreement fraction among accepted labelled spectra.
 
         Returns
         -------
         tuple of float
-            Recall and lowest qualifying cutoff; infinity accepts nothing.
+            Recall and lowest cutoff satisfying the configured FDR; infinity accepts nothing.
         """
-        conf_arr = np.asarray(conf)
-        if not 0 <= fdr <= 1 or not np.isfinite(conf_arr).all():
-            raise ValueError("FDR must be between zero and one, and scores must be finite")
-        if not len(conf_arr):
+        scores = np.asarray(scores)
+        if not np.isfinite(scores).all():
+            raise ValueError("Prediction scores must be finite")
+        if not len(scores):
             return 0.0, float("inf")
-        order = conf_arr.argsort()[::-1]
-        matches = np.asarray(matches)[order]
-        conf_arr = conf_arr[order]
-
-        csum = np.cumsum(matches)
-        precision = csum / (np.arange(len(matches)) + 1)
-        recall = csum / len(matches)
+        order = scores.argsort()[::-1]
+        scores = scores[order]
+        true_positives = np.cumsum(np.asarray(matches)[order])
 
         # Equal scores must be accepted together; cumulative precision can recover.
-        boundaries = np.r_[conf_arr[:-1] != conf_arr[1:], True]
-        valid = np.flatnonzero(boundaries & (precision >= 1 - fdr))
-        if not len(valid):
+        score_changes = np.flatnonzero(scores[:-1] != scores[1:])
+        threshold_indices = np.append(score_changes, len(scores) - 1)
+        precision = true_positives[threshold_indices] / (threshold_indices + 1)
+        valid_indices = threshold_indices[precision >= 1 - self.fdr]
+        if not len(valid_indices):
             return 0.0, float("inf")
-        idx = valid[-1]
-        return float(recall[idx]), float(conf_arr[idx])
+        index = valid_indices[-1]
+        recall = true_positives[index] / len(scores)
+        return float(recall), float(scores[index])
 
     def get_peptide_matches(
         self,
@@ -1092,13 +1094,8 @@ class MassRecallAtFDR(MassMetrics):
             targ = targets[i]
             pred = predictions[i]
 
-            # Convert to masses
-            masses_targ = [
-                self.alphabet.idx_to_mass[x.item()] for x in targ if x.item() not in self.alphabet.special_indices
-            ]
-            masses_pred = [
-                self.alphabet.idx_to_mass[x.item()] for x in pred if x.item() not in self.alphabet.special_indices
-            ]
+            masses_targ = self._token_masses(targ)
+            masses_pred = self._token_masses(pred)
 
             if len(masses_pred) == 0 or len(masses_targ) == 0:
                 matches.append(False)
@@ -1130,9 +1127,15 @@ class MassRecallAtFDR(MassMetrics):
         prec_charge: torch.Tensor | None,
         conf: torch.Tensor | None,
     ) -> dict[str, float]:
-        """Match labelled peptides and return recall and cutoff at the configured FDR."""
+        """Match the complete labelled population at the configured FDR.
+
+        Returns
+        -------
+        dict of str to float
+            Recall and inclusive score threshold for all supplied spectra.
+        """
         matches = self.get_peptide_matches(targets, preds)
-        recall, threshold = self.find_recall_at_fdr(matches, conf, fdr=self.fdr)
+        recall, threshold = self.find_recall_at_fdr(matches, conf)
         return {"recall": recall, "threshold": threshold}
 
     def reset(self) -> None:
