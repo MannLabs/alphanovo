@@ -77,3 +77,43 @@ Under `output_root`: `inputs/` (eligible predictions, cohort and folds), `sequen
 
 - Prefer native operations in existing dependencies over custom data-processing
   frameworks, without adding dependencies.
+
+## Shuffled entrapment
+
+The pooled entrapment experiment uses the prepared pooled candidates, including
+partially resolved backbones, apart from explicitly approved exclusions. It
+searches the same acquisitions with the saved FragPipe settings. Count complete
+candidate/control sequences of 9–30 residues;
+digestion products do not enter the entrapment estimates.
+
+Every shuffled control must be incompatible with its parent's ambiguity pattern
+and every other proposed sequence and ambiguity pattern, across all scores and
+beams of all input predictions. Do not restrict this exclusion to eligible or
+retained candidates. Patterns without a searchable anchor must still be checked.
+Redraw excluded controls and stop before searching if any original candidate
+cannot receive a valid partner; never silently shrink the candidate set.
+
+For the Figure 5 pooled experiment, exclude parents with no permitted shuffled
+control. The initial exclusions were `ESDNFPFFER` and `INAEHSNIHK`, whose
+permitted shuffles are covered by other proposed bags. Exhaustive checks also
+exclude `QQQQQQQQQQII`, `QQQQQQQQQQQII`, `EQEEEERGR` and `IFDNDIYTK`: all
+alternatives fail the prediction or reference exclusions. Record all six in
+the configuration and pairing receipt. Their original sequences and bags still
+exclude matching controls. Retain accepted controls across retries and save
+accepted pairs after each screening pass.
+
+Interleave each candidate and shuffled entrapment in the FASTA. In the search
+database, order each appended group as candidate, entrapment, candidate's reversed
+search decoy, entrapment's reversed search decoy, omitting only the decoys excluded
+by the shared decoy builder. Preserve the reference entries and their decoys.
+
+Submit through hpcl11 to p.hpcl10 with normal_mann QoS. Keep all generated
+outputs, scratch and caches under the configured project-storage output root.
+
+When the user requests half-hour checks, provide updates to the user at that
+interval. Writing scheduler states to local files alone does not satisfy this
+request. Verify that a scheduled check can wake the conversation or deliver an
+authorized notification before promising updates; state the limitation when no
+such mechanism is available. Check the active task's wait/wake tools as well as
+scheduled-task controls. An active waiting task can resume and post checks;
+absence of a scheduling tool does not establish that monitoring is unavailable.

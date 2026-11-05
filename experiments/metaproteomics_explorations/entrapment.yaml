@@ -1,0 +1,15 @@
+source_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104
+output_root: /fs/pool/pool-mann-projects/Lebedev/entrapment/figure5_20261104/excluding_six_parents
+scratch_root: ${output_root}/scratch
+excluded_targets: [ESDNFPFFER, INAEHSNIHK, QQQQQQQQQQII, QQQQQQQQQQQII, EQEEEERGR, IFDNDIYTK]
+prepared_controls: ${output_root}/recovery/entrapment_sets.json
+workers: 32
+slurm:
+  login_host: hpcl11
+  partition: p.hpcl10
+  qos: normal_mann
+resources:
+  prepare: {cpus: 32, memory_gb: 460, minutes: 1440}
+  search: {cpus: 128, memory_gb: 460, minutes: 1440}
+  analyze: {cpus: 16, memory_gb: 128, minutes: 1440}
+  render: {cpus: 2, memory_gb: 8, minutes: 30}
