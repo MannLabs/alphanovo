@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import pandas as pd
 import pytest
@@ -20,17 +20,21 @@ from alphanovo.utils.metrics import MassRecallAtFDR
     ],
 )
 def test_inclusive_cutoff(matches, scores, threshold, recall, alphabet, encode_peptides):
+    """Preserve mass matching and evaluate only inclusive score boundaries."""
     targets = encode_peptides(["PEPTIDE"] * len(matches))
     predictions = encode_peptides(["PEPTIDE" if match else "AAAAAAA" for match in matches])
     metric = MassRecallAtFDR(alphabet)
-    assert metric.find_recall_at_fdr(targets, predictions, scores) == pytest.approx((recall, threshold))
-    assert metric.find_recall_at_fdr([], [], []) == (0, float("inf"))
+    peptide_matches = metric.get_peptide_matches(targets, predictions)
+    assert peptide_matches == matches
+    assert metric.find_recall_at_fdr(peptide_matches, scores) == pytest.approx((recall, threshold))
+    assert metric.find_recall_at_fdr([], []) == (0, float("inf"))
     with pytest.raises(ValueError, match="finite"):
-        metric.find_recall_at_fdr(targets, predictions, [float("nan")] * len(matches))
+        metric.find_recall_at_fdr(matches, [float("nan")] * len(matches))
 
 
 @pytest.fixture
 def grounding_config(tmp_path, alphabet):
+    """Share one CSV across acquisitions, with modified, wrong and missing labels."""
     predictions, report = tmp_path / "predictions.csv", tmp_path / "psm.tsv"
     frames = []
     for name, scores in {"run.a": [0.9] * 19 + [0.8], "run.b": [0.8, 1.0], "run.c": [1.0]}.items():
@@ -66,11 +70,16 @@ def grounding_config(tmp_path, alphabet):
 @pytest.mark.parametrize(("filtering", "count"), [("pooled", 23), ("group", 19)])
 @pytest.mark.parametrize("search", [False, True])
 def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, count, search):
+    """Reuse file reads and peptide matches while applying pooled or group cutoffs."""
     config, path = grounding_config
     config.filtering = filtering
     submit, worker = Mock(), Mock()
     monkeypatch.setattr(database_grounding, "submit_stages", submit)
     monkeypatch.setattr(database_grounding, "run_dda_search", worker)
+    reader = Mock(wraps=pd.read_csv)
+    matcher = create_autospec(MassRecallAtFDR.get_peptide_matches, side_effect=MassRecallAtFDR.get_peptide_matches)
+    monkeypatch.setattr(pd, "read_csv", reader)
+    monkeypatch.setattr(MassRecallAtFDR, "get_peptide_matches", matcher)
     if search:
         search_path = path.with_name("search.yaml")
         OmegaConf.save(
@@ -88,6 +97,9 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
     else:
         submit.assert_not_called()
         worker.assert_not_called()
+    assert reader.call_count == 2
+    matcher.assert_called_once()
+    assert len(matcher.call_args.args[1]) == 20
     accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
     summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
     assert len(accepted) == count
@@ -95,12 +107,14 @@ def test_grounding_groups_and_search(grounding_config, monkeypatch, filtering, c
     assert set(accepted.raw_name) == ({"run.a", "run.b", "run.c"} if filtering == "pooled" else {"run.a"})
     assert summary.threshold.tolist() == [0.8, 0.9, float("inf"), float("inf")]
     assert summary.status.tolist() == ["ok", "ok", "no_valid_cutoff", "no_labels"]
-    counts = summary.loc["pooled", ["labelled", "accepted_labelled", "accepted_unlabelled", "agreement"]]
-    assert counts.tolist() == [20, 20, 3, 0.95]
+    assert summary.labelled["pooled"] == summary.accepted_labelled["pooled"] == 20
+    assert summary.accepted_unlabelled["pooled"] == 3
+    assert summary.agreement["pooled"] == 0.95
 
 
 @pytest.mark.parametrize("conflict", ["label", "group"])
 def test_conflicting_labels_and_groups_fail(grounding_config, conflict):
+    """Reject ambiguous labels and overlapping acquisition groups."""
     config, path = grounding_config
     if conflict == "label":
         labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
@@ -114,9 +128,14 @@ def test_conflicting_labels_and_groups_fail(grounding_config, conflict):
         database_grounding.main(path)
 
 
-def test_empty_report_accepts_nothing(grounding_config):
+@pytest.mark.parametrize("empty_input", ["report", "predictions"])
+def test_empty_input_accepts_nothing(grounding_config, empty_input):
+    """An empty label report or prediction file produces no accepted predictions."""
     config, path = grounding_config
-    pd.read_csv(config.psm_reports[0], sep="\t").iloc[:0].to_csv(config.psm_reports[0], sep="\t", index=False)
+    source, separator = config.psm_reports[0], "\t"
+    if empty_input == "predictions":
+        source, separator = config.acquisitions["run.a"].predictions, ","
+    pd.read_csv(source, sep=separator).head(0).to_csv(source, sep=separator, index=False)
     OmegaConf.save(config, path)
     database_grounding.main(path)
     assert pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv").empty

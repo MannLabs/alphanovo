@@ -1030,20 +1030,31 @@ class MassRecallAtFDR(MassMetrics):
 
     def find_recall_at_fdr(
         self,
-        targs: torch.Tensor | list[torch.Tensor],
-        preds: torch.Tensor | list[torch.Tensor],
-        conf: list[float],
+        matches: list[bool] | np.ndarray,
+        conf: list[float] | np.ndarray | torch.Tensor,
         fdr: float = 0.05,
     ) -> tuple[float, float]:
-        """Return recall and the lowest inclusive score cutoff; infinity accepts nothing."""
-        conf_arr = np.array(conf)
+        """Find an inclusive score cutoff from precomputed peptide matches.
+
+        Parameters
+        ----------
+        matches, conf : array-like
+            Match flags and scores for the same labelled spectra.
+        fdr : float, optional
+            Maximum disagreement fraction among accepted labelled spectra.
+
+        Returns
+        -------
+        tuple of float
+            Recall and lowest qualifying cutoff; infinity accepts nothing.
+        """
+        conf_arr = np.asarray(conf)
         if not 0 <= fdr <= 1 or not np.isfinite(conf_arr).all():
             raise ValueError("FDR must be between zero and one, and scores must be finite")
         if not len(conf_arr):
             return 0.0, float("inf")
         order = conf_arr.argsort()[::-1]
-        matches = np.array(self._get_peptide_matches(targs, preds))
-        matches = matches[order]
+        matches = np.asarray(matches)[order]
         conf_arr = conf_arr[order]
 
         csum = np.cumsum(matches)
@@ -1058,11 +1069,24 @@ class MassRecallAtFDR(MassMetrics):
         idx = valid[-1]
         return float(recall[idx]), float(conf_arr[idx])
 
-    def _get_peptide_matches(
+    def get_peptide_matches(
         self,
-        targets: torch.Tensor,
-        predictions: torch.Tensor,
+        targets: torch.Tensor | list[torch.Tensor],
+        predictions: torch.Tensor | list[torch.Tensor],
     ) -> list[bool]:
+        """Compare modified peptides using the existing residue-mass tolerances.
+
+        Parameters
+        ----------
+        targets, predictions : torch.Tensor or list of torch.Tensor
+            Label and prediction tokens for the same spectra.
+
+        Returns
+        -------
+        list of bool
+            Full peptide matches, reusable across pooled and group calculations.
+        """
+        predictions, targets = self.pad_and_stack_sequences(predictions, targets)
         matches: list[bool] = []
         for i in range(targets.shape[0]):
             targ = targets[i]
@@ -1106,8 +1130,9 @@ class MassRecallAtFDR(MassMetrics):
         prec_charge: torch.Tensor | None,
         conf: torch.Tensor | None,
     ) -> dict[str, float]:
-        preds, targets = self.pad_and_stack_sequences(preds, targets)
-        recall, threshold = self.find_recall_at_fdr(targets, preds, conf, fdr=self.fdr)
+        """Match labelled peptides and return recall and cutoff at the configured FDR."""
+        matches = self.get_peptide_matches(targets, preds)
+        recall, threshold = self.find_recall_at_fdr(matches, conf, fdr=self.fdr)
         return {"recall": recall, "threshold": threshold}
 
     def reset(self) -> None:

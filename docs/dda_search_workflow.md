@@ -60,7 +60,7 @@ Permanent outputs use normal directory permissions, allowing the parent's defaul
 
 ## Database grounding
 
-`uv run python -m alphanovo.cli.database_grounding --config /path/to/grounding.yaml` filters existing AlphaNovo predictions using reference-search labels. Example configuration:
+`uv run python -m alphanovo.cli.database_grounding --config /path/to/grounding.yaml` filters existing AlphaNovo predictions using reference-search labels. Each prediction CSV is read once, and pooled and group calculations reuse the same peptide matches. Example configuration:
 
 ```yaml
 paths:

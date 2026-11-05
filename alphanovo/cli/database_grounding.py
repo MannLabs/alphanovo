@@ -1,4 +1,9 @@
-"""Calibrate de novo scores against reference-search labels and filter predictions."""
+"""Calibrate de novo scores against reference-search labels and filter predictions.
+
+Read each prediction file once and match its labelled spectra once. Pooled and
+group cutoffs use row indices into the score and match arrays.
+Apply the selected cutoffs to both labelled and unlabelled spectra.
+"""
 
 from pathlib import Path
 from typing import Annotated
@@ -22,9 +27,11 @@ from alphanovo.utils.metrics import MassRecallAtFDR
 
 
 def _read_labels(reports: list[str], alphabet: Alphabet) -> pd.DataFrame:
+    """Read accepted target PSMs as modified token labels keyed by acquisition and scan."""
     labels = pd.concat([pd.read_csv(path, sep="\t", keep_default_na=False) for path in reports], ignore_index=True)
     targets = labels.apply(target_proteins, axis=1, result_type="reduce").map(bool)
-    labels = labels.loc[targets & labels.Probability.map(passes_percolator_probability)].copy()
+    accepted = targets & labels.Probability.map(passes_percolator_probability)
+    labels = labels[accepted].copy()
     spectrum = labels.Spectrum.str.rsplit(".", n=3)
     labels["raw_name"] = spectrum.str[0]
     labels["spec_idx"] = spectrum.str[1].astype(int)
@@ -39,7 +46,65 @@ def _read_labels(reports: list[str], alphabet: Alphabet) -> pd.DataFrame:
     return labels[["raw_name", "spec_idx", "target"]].drop_duplicates()
 
 
+def _read_predictions(acquisitions: DictConfig) -> pd.DataFrame:
+    """Read each CSV once and keep its top prediction per acquisition and scan."""
+    sources = pd.DataFrame.from_dict(OmegaConf.to_container(acquisitions), orient="index")
+    sources = sources.rename_axis("raw_name").reset_index()
+    frames = []
+    for path, acquisition_sources in sources.groupby("predictions", sort=False):
+        predictions = pd.read_csv(path).merge(
+            acquisition_sources[["source_file", "raw_name"]], on="source_file", validate="many_to_one"
+        )
+        if predictions.empty:
+            frames.append(canonicalize_predictions(predictions))
+        frames.extend(canonicalize_predictions(frame) for _, frame in predictions.groupby("raw_name", sort=False))
+    return pd.concat(frames, ignore_index=True)
+
+
+def _calibrate(predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictConfig) -> pd.DataFrame:
+    """Match labelled spectra once, then calculate pooled and group cutoffs and counts."""
+    scores = predictions.score.to_numpy()
+    if not np.isfinite(scores).all():
+        raise ValueError("Prediction scores must be finite")
+    labelled_predictions = predictions.dropna(subset="target")
+    matches = np.full(len(predictions), np.nan)
+    if not labelled_predictions.empty:
+        matches[labelled_predictions.index] = metric.get_peptide_matches(
+            coerce_token_sequences(labelled_predictions.target),
+            coerce_token_sequences(labelled_predictions.peptide_prediction),
+        )
+    group_indices = predictions.groupby("group", sort=False).indices
+    rows = []
+    for group in ["pooled", *groups]:
+        indices = np.arange(len(predictions)) if group == "pooled" else group_indices.get(group, [])
+        group_scores, group_matches = scores[indices], matches[indices]
+        labelled = np.isfinite(group_matches)
+        recall, threshold = metric.find_recall_at_fdr(group_matches[labelled], group_scores[labelled], metric.fdr)
+        accepted = group_scores >= threshold
+        labelled_count = int(labelled.sum())
+        accepted_count = int(accepted.sum())
+        accepted_labelled = int((accepted & labelled).sum())
+        status = "ok" if np.isfinite(threshold) else "no_valid_cutoff"
+        if not labelled_count:
+            status = "no_labels"
+        rows.append(
+            {
+                "group": group,
+                "threshold": threshold,
+                "total": len(indices),
+                "labelled": labelled_count,
+                "accepted": accepted_count,
+                "accepted_labelled": accepted_labelled,
+                "accepted_unlabelled": accepted_count - accepted_labelled,
+                "agreement": recall * labelled_count / accepted_labelled if accepted_labelled else np.nan,
+                "status": status,
+            }
+        )
+    return pd.DataFrame(rows).set_index("group")
+
+
 def _filter(config: DictConfig) -> None:
+    """Join reference labels, calibrate scores and write the accepted predictions and summary."""
     output = Path(config.paths.output_dir)
     configure_logging(output / "database_grounding.log")
     members = [name for acquisitions in config.groups.values() for name in acquisitions]
@@ -49,55 +114,17 @@ def _filter(config: DictConfig) -> None:
         raise ValueError("Reserve 'pooled' for the combined calculation; filtering must be 'pooled' or 'group'")
     if config.filtering == "group" and not config.groups:
         raise ValueError("Group filtering requires configured groups")
-    frames = []
-    for raw_name, acquisition in config.acquisitions.items():
-        predictions = pd.read_csv(acquisition.predictions)
-        predictions = predictions.loc[predictions.source_file == acquisition.source_file]
-        frames.append(canonicalize_predictions(predictions).assign(raw_name=raw_name))
-    predictions = pd.concat(frames, ignore_index=True)
-    if not np.isfinite(predictions.score).all():
-        raise ValueError("Prediction scores must be finite")
     alphabet = Alphabet()
+    predictions = _read_predictions(config.acquisitions)
     labels = _read_labels(config.psm_reports, alphabet)
     predictions = predictions.merge(labels, on=["raw_name", "spec_idx"], how="left", validate="one_to_one")
     group_names = {name: group for group, acquisitions in config.groups.items() for name in acquisitions}
     predictions["group"] = predictions.raw_name.map(group_names)
-    populations = {"pooled": predictions}
-    populations.update({group: predictions.loc[predictions.group == group] for group in config.groups})
-    metric = MassRecallAtFDR(alphabet, fdr=config.fdr)
-    rows = []
-    for group, frame in populations.items():
-        labelled = frame.loc[frame.target.notna()]
-        result = {"recall": 0.0, "threshold": float("inf")}
-        if len(labelled):
-            result = metric.compute_unbatched(
-                coerce_token_sequences(labelled.peptide_prediction),
-                coerce_token_sequences(labelled.target),
-                prec_mz=None,
-                prec_charge=None,
-                conf=labelled.score.to_numpy(),
-            )
-        threshold = result["threshold"]
-        accepted = int((frame.score >= threshold).sum())
-        accepted_labelled = int((labelled.score >= threshold).sum())
-        rows.append(
-            {
-                "group": group,
-                "threshold": threshold,
-                "total": len(frame),
-                "labelled": len(labelled),
-                "accepted": accepted,
-                "accepted_labelled": accepted_labelled,
-                "accepted_unlabelled": accepted - accepted_labelled,
-                "agreement": result["recall"] * len(labelled) / accepted_labelled if accepted_labelled else np.nan,
-                "status": "no_labels" if not len(labelled) else "no_valid_cutoff" if np.isinf(threshold) else "ok",
-            }
-        )
-    summary = pd.DataFrame(rows).set_index("group")
-    thresholds = (
-        summary.loc["pooled", "threshold"] if config.filtering == "pooled" else predictions.group.map(summary.threshold)
-    )
-    accepted = predictions.loc[predictions.score >= thresholds].drop(columns="target")
+    summary = _calibrate(predictions, MassRecallAtFDR(alphabet, fdr=config.fdr), config.groups)
+    thresholds = summary.threshold["pooled"]
+    if config.filtering == "group":
+        thresholds = predictions.group.map(summary.threshold)
+    accepted = predictions[predictions.score >= thresholds].drop(columns="target")
     accepted.to_csv(output / "accepted_predictions.csv", index=False)
     summary.to_csv(output / "thresholds.csv")
     OmegaConf.save(config, output / "database_grounding.yaml", resolve=True)
@@ -105,6 +132,7 @@ def _filter(config: DictConfig) -> None:
 
 
 def _search_and_filter(config: DictConfig) -> None:
+    """Run the configured reference DDA search before calibrating its prediction scores."""
     scratch = config.search.paths.scratch_root
     run_dda_search(config.search, scratch_root=Path(scratch) if scratch is not None else None)
     _filter(config)
