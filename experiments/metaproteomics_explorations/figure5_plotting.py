@@ -168,7 +168,7 @@ def _select_taxonomy_children(resolved: pd.DataFrame, rank: str, parent_count: i
     named, _, _ = _split_children(counts, TREE_CAPS[rank], floor)
     selected = [int(taxid) for taxid, _ in named]
     reserved = []
-    for mask in (resolved["source_group"].eq("viral"), resolved["an_only_species"]):
+    for mask in (resolved["source_group"].eq("viral"),):
         candidates = set(resolved.loc[mask, identity])
         if candidates and (not candidates.intersection(reserved)):
             preferred = next((taxid for taxid in selected if taxid in candidates), None)

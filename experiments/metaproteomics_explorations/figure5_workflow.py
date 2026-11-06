@@ -172,23 +172,7 @@ def map_taxonomy(config: dict) -> None:
     config : dict
         Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
     """
-    root = Path(config["output_root"])
-    resources = config["resources"]
-    output = root / "taxonomy"
-    taxonomy.prepare(
-        root,
-        output=output,
-        inputs=root / "inputs" / "COMPLETE.json",
-        workers=resources["workers"],
-    )
-    taxonomy.map_queries(root, output=output, workers=resources["workers"])
-    taxonomy.reduce(
-        root,
-        output=output,
-        scratch_root=Path(config["scratch_root"]),
-        threads=resources["cpus"],
-        food_catalogue=Path(config["food_catalogue"]),
-    )
+    taxonomy.run(Path(config["output_root"]), config)
 
 
 def validate(config: dict) -> None:

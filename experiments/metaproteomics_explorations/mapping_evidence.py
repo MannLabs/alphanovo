@@ -14,7 +14,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 from alphabase.psm_reader.msfragger_reader import MSFraggerModificationTranslator
 from alphabase.spectral_library.annotate import add_dense_lib
 from alphabase.spectral_library.flat import SpecLibFlat
@@ -23,7 +22,6 @@ from pyteomics.mzml import PreIndexedMzML
 
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
-from experiments.metaproteomics_explorations import mapping_contract
 
 CARBAMIDOMETHYL_MODIFICATION = "Carbamidomethyl@C"
 
@@ -37,24 +35,19 @@ ACETYLATION_MODIFICATION = "Acetyl@Any_N-term"
 MODIFICATIONS = (CARBAMIDOMETHYL_MODIFICATION, OXIDATION_MODIFICATION, ACETYLATION_MODIFICATION)
 
 
-PSM_COLUMNS = {
-    "Probability",
-    "Spectrum",
-    "Spectrum File",
-    "Peptide",
-    "Peptide Length",
-    "Charge",
-    "Protein",
-    "Assigned Modifications",
-    "Calibrated Observed Mass",
-    "Calculated Peptide Mass",
-    "Observed M/Z",
-    "Retention",
-    "Protein Start",
-}
-
-
-SPECTRUM_EVIDENCE_SCHEMA = pa.schema(mapping_contract.EVIDENCE_FIELDS)
+EVIDENCE_COLUMNS = (
+    "sample",
+    "source",
+    "spectrum",
+    "native_scan",
+    "charge",
+    "norm",
+    "sequence",
+    "mods",
+    "mod_sites",
+    "observed_neutral_mass",
+    "calculated_neutral_mass",
+)
 
 
 class StrictIndexedMzML(PreIndexedMzML):
@@ -279,7 +272,7 @@ def annotate_batch(
         ):
             raise ValueError("AlphaBase peptidoform/row identity mismatch")
         bag = compute_anchor_bag(row["norm"], coverage[int(item.frag_start_idx) : int(item.frag_stop_idx)])
-        record = {name: row[name] for name in SPECTRUM_EVIDENCE_SCHEMA.names if name in row}
+        record = {name: row[name] for name in EVIDENCE_COLUMNS if name in row}
         record["pattern"] = bag.to_string()
         output.append(record)
     return output, len(ranges), cursor

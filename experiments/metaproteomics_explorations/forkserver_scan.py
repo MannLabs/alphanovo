@@ -1,50 +1,40 @@
 """Scan protein FASTA partitions in worker processes that share one peptide index.
 
-A protein FASTA is cut into byte ranges of a fixed size. Each range holds the
+A protein FASTA is cut into fixed-size byte ranges. Each range holds the
 complete protein records whose header line starts inside it, so a file always
 yields the same partitions, whatever the number of workers.
 
-``run`` takes the name of a function that builds a peptide index and the name of
-a function that scans one partition. It writes both, with their settings and the
-partition tasks, to ``CONFIG.json`` and starts a fresh Python process. That
-process starts a forkserver which imports ``forkserver_scan_preload`` and so
-builds the index once; workers forked from it share the index memory instead of
-building copies. Because the forkserver is a fresh process, threads started by
-libraries in the caller are never forked. Results come back in task order, and a
-failing task cancels the tasks still queued.
+``run`` starts a fresh Python process whose forkserver imports
+``forkserver_scan_preload`` and so builds the peptide index once. Workers forked
+from that server share the index memory, and because the server is a fresh
+single-threaded process, library threads of the caller are never forked.
 """
 
 import gc
 import importlib
+import json
 import math
 import multiprocessing
 import os
-import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
+from functools import partial
 from pathlib import Path
 
 import pyarrow as pa
 import typer
 from loguru import logger
 
-from alphanovo.utils.logging import configure_logging
-from experiments.metaproteomics_explorations.relations import read_json, write_json
-
 PARTITION_BYTES = 64 * 1024**2
 CONFIG_ENV = "ALPHANOVO_FORKSERVER_SCAN_CONFIG"
-_SINGLE_THREAD_ENVIRONMENT = {
-    "PYTHONDONTWRITEBYTECODE": "1",
+SINGLE_THREAD_ENVIRONMENT = {
     "JE_ARROW_MALLOC_CONF": "background_thread:false",
     "OMP_NUM_THREADS": "1",
     "OPENBLAS_NUM_THREADS": "1",
     "MKL_NUM_THREADS": "1",
     "NUMBA_NUM_THREADS": "1",
     "NUMEXPR_NUM_THREADS": "1",
-    "POLARS_MAX_THREADS": "1",
 }
 
 app = typer.Typer(add_completion=False)
@@ -53,7 +43,7 @@ _SETTINGS: dict = {}
 
 
 def partition_count(path: Path, partition_bytes: int = PARTITION_BYTES) -> int:
-    """Return the number of fixed-size byte partitions of a FASTA file.
+    """Return the number of byte partitions of a FASTA file, at least one.
 
     Parameters
     ----------
@@ -65,10 +55,8 @@ def partition_count(path: Path, partition_bytes: int = PARTITION_BYTES) -> int:
     Returns
     -------
     int
-        At least one partition, so an empty file is still scanned once.
+        Number of partitions.
     """
-    if partition_bytes < 1:
-        raise ValueError("partition_bytes must be positive")
     return max(1, math.ceil(Path(path).stat().st_size / partition_bytes))
 
 
@@ -82,7 +70,7 @@ def read_fasta_partition(
     path : Path
         Uncompressed FASTA file.
     partition : int
-        Zero-based partition index; it covers bytes
+        Zero-based partition index covering bytes
         ``[partition * partition_bytes, (partition + 1) * partition_bytes)``.
     partition_bytes : int
         Bytes per partition.
@@ -103,9 +91,8 @@ def read_fasta_partition(
     ...     [list(read_fasta_partition(fasta, partition, 8)) for partition in range(3)]
     [[('a', 'PEPTIDE')], [('b', 'KK')], []]
     """
-    path = Path(path)
     start, end = partition * partition_bytes, (partition + 1) * partition_bytes
-    with path.open("rb") as handle:
+    with Path(path).open("rb") as handle:
         if start:
             handle.seek(start - 1)
             handle.readline()
@@ -137,9 +124,9 @@ def _function(name: str) -> Callable:
 def load_index() -> None:
     """Build the configured peptide index in the forkserver before workers start."""
     global _INDEX  # noqa: PLW0603 -- one read-only index owned by the forkserver
-    config = read_json(os.environ[CONFIG_ENV])
+    config = json.loads(Path(os.environ[CONFIG_ENV]).read_text())
     _INDEX = _function(config["index"])(config["settings"])
-    threads = len(list(Path("/proc/self/task").iterdir()))
+    threads = len(os.listdir("/proc/self/task"))
     if threads != 1:
         raise RuntimeError(f"Refusing to fork an index owner with {threads} threads")
     gc.collect()
@@ -154,8 +141,6 @@ def shared_index() -> object:
     object
         The value returned by the configured index builder.
     """
-    if _INDEX is None:
-        raise RuntimeError("Worker did not inherit an index from its forkserver")
     return _INDEX
 
 
@@ -170,51 +155,15 @@ def _scan(task_name: str, task: list) -> dict:
     return _function(task_name)(task, _SETTINGS)
 
 
-def _execute(config: dict) -> list[dict]:
-    context = multiprocessing.get_context("forkserver")
-    context.set_forkserver_preload(["experiments.metaproteomics_explorations.forkserver_scan_preload"])
-    tasks = config["tasks"]
-    started = last_progress = time.monotonic()
-    with ProcessPoolExecutor(
-        max_workers=config["workers"], mp_context=context, initializer=_initialize, initargs=(config["settings"],)
-    ) as executor:
-        futures = [executor.submit(_scan, config["task"], task) for task in tasks]
-        pending = set(futures)
-        try:
-            while pending:
-                done, pending = wait(pending, timeout=config["progress_seconds"], return_when=FIRST_EXCEPTION)
-                for future in done:
-                    future.result()
-                if time.monotonic() - last_progress >= config["progress_seconds"] or not pending:
-                    last_progress = time.monotonic()
-                    logger.info(
-                        "Scanned {}/{} partitions in {:.1f}s",
-                        len(tasks) - len(pending),
-                        len(tasks),
-                        last_progress - started,
-                    )
-        except BaseException:
-            executor.shutdown(wait=True, cancel_futures=True)
-            raise
-    return [future.result() for future in futures]
-
-
-def run(  # noqa: PLR0913 -- explicit index, task and resource settings
-    directory: Path,
-    *,
-    index: str,
-    task: str,
-    settings: dict,
-    tasks: list,
-    workers: int,
-    progress_seconds: float = 60.0,
+def run(  # noqa: PLR0913 -- keyword-only description of one scan
+    directory: Path, *, index: str, task: str, settings: dict, tasks: list, workers: int
 ) -> list[dict]:
     """Scan partitions in a fresh process whose workers share one peptide index.
 
     Parameters
     ----------
     directory : Path
-        New directory for ``CONFIG.json``, ``RESULT.json`` and logs.
+        New directory receiving ``CONFIG.json`` and ``RESULT.json``.
     index : str
         ``module:function`` building the index from ``settings``.
     task : str
@@ -226,8 +175,6 @@ def run(  # noqa: PLR0913 -- explicit index, task and resource settings
         JSON task descriptions, for example ``[reference, partition]`` pairs.
     workers : int
         Worker processes.
-    progress_seconds : float
-        Interval between progress messages.
 
     Returns
     -------
@@ -237,35 +184,16 @@ def run(  # noqa: PLR0913 -- explicit index, task and resource settings
     directory = Path(directory)
     directory.mkdir(parents=True)
     config = directory / "CONFIG.json"
-    write_json(
-        config,
-        {
-            "index": index,
-            "task": task,
-            "settings": settings,
-            "tasks": tasks,
-            "workers": workers,
-            "progress_seconds": progress_seconds,
-        },
+    config.write_text(
+        json.dumps({"index": index, "task": task, "settings": settings, "tasks": tasks, "workers": workers})
     )
-    environment = {**os.environ, **_SINGLE_THREAD_ENVIRONMENT, CONFIG_ENV: str(config.resolve())}
-    command = [sys.executable, "-m", "experiments.metaproteomics_explorations.forkserver_scan", str(config.resolve())]
-    logger.info("Building the shared index and starting {} workers", workers)
-    process = subprocess.Popen(command, env=environment, start_new_session=True)  # noqa: S603
-    try:
-        returncode = process.wait()
-    except BaseException:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-        raise
-    if returncode:
-        raise subprocess.CalledProcessError(returncode, command)
-    return read_json(directory / "RESULT.json")["results"]
+    environment = {**os.environ, **SINGLE_THREAD_ENVIRONMENT, CONFIG_ENV: str(config.resolve())}
+    subprocess.run(  # noqa: S603 -- fixed module entry point of this interpreter
+        [sys.executable, "-m", "experiments.metaproteomics_explorations.forkserver_scan", str(config.resolve())],
+        env=environment,
+        check=True,
+    )
+    return json.loads((directory / "RESULT.json").read_text())
 
 
 @app.command()
@@ -277,9 +205,16 @@ def main(config_path: Path) -> None:
     config_path : Path
         Settings written by :func:`run`.
     """
-    configure_logging(config_path.parent / "workers.log")
-    results = _execute(read_json(config_path))
-    write_json(config_path.parent / "RESULT.json", {"results": results})
+    config = json.loads(config_path.read_text())
+    context = multiprocessing.get_context("forkserver")
+    context.set_forkserver_preload(["experiments.metaproteomics_explorations.forkserver_scan_preload"])
+    tasks = config["tasks"]
+    results = []
+    with context.Pool(config["workers"], initializer=_initialize, initargs=(config["settings"],)) as pool:
+        for result in pool.imap(partial(_scan, config["task"]), tasks):
+            results.append(result)
+            logger.info("Scanned {}/{} partitions", len(results), len(tasks))
+    (config_path.parent / "RESULT.json").write_text(json.dumps(results))
 
 
 if __name__ == "__main__":

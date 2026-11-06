@@ -4,7 +4,6 @@ import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Annotated
 
@@ -17,9 +16,8 @@ from loguru import logger
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.metaproteomics_explorations import figure5_plotting as plotting
+from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
 from experiments.metaproteomics_explorations import figure5_validation_plotting as validation
-from experiments.metaproteomics_explorations import package_mapping_figures as figure_data
-from experiments.metaproteomics_explorations import relations
 from experiments.metaproteomics_explorations.figure5_composition import genus_psm_braycurtis
 
 DEFAULT_LAYOUT = Path(__file__).with_name("figure5_layout.json")
@@ -64,10 +62,7 @@ def _json_value(value: np.ndarray | np.generic) -> list | float | int | bool:
 
 def _write(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".figure5-record-", dir=path.parent) as directory:
-        temporary = Path(directory) / path.name
-        temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False, default=_json_value) + "\n")
-        relations.publish(temporary, path, exclusive=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False, default=_json_value) + "\n")
 
 
 def render_main(inputs: RenderInputs, output: Path) -> dict:
@@ -182,8 +177,8 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
     }
     reinjection = _read(Path(paths["reinjection_complete"]))
     lca = pd.read_parquet(lca_path)
-    source_counts = figure_data.supplementary_source_counts(lca)
-    mapping_counts = figure_data.supplementary_mapping_summary(lca)
+    source_counts = taxonomy.source_counts(lca)
+    mapping_counts = taxonomy.mapping_summary(lca)
     output.mkdir(parents=True)
     data = output / "data"
     data.mkdir()

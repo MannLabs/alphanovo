@@ -1,65 +1,67 @@
-"""Assign taxa to the peptides identified in the Figure 5 augmented search.
+"""Assign taxa to the peptides accepted by the pooled expanded search.
 
-Accepted peptide-spectrum matches are read from the search reports and matched
-back to their original mzML spectra. Observed fragments mark which residue orders
-are resolved. The resulting peptide searches are matched against the configured
-protein FASTAs, then matching taxa are summarized by their shared ancestor.
-A peptide counts toward the reference when any of its accepted matches is
-credited to a reference protein, and toward AlphaNovo only otherwise.
-Outputs include per-peptide taxonomy, species peptide counts and food-species
-counts used by the figures.
+1. Accepted peptide-spectrum matches (PSMs) of ``pooled_augmented`` are read from
+   the search report. Each PSM's spectrum is annotated with AlphaBase fragments;
+   residues whose order no observed fragment resolves become a residue bag, for
+   example ``PEP[TI]DE``.
+2. Each I/L-normalized peptide is searched in the references as itself, as every
+   sequence one mass-equivalent replacement away, as the carbamidomethylated
+   cysteine alternatives of its modified forms and as the residue bags of its
+   spectra. A bag with too few resolved residues to anchor a search is not
+   searched, and its peptide's search counts as incomplete.
+3. UniRef100 matches give NCBI TaxIDs; a peptide's taxon is the lowest common
+   ancestor (LCA) of all of them. Matches to UHGP-90, the human proteome and the
+   contaminants are recorded separately.
+
+A peptide counts toward the reference when any of its PSMs is credited to a
+reference protein, and toward AlphaNovo only otherwise. Outputs under
+``taxonomy/data`` are the per-peptide table, species peptide counts and the
+food-species counts drawn in Figure 5.
 """
 
-import csv
-import json
-import os
 import shutil
-import time
-from contextlib import ExitStack
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from itertools import batched
+from multiprocessing import get_context
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+import numpy as np
 import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
-import typer
 from alphabase.peptide.fragment import get_charged_frag_types
 from loguru import logger
 
-from alphanovo.utils import peptides
-from alphanovo.utils.entrapment import passes_percolator_probability
-from alphanovo.utils.logging import configure_logging
-from experiments.metaproteomics_explorations import mapping_evidence as evidence
-from experiments.metaproteomics_explorations import package_mapping_figures as figure_data
-from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
-from experiments.metaproteomics_explorations import package_mapping_queries as queries
-from experiments.metaproteomics_explorations import package_mapping_reduce as reducer
-from experiments.metaproteomics_explorations import package_mapping_scan as scanner
-from experiments.metaproteomics_explorations import relations
-from experiments.metaproteomics_explorations.mapping_contract import ACCEPTANCE
-
-app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
-OBSERVATION_COLUMNS = (
-    "search_name",
-    "spectrum",
-    "run",
-    "scan",
-    "charge",
-    "sequence",
-    "normalized_sequence",
-    "assigned_modifications",
-    "calculated_mass",
-    "observed_mass",
-    "precursor_mz",
-    "retention",
-    "protein_start",
-    "primary_protein",
-    "accepted",
-    "target",
-    "appended_assignment",
-    "psm_raw",
+from alphanovo.tokenizers.tokenizers import Alphabet
+from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern, parse_pattern
+from alphanovo.utils.mass_equivalent import (
+    CAM_MODIFICATION,
+    build_swap_table,
+    generate_modified_mass_equivalent_variants,
+    generate_variants,
 )
-FOOD_COLUMNS = (
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import mapping_evidence as evidence
+from experiments.metaproteomics_explorations import reference_scan
+from experiments.metaproteomics_explorations.figure5_inputs import read_json
+from experiments.metaproteomics_explorations.ncbi_taxonomy import (
+    HUMAN_TAXID,
+    TAXONOMY_RANKS,
+    Taxonomy,
+    common_ancestor,
+    load_taxonomy,
+)
+
+SEARCH_NAME = "pooled_augmented"
+FRAGMENT_TYPES = get_charged_frag_types(
+    ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"], 2
+)
+REFERENCES = {
+    "uniref100": "references.uniref100",
+    "uhgp90": "references.microbial",
+    "human": "references.human",
+    "crap": "references.contaminant",
+}
+FOOD_COLUMNS = [
     "food_group",
     "food_name",
     "species_taxid",
@@ -67,486 +69,530 @@ FOOD_COLUMNS = (
     "catalogue_peptides",
     "appended_peptides",
     "total_peptides",
-)
-OUTPUTS = {
-    "peptide_lca": "fig5_peptide_lca.parquet",
-    "species_contributions": "fig5_species_contributions.csv",
-    "food_counts": "food_counts.csv",
-    "food_catalogue": "food_catalogue.csv",
-}
+]
 
 
-def _root(run_root: Path, output: Path | None) -> Path:
-    return (run_root / "taxonomy" if output is None else output).resolve()
-
-
-def _reporting(run_root: Path) -> tuple[dict, dict]:
-    prepared_path = run_root / "PREPARED.json"
-    prepared = relations.read_json(prepared_path)
-    completion_path = run_root / "reporting/summary/COMPLETE.json"
-    completion = relations.read_json(completion_path)
-    searches = [search for search in prepared["searches"] if search["name"] == "pooled_augmented"]
-    if len(searches) != 1:
-        raise ValueError("Figure 5 taxonomy requires exactly one pooled augmented search")
-    return completion, searches[0]
-
-
-def _raw_references(inputs: Path, search: dict) -> tuple[dict, str]:
-    identity = str(inputs)
-    raw = relations.read_json(Path(identity))
-    samples = [row["sample"] for row in raw["runs"]]
-    if len(samples) != len(set(samples)) or set(search["run_stems"]) != set(samples):
-        raise ValueError("Pooled taxonomy does not cover the complete raw acquisition cohort")
-    sources = raw["sources"]
-    references = {
-        name: sources[key]
-        for name, key in {
-            "uniref100": "references.uniref100",
-            "uhgp90": "references.microbial",
-            "human": "references.human",
-            "crap": "references.contaminant",
-            "nodes": "taxonomy.nodes",
-            "names": "taxonomy.names",
-        }.items()
-    }
-    auxiliary = {"merged.dmp": sources["taxonomy.merged"], "delnodes.dmp": sources["taxonomy.deleted"]}
-    return {
-        "references": references,
-        "auxiliary_taxonomy": auxiliary,
-    }, identity
-
-
-def _annotation_profile(output: Path) -> tuple[list[str], dict]:
-    fragment_types = get_charged_frag_types(
-        ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"], 2
-    )
-    configuration = output / "ANNOTATION.json"
-    relations.write_json(
-        configuration,
-        {
-            "schema": "anchor_annotation_configuration",
-            "fragment_types": fragment_types,
-            "derivation": "Existing prediction-export annotation policy: full a/x/b/y/c/z and neutral-loss series, charges one and two.",
-        },
-    )
-    return fragment_types, {"fragment_configuration": str(configuration)}
-
-
-def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, str, dict]:
-    run, sequence = row["run"], row["sequence"]
-    if run not in runs or row["accepted"] is not True or row["target"] is not True:
-        raise ValueError("Pooled taxonomy contains an unaccepted, decoy or out-of-cohort observation")
-    source = "appended" if row["appended_assignment"] else "catalogue"
-    norm = peptides.normalize_peptide_sequence(sequence)
-    if norm != row["normalized_sequence"]:
-        raise ValueError("Pooled observation normalization changed")
-    spectrum = row["spectrum"]
-    parts = spectrum.rsplit(".", 3)
-    if (
-        len(parts) != 4
-        or parts[0] != run
-        or int(parts[1]) != row["scan"]
-        or int(parts[2]) != row["scan"]
-        or int(parts[3]) != row["charge"]
-    ):
-        raise ValueError("Pooled spectrum/run/scan/charge identity changed")
-    raw = json.loads(row["psm_raw"])
-    if not passes_percolator_probability(raw["Probability"]):
-        raise ValueError("Pooled taxonomy observation fails the accepted PSM probability threshold")
-    values = {
-        "Spectrum": spectrum,
-        "Spectrum File": mzml[run],
-        "Peptide": sequence,
-        "Peptide Length": len(sequence),
-        "Charge": row["charge"],
-        "Protein": row["primary_protein"],
-        "Mapped Proteins": raw["Mapped Proteins"],
-        "Assigned Modifications": row["assigned_modifications"],
-        "Calibrated Observed Mass": row["observed_mass"],
-        "Calculated Peptide Mass": row["calculated_mass"],
-        "Observed M/Z": row["precursor_mz"],
-        "Retention": row["retention"],
-        "Protein Start": row["protein_start"],
-        "Probability": raw["Probability"],
-    }
-    return source, norm, values
-
-
-def _stream_observations(
-    record: str, runs: list[str], mzml: dict[str, str], output: Path, search_name: str
-) -> tuple[dict, dict]:
-    output.mkdir()
-    run_set = set(runs)
-    per_run = {run: pooled.new_counts() for run in runs}
-    cohort = pooled.new_counts()
-    columns = sorted(evidence.PSM_COLUMNS | {"Probability", "Mapped Proteins"})
-    census_schema = pa.schema([("run", pa.string()), ("scan", pa.int64())])
-    with TemporaryDirectory(prefix=".taxonomy-spectrum-census-", dir=output.parent) as scratch:
-        with ExitStack() as stack:
-            census = stack.enter_context(pq.ParquetWriter(Path(scratch) / "spectrum_census.parquet", census_schema))
-            writers = {}
-            for run in runs:
-                stream = stack.enter_context((Path(scratch) / f"{run}.tsv").open("x", newline=""))
-                writer = csv.DictWriter(stream, fieldnames=columns, delimiter="\t", lineterminator="\n")
-                writer.writeheader()
-                writers[run] = writer
-            parquet = pq.ParquetFile(record)
-            for batch in parquet.iter_batches(batch_size=8192, columns=list(OBSERVATION_COLUMNS)):
-                census_rows = []
-                for row in batch.to_pylist():
-                    if row["search_name"] != search_name:
-                        continue
-                    source, norm, values = _taxonomy_observation(row, run_set, mzml)
-                    run = row["run"]
-                    census_rows.append({"run": run, "scan": row["scan"]})
-                    writers[run].writerow(values)
-                    for counts in (per_run[run], cohort):
-                        counts[source]["accepted"] += 1
-                        counts[source]["members"].add(norm)
-                census.write_table(pa.Table.from_pylist(census_rows, schema=census_schema))
-        census = relations.read_table(Path(scratch) / "spectrum_census.parquet")
-        if len(census.group_by(census_schema.names).aggregate([])) != len(census):
-            raise ValueError("Pooled taxonomy has duplicate accepted scans")
-        for run in runs:
-            relations.publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
-    return per_run, cohort
-
-
-def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
-    run_root: Path,
-    output: Path | None = None,
-    *,
-    inputs: Path,
-    workers: int = 48,
-    batch_size: int = 256,
-    progress_seconds: float = 60,
-) -> dict:
-    """Prepare peptide reference searches from accepted identifications and spectra.
+def accepted_psms(run_root: Path) -> pd.DataFrame:
+    """Read the accepted target PSMs of the pooled expanded search.
 
     Parameters
     ----------
     run_root : Path
-        Analysis directory containing the completed search reports.
-    output : Path or None
-        Taxonomy output directory; None uses ``run_root / "taxonomy"``.
-    inputs : Path
-        JSON listing acquisitions, protein FASTAs and taxonomy files.
-    workers : int
-        Number of spectrum annotation processes.
-    batch_size : int
-        Maximum peptide-spectrum matches annotated together.
-    progress_seconds : float
-        Time between progress messages.
+        Figure 5 output root with ``reporting/summary/COMPLETE.json``.
 
     Returns
     -------
-    dict
-        Query file paths, accepted-spectrum and distinct-peptide counts, and
-        the reference/taxonomy paths used for the searches.
+    pandas.DataFrame
+        One row per accepted PSM with ``sample``, ``source`` (``catalogue`` or
+        ``appended``) and the report columns that spectrum annotation needs.
     """
-    if batch_size < 1:
-        raise ValueError("Annotation batch_size must be positive")
-    started = time.perf_counter()
-    output = _root(run_root, output)
-    output.mkdir(parents=True, exist_ok=True)
-    configure_logging(output / "prepare.log")
-    preparation_directory = output / "preparation"
-    preparation_directory.mkdir()
-    reporting, search = _reporting(run_root)
-    template, input_identity = _raw_references(inputs, search)
-    runs = search["run_stems"]
-    if len(runs) != len(set(runs)) or len(runs) != search["runs"]:
-        raise ValueError("Pooled search run census is invalid")
-    mzml = {Path(record).stem: record for name, record in search["inputs"].items() if name.startswith("acquisition_")}
-    if set(mzml) != set(runs):
-        raise ValueError("Frozen raw acquisitions do not cover the pooled cohort exactly")
-
-    fragment_types, annotation_binding = _annotation_profile(output)
-    per_run, cohort = _stream_observations(
+    reporting = read_json(run_root / "reporting/summary/COMPLETE.json")
+    psms = pd.read_parquet(
         reporting["outputs"]["pooled_observations"],
-        runs,
-        mzml,
-        output / "accepted_by_run",
-        search["name"],
+        columns=[
+            "run",
+            "scan",
+            "charge",
+            "spectrum",
+            "sequence",
+            "assigned_modifications",
+            "calculated_mass",
+            "observed_mass",
+            "precursor_mz",
+            "retention",
+            "appended_assignment",
+        ],
+        filters=[("search_name", "==", SEARCH_NAME), ("accepted", "==", True), ("target", "==", True)],
     )
-    assignment = pooled.assignment("AN+", "uhgp90", cohort)
-    population = {
-        "kind": "anplus_identifications",
-        "search_reference": "uhgp90",
-        "peptide_count": assignment["distinct_normalized_sequences"],
-        "accepted_psms": assignment["accepted_spectra"],
-        "catalogue_psms": assignment["basis_spectra"],
-        "appended_psms": assignment["appended_spectra"],
-    }
-    membership_identity, query_identity = pooled.write_memberships(output, runs, per_run, cohort)
-    reporting_identity = str(run_root / "reporting/summary/COMPLETE.json")
-    search_bindings = {
-        "anplus_workflow": search["inputs"]["fragpipe_workflow"],
-        "anplus_fragger_params": search["parameters"],
-        "anplus_completion": reporting["inputs"]["search_reports"]["pooled_augmented"],
-        "anplus_configuration": search["config"],
-        "annotation": annotation_binding,
-    }
-    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
-        os.environ[name] = "1"
-    results = pooled.annotate_all(
-        output,
-        runs,
-        per_run,
-        population,
-        output / "accepted_by_run",
-        mzml,
-        fragment_types,
-        search_bindings,
-        workers,
-        batch_size,
-        progress_seconds,
-    )
-    graph_files, prepared_population, forms, query_counts = pooled.build_graph(
-        preparation_directory, results, population, progress_seconds
-    )
-
-    inputs_path = output / "INPUTS.json"
-    relations.write_json(
-        inputs_path,
+    return pd.DataFrame(
         {
-            "schema": "figure5_intact_taxonomy_inputs",
-            "scientific_model": queries.SEQUENCE_MATCHING_RELATION,
-            "acceptance": ACCEPTANCE,
-            "population": population,
-            "queries": query_identity,
-            "evidence": membership_identity,
-            "native_results": reporting_identity,
-            "prepared_searches": str(run_root / "PREPARED.json"),
-            "raw_inputs": input_identity,
-            "pooled_cohort": reporting["outputs"]["pooled_cohort"],
-            "pooled_observations": reporting["outputs"]["pooled_observations"],
-            "run_memberships": pooled.run_memberships(per_run),
-            "run_evidence": {
-                item["sample"]: {"evidence": item["evidence"], "sidecar": item["sidecar"]} for item in results
-            },
-            "raw_acquisitions": mzml,
-            "search_settings": search_bindings,
-            "membership_semantics": "AlphaNovo when every target protein is an appended entry; any reference-credited observation takes normalized-peptide precedence within AN+.",
-        },
+            "sample": psms["run"],
+            "source": np.where(psms["appended_assignment"], "appended", "catalogue"),
+            "spectrum": psms["spectrum"],
+            "native_scan": psms["scan"],
+            "charge": psms["charge"],
+            "sequence": psms["sequence"],
+            "norm": psms["sequence"].map(normalize_peptide_sequence),
+            "_tmp_mods": psms["assigned_modifications"].fillna(""),
+            "observed_neutral_mass": psms["observed_mass"],
+            "calculated_neutral_mass": psms["calculated_mass"],
+            "precursor_mz": psms["precursor_mz"],
+            "rt": psms["retention"] / 60,
+        }
     )
-    manifest = {
-        "schema": "package_mapping_preparation",
-        "complete": True,
-        "scientific_model": queries.SEQUENCE_MATCHING_RELATION,
-        "acceptance": ACCEPTANCE,
-        "policy": queries.POLICY,
-        "files": graph_files,
-        "input_preparation": str(inputs_path),
-        "cohort_input_manifest": str(inputs_path),
-        "references": template["references"],
-        "auxiliary_taxonomy": template["auxiliary_taxonomy"],
-        "population": prepared_population,
-        "query_counts": query_counts,
-        "forms": forms,
-        "elapsed_seconds": time.perf_counter() - started,
-    }
-    relations.write_json(preparation_directory / "PREPARATION.json", manifest)
-    logger.info(
-        "Prepared {} accepted observations and {} normalized peptides",
-        population["accepted_psms"],
-        population["peptide_count"],
-    )
-    return manifest
 
 
-def map_queries(
-    run_root: Path,
-    output: Path | None = None,
-    *,
-    workers: int = 32,
-    chunk_residues: int = 67108864,
-    progress_seconds: float = 60,
-) -> dict:
-    """Search every prepared peptide against the configured reference proteins.
+def _annotate_run(mzml: str, psms: pd.DataFrame, batch_size: int) -> pd.DataFrame:
+    translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
+    records = []
+    with evidence.StrictIndexedMzML(mzml, use_index=True, read_schema=False, iterative=True) as reader:
+        scans = evidence.native_index(reader)
+        for batch in batched(psms.to_dict("records"), batch_size, strict=False):
+            translated = list(evidence.translate_batch(list(batch), translator))
+            records.extend(evidence.annotate_batch(translated, reader, scans, FRAGMENT_TYPES)[0])
+    logger.info("Annotated {:,} accepted PSMs of {}", len(records), Path(mzml).stem)
+    return pd.DataFrame(records)
+
+
+def annotate_spectra(psms: pd.DataFrame, mzml: dict[str, str], workers: int, batch_size: int) -> pd.DataFrame:
+    """Add each PSM's AlphaBase modifications and its fragment-resolved residue bag.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        Accepted PSMs from :func:`accepted_psms`.
+    mzml : dict of str to str
+        mzML path per acquisition.
+    workers : int
+        Acquisitions annotated in parallel.
+    batch_size : int
+        PSMs annotated together.
+
+    Returns
+    -------
+    pandas.DataFrame
+        PSMs with ``mods``, ``mod_sites`` and the bag ``pattern``.
+    """
+    groups = dict(tuple(psms.groupby("sample", sort=True)))
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
+        annotated = pool.map(
+            partial(_annotate_run, batch_size=batch_size), [mzml[run] for run in groups], groups.values()
+        )
+        return pd.concat(list(annotated), ignore_index=True)
+
+
+def residue_bag(pattern: str) -> str | None:
+    """Return the canonical residue-bag query of a fragment-resolved pattern.
+
+    Parameters
+    ----------
+    pattern : str
+        Anchor-bag pattern of one PSM.
+
+    Returns
+    -------
+    str or None
+        I/L-normalized pattern with each bag's residues sorted, or None when the
+        fragments resolve the full residue order.
+
+    Example
+    -------
+    >>> from experiments.metaproteomics_explorations.figure5_taxonomy import residue_bag
+    >>> residue_bag("PEP[TL]IDEK"), residue_bag("PEPTIDEK")
+    ('PEP[IT]IDEK', None)
+    """
+    elements = parse_pattern(pattern, normalizer=normalize_peptide_sequence)
+    if all(isinstance(element, str) for element in elements):
+        return None
+    return "".join(
+        element if isinstance(element, str) else "[" + "".join(sorted(element.elements())) + "]" for element in elements
+    )
+
+
+def _modified_sequence(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> str:
+    return "".join(alphabet.apply_modifications(sequence, mods, mod_sites)) if mods else sequence
+
+
+def peptide_queries(psms: pd.DataFrame) -> pd.DataFrame:
+    """List the reference searches of every accepted normalized peptide.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        Annotated PSMs with ``norm``, ``sequence``, ``mods``, ``mod_sites`` and ``bag``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Distinct ``norm``, ``kind`` (``sequence`` or ``bag``) and ``value`` rows.
+    """
+    swaps = build_swap_table()
+    rows = [
+        (norm, value) for norm in psms["norm"].unique() for value in [norm, *sorted(generate_variants(norm, swaps))]
+    ]
+    alphabet = Alphabet()
+    forms = psms.loc[
+        psms["mods"].str.contains(CAM_MODIFICATION, regex=False), ["norm", "sequence", "mods", "mod_sites"]
+    ]
+    for norm, sequence, mods, mod_sites in forms.drop_duplicates().itertuples(index=False):
+        modified = _modified_sequence(alphabet, sequence, mods, mod_sites)
+        rows.extend(
+            (norm, normalize_peptide_sequence(value)) for value in generate_modified_mass_equivalent_variants(modified)
+        )
+    sequences = pd.DataFrame(rows, columns=["norm", "value"]).assign(kind="sequence")
+    bags = psms.loc[psms["bag"].notna(), ["norm", "bag"]].rename(columns={"bag": "value"}).assign(kind="bag")
+    return pd.concat([sequences, bags], ignore_index=True).drop_duplicates(ignore_index=True)
+
+
+def prepare(run_root: Path, output: Path, workers: int, batch_size: int = 256) -> None:
+    """Annotate accepted PSMs and write the peptide queries for the reference scan.
 
     Parameters
     ----------
     run_root : Path
-        Analysis directory containing the accepted search results.
-    output : Path or None
-        Taxonomy directory; None uses ``run_root / "taxonomy"``.
+        Figure 5 output root.
+    output : Path
+        New taxonomy directory receiving ``psms.parquet``, ``peptide_queries.parquet``
+        and ``queries.parquet``.
     workers : int
-        Number of allocated CPU workers.
-    chunk_residues : int
-        Protein residues matched together in one chunk.
-    progress_seconds : float
-        Time between progress messages.
+        Acquisitions annotated in parallel.
+    batch_size : int
+        PSMs annotated together.
+    """
+    search = next(row for row in read_json(run_root / "PREPARED.json")["searches"] if row["name"] == SEARCH_NAME)
+    mzml = {Path(path).stem: path for name, path in search["inputs"].items() if name.startswith("acquisition_")}
+    psms = annotate_spectra(accepted_psms(run_root), mzml, workers, batch_size)
+    psms["bag"] = psms["pattern"].map(residue_bag)
+    psms["bag_searchable"] = psms["bag"].map(lambda bag: bag is None or is_searchable_pattern(bag))
+    output.mkdir(parents=True)
+    psms.to_parquet(output / "psms.parquet", index=False)
+    links = peptide_queries(psms)
+    queries = links[["kind", "value"]].drop_duplicates().sort_values(["kind", "value"], ignore_index=True)
+    queries.insert(0, "query_id", np.arange(1, len(queries) + 1, dtype=np.int64))
+    bags = queries["kind"].eq("bag")
+    queries["searchable"] = True
+    queries.loc[bags, "searchable"] = queries.loc[bags, "value"].map(is_searchable_pattern)
+    queries.to_parquet(output / "queries.parquet", index=False)
+    links.merge(queries, on=["kind", "value"])[["norm", "query_id"]].to_parquet(
+        output / "peptide_queries.parquet", index=False
+    )
+    logger.info("Prepared {:,} queries for {:,} peptides", len(queries), psms["norm"].nunique())
+
+
+def _read_hits(paths: list[str]) -> pd.DataFrame:
+    return pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True).drop_duplicates()
+
+
+def _lowest_common_ancestors(taxa: pd.DataFrame, taxonomy: Taxonomy) -> pd.DataFrame:
+    """Summarize each peptide's distinct UniRef100 TaxIDs.
+
+    The LCA of a set of root-first lineages is the common prefix of the
+    lexicographically first and last of them, so each peptide needs only those two.
+    """
+    distinct = pd.DataFrame({"taxid": taxa["taxid"].unique()})
+    lineages = [taxonomy.resolved_lineage(int(taxid)) for taxid in distinct["taxid"]]
+    ordered = sorted({lineage for lineage in lineages if lineage is not None})
+    position = {lineage: index for index, lineage in enumerate(ordered)}
+    distinct["order"] = pd.array([position.get(lineage) for lineage in lineages], dtype="Int64")
+    distinct["human_lineage"] = [lineage is not None and HUMAN_TAXID in lineage for lineage in lineages]
+    summary = (
+        taxa.merge(distinct, on="taxid")
+        .groupby("norm")
+        .agg(
+            hit_count=("taxid", "size"),
+            valid_count=("order", "count"),
+            first=("order", "min"),
+            last=("order", "max"),
+            human_lineage=("human_lineage", "any"),
+        )
+    )
+    summary["invalid_taxid_count"] = summary["hit_count"] - summary["valid_count"]
+    summary["known_hit_lca"] = pd.array(
+        [
+            pd.NA if pd.isna(first) else common_ancestor(ordered[first], ordered[last])
+            for first, last in zip(summary["first"], summary["last"], strict=True)
+        ],
+        dtype="Int64",
+    )
+    return summary[["known_hit_lca", "invalid_taxid_count", "human_lineage"]]
+
+
+def _status(peptides: pd.DataFrame) -> pd.Series:
+    status = np.select(
+        [
+            ~peptides["search_complete"] & peptides["uniref_hit"],
+            ~peptides["search_complete"],
+            ~peptides["taxonomy_complete"],
+            peptides["uniref_hit"],
+        ],
+        [
+            "incomplete_search_known_hits",
+            "incomplete_search_no_known_hits",
+            "incomplete_taxonomy",
+            "complete_hit",
+        ],
+        "complete_no_hit",
+    )
+    return pd.Series(status, index=peptides.index)
+
+
+def peptide_taxonomy(output: Path, hits: dict[str, list[str]], taxonomy: Taxonomy) -> pd.DataFrame:
+    """Combine each peptide's reference matches into its taxonomic assignment.
+
+    Parameters
+    ----------
+    output : Path
+        Taxonomy directory written by :func:`prepare`.
+    hits : dict of str to list of str
+        Match files per reference from :func:`reference_scan.scan`.
+    taxonomy : Taxonomy
+        NCBI taxonomy.
 
     Returns
     -------
-    dict
-        Match-file paths, reference/query completion counts and resource use.
+    pandas.DataFrame
+        One row per normalized peptide, indexed and sorted by ``norm``. A
+        peptide's search is complete when every residue bag of its spectra
+        could be searched; its taxonomy is complete when every UniRef100 TaxID
+        could be placed. ``all_hit_lca`` is the LCA only when both are complete.
     """
-    output = _root(run_root, output)
-
-    result = scanner.scan(
-        output / "preparation",
-        output / "scan",
-        workers,
-        chunk_residues=chunk_residues,
-        progress_seconds=progress_seconds,
+    psms = pd.read_parquet(output / "psms.parquet", columns=["norm", "source", "bag_searchable"])
+    psms["catalogue"] = psms["source"].eq("catalogue")
+    psms["appended"] = psms["source"].eq("appended")
+    peptides = psms.groupby("norm").agg(
+        catalogue=("catalogue", "any"),
+        appended=("appended", "any"),
+        owner_count=("source", "size"),
+        search_complete=("bag_searchable", "all"),
     )
-    if result["complete"] is not True:
-        raise ValueError("Fresh taxonomy scan did not cover every declared query/reference partition")
+    links = pd.read_parquet(output / "peptide_queries.parquet")
+    uniref = links.merge(_read_hits(hits["uniref100"]), on="query_id")
+    taxa = uniref[["norm", "taxid"]].drop_duplicates()
+    peptides = peptides.join(_lowest_common_ancestors(taxa, taxonomy))
+    peptides["invalid_taxid_count"] = peptides["invalid_taxid_count"].fillna(0).astype("int64")
+    peptides["taxonomy_complete"] = peptides["invalid_taxid_count"].eq(0)
+    peptides["all_hit_lca"] = peptides["known_hit_lca"].where(
+        peptides["search_complete"] & peptides["taxonomy_complete"]
+    )
+    lca = peptides["known_hit_lca"]
+    peptides["known_hit_name"] = lca.map(taxonomy.name.get, na_action="ignore").astype("string")
+    peptides["known_hit_rank"] = lca.map(taxonomy.reported_rank, na_action="ignore").astype("string")
+    matched = {
+        reference: set(links.merge(_read_hits(hits[reference]), on="query_id")["norm"])
+        for reference in ("uhgp90", "human", "crap")
+    }
+    norms = peptides.index.to_series()
+    peptides["uniref_hit"] = norms.isin(set(taxa["norm"]))
+    peptides["uhgp90_hit"] = norms.isin(matched["uhgp90"])
+    peptides["human_hit"] = (
+        peptides.pop("human_lineage").eq(other=True)
+        | norms.isin(matched["human"])
+        | norms.isin(set(uniref.loc[uniref["human_representative"], "norm"]))
+    )
+    peptides["host_crap_present"] = norms.isin(matched["human"] | matched["crap"])
+    peptides["status"] = _status(peptides)
+    return peptides
+
+
+def rank_annotations(peptides: pd.DataFrame, taxonomy: Taxonomy) -> pd.DataFrame:
+    """Attach the source group and the seven rank names and TaxIDs of each complete LCA.
+
+    Parameters
+    ----------
+    peptides : pandas.DataFrame
+        Output of :func:`peptide_taxonomy`.
+    taxonomy : Taxonomy
+        NCBI taxonomy.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``peptides`` with ``taxid`` (0 without a complete LCA), ``source_group``
+        and one name and one TaxID column per rank.
+    """
+    peptides = peptides.assign(taxid=peptides["all_hit_lca"].fillna(0).astype("int64"))
+    rows = []
+    for taxid in peptides.loc[peptides["taxid"].gt(0), "taxid"].unique():
+        row = {"taxid": taxid, "source_group": taxonomy.source_group(taxid)}
+        for ancestor in taxonomy.lineage(taxid):
+            rank = taxonomy.rank.get(ancestor)
+            if rank is not None:
+                row[rank] = taxonomy.name[ancestor]
+                row[f"{rank}_taxid"] = ancestor
+        rows.append(row)
+    columns = ["taxid", "source_group", *TAXONOMY_RANKS, *(f"{rank}_taxid" for rank in TAXONOMY_RANKS)]
+    annotations = pd.DataFrame(rows, columns=columns)
+    result = peptides.reset_index().merge(annotations, on="taxid", how="left", validate="m:1")
+    result["source_group"] = result["source_group"].fillna("unresolved").astype("string")
+    for rank in TAXONOMY_RANKS:
+        result[rank] = result[rank].astype("string")
+        result[f"{rank}_taxid"] = result[f"{rank}_taxid"].astype("Int64")
     return result
 
 
-def _food_counts(data: Path, food_catalogue: Path) -> dict:
-    catalogue = relations.read_json(food_catalogue)
-    frozen_identity = catalogue["outputs"]["food_catalogue.csv"]
-    frozen = pd.read_csv(frozen_identity)
-    species = pd.read_csv(data / "fig5_species_contributions.csv")
-    if species["species_taxid"].duplicated().any() or frozen["species_taxid"].duplicated().any():
-        raise ValueError("Food counts require one species row per exact reviewed taxid")
-    counts = frozen[["food_group", "food_name", "species_taxid", "species"]].merge(
-        species[["species_taxid", "catalogue_peptides", "appended_peptides", "total_peptides"]],
-        on="species_taxid",
-        how="left",
-        validate="1:1",
+def figure_table(peptides: pd.DataFrame, taxonomy: Taxonomy) -> pd.DataFrame:
+    """Add rank names, source flags and catalogue status for the figure.
+
+    A peptide is outside the catalogue when it matches UniRef100 but the
+    complete search found it in none of UHGP-90, the human proteome and the
+    contaminants.
+
+    Parameters
+    ----------
+    peptides : pandas.DataFrame
+        Output of :func:`peptide_taxonomy`.
+    taxonomy : Taxonomy
+        NCBI taxonomy.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per normalized peptide.
+    """
+    table = rank_annotations(peptides, taxonomy)
+    table["appended_only"] = table["appended"] & ~table["catalogue"]
+    table["shared_assignments"] = table["catalogue"] & table["appended"]
+    table["beyond_uhgp90"] = table["uniref_hit"] & table["search_complete"] & ~table["uhgp90_hit"]
+    absent = table["search_complete"] & ~table["uhgp90_hit"] & ~table["host_crap_present"]
+    table["outside_catalogue"] = table["uniref_hit"] & absent
+    status = pd.Series("incomplete_exclusion", index=table.index, dtype="string")
+    status[absent & ~table["uniref_hit"]] = "no_known_uniref_hit"
+    status[table["outside_catalogue"]] = "outside_catalogue"
+    status[table["uhgp90_hit"] | table["host_crap_present"]] = "catalogue_present"
+    table["outside_catalogue_status"] = status
+    return table
+
+
+def species_contributions(table: pd.DataFrame) -> pd.DataFrame:
+    """Count distinct peptides per species, by source and catalogue status.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        Output of :func:`figure_table`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per species, most peptides first. A peptide with any
+        reference-credited PSM counts as catalogue.
+    """
+    resolved = table.loc[table["species"].notna()]
+    counts = resolved.groupby(["species_taxid", *TAXONOMY_RANKS, "source_group"], as_index=False, dropna=False).agg(
+        catalogue_peptides=("catalogue", "sum"),
+        appended_peptides=("appended_only", "sum"),
+        shared_assignments_peptides=("shared_assignments", "sum"),
+        beyond_uhgp90_peptides=("beyond_uhgp90", "sum"),
+        total_peptides=("norm", "size"),
+        outside_catalogue_peptides=("outside_catalogue", "sum"),
     )
-    for name in ("catalogue_peptides", "appended_peptides", "total_peptides"):
-        counts[name] = counts[name].fillna(0).astype("int64")
-    if not counts["total_peptides"].eq(counts["catalogue_peptides"] + counts["appended_peptides"]).all():
-        raise ValueError("Food peptide counts violate disjoint reference precedence")
-    counts[list(FOOD_COLUMNS)].to_csv(data / "food_counts.csv", index=False)
-    shutil.copyfile(frozen_identity, data / "food_catalogue.csv")
-    return {
-        "catalogue": str(food_catalogue),
-        "food_catalogue": frozen_identity,
-        "semantics": "Exact frozen reviewed species selection; fresh species-resolved normalized peptide counts with reference-credited precedence.",
-    }
+    return counts.sort_values("total_peptides", ascending=False, kind="stable", ignore_index=True)
 
 
-def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
-    run_root: Path,
-    output: Path | None = None,
-    *,
-    scratch_root: Path,
-    threads: int = 32,
-    progress_seconds: float = 60,
-    food_catalogue: Path,
-) -> dict:
-    """Combine protein matches into peptide taxonomy and species-count tables.
+def food_counts(species: pd.DataFrame, food_catalogue: Path) -> tuple[pd.DataFrame, Path]:
+    """Count peptides of the reviewed food species.
+
+    Parameters
+    ----------
+    species : pandas.DataFrame
+        Output of :func:`species_contributions`.
+    food_catalogue : Path
+        JSON record naming the reviewed ``food_catalogue.csv``.
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, Path]
+        Food-species peptide counts, zero for species without peptides, and the
+        reviewed catalogue file.
+    """
+    catalogue = Path(read_json(food_catalogue)["outputs"]["food_catalogue.csv"])
+    foods = pd.read_csv(catalogue)[["food_group", "food_name", "species_taxid", "species"]]
+    counted = ["catalogue_peptides", "appended_peptides", "total_peptides"]
+    counts = foods.merge(species[["species_taxid", *counted]], on="species_taxid", how="left", validate="1:1")
+    counts[counted] = counts[counted].fillna(0).astype("int64")
+    return counts[FOOD_COLUMNS], catalogue
+
+
+def mapping_summary(table: pd.DataFrame) -> pd.DataFrame:
+    """Count peptides with a reference match, a complete search without one, or an incomplete search.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        Output of :func:`figure_table`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Distinct-peptide counts for any reference and for UniRef100.
+    """
+    complete = table["search_complete"]
+    records = []
+    for definition, present in (
+        ("any_reference", table["uniref_hit"] | table["uhgp90_hit"] | table["host_crap_present"]),
+        ("uniref100", table["uniref_hit"]),
+    ):
+        for state, selected in (
+            ("mapped", present),
+            ("unmapped", ~present & complete),
+            ("incomplete_search", ~present & ~complete),
+        ):
+            records.append(
+                {
+                    "definition": definition,
+                    "state": state,
+                    "distinct_peptides": int(selected.sum()),
+                    "incomplete_search_peptides": int((selected & ~complete).sum()),
+                }
+            )
+    return pd.DataFrame(records)
+
+
+def source_counts(table: pd.DataFrame) -> pd.DataFrame:
+    """Compare LCA source groups with human-first source groups.
+
+    Peptides with any human match count as human under human-first assignment.
+    Peptides without a resolved source group are split by why: no UniRef100
+    hit, an LCA above every source root, or incomplete evidence.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        Output of :func:`figure_table`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Assignment method, source group and distinct-peptide count.
+    """
+    reasons = table["status"].map(
+        {
+            "complete_no_hit": "no_uniref_hit",
+            "complete_hit": "broad_lca",
+            "incomplete_search_known_hits": "incomplete_evidence",
+            "incomplete_search_no_known_hits": "incomplete_evidence",
+            "incomplete_taxonomy": "incomplete_evidence",
+        }
+    )
+    human_first = table["source_group"].mask(table["human_hit"], "human")
+    counts = []
+    for assignment, source_groups in (("All-hit LCA", table["source_group"]), ("Human first", human_first)):
+        summary = (
+            source_groups.mask(source_groups.eq("unresolved"), reasons)
+            .value_counts()
+            .rename_axis("source_group")
+            .reset_index(name="distinct_peptides")
+        )
+        summary.insert(0, "assignment", assignment)
+        counts.append(summary)
+    return pd.concat(counts, ignore_index=True)
+
+
+def run(run_root: Path, config: dict) -> None:
+    """Prepare queries, scan the references and write the Figure 5 taxonomy tables.
 
     Parameters
     ----------
     run_root : Path
-        Analysis directory containing the accepted search results.
-    output : Path or None
-        Taxonomy directory; None uses ``run_root / "taxonomy"``.
-    scratch_root : Path
-        Directory for temporary sorting files.
-    threads : int
-        Number of processing threads.
-    progress_seconds : float
-        Time between progress messages.
-    food_catalogue : Path
-        Configured list of food species included in the figure.
-
-    Returns
-    -------
-    dict
-        Output paths for peptide taxonomy, species counts and food-species counts.
+        Figure 5 output root; results go to ``run_root / "taxonomy"``.
+    config : dict
+        Resolved Figure 5 configuration with ``references``, ``taxonomy``,
+        ``food_catalogue`` and ``resources``.
     """
-    output = _root(run_root, output)
-
-    configure_logging(output / "reduce.log")
-    reducer.reduce(
-        output / "preparation",
-        output / "scan",
-        output / "reduction",
-        {"scratch_root": scratch_root, "threads": threads},
-        progress_seconds=progress_seconds,
-    )
+    output = run_root / "taxonomy"
+    workers = config["resources"]["workers"]
+    prepare(run_root, output, workers)
+    references = {name: config["references"][key.split(".")[1]] for name, key in REFERENCES.items()}
+    hits = reference_scan.scan(output / "queries.parquet", references, output / "scan", workers, 64 * 1024**2)
+    files = config["taxonomy"]
+    taxonomy = load_taxonomy(*(Path(files[name]) for name in ("nodes", "names", "merged", "deleted")))
+    table = figure_table(peptide_taxonomy(output, hits, taxonomy), taxonomy)
     data = output / "data"
-    figure_data.build_figure_data(output / "preparation", output / "reduction", data)
-    food = _food_counts(data, food_catalogue)
-    record = {
-        "schema": "figure5_intact_taxonomy",
-        "status": "complete",
-        "scientific_model": queries.SEQUENCE_MATCHING_RELATION,
-        "acceptance": ACCEPTANCE,
-        "policy": queries.POLICY,
-        "complete": True,
-        "execution_complete": True,
-        "inputs": {
-            "prepared": str(run_root / "PREPARED.json"),
-            "native_results": str(run_root / "reporting/summary/COMPLETE.json"),
-            "preparation": str(output / "preparation/PREPARATION.json"),
-            "scan": str(output / "scan/SCAN.json"),
-            "reduction": str(output / "reduction/REDUCTION.json"),
-            "data": str(data / "DATA.json"),
-            "food": food,
-        },
-        "outputs": {label: str(data / name) for label, name in OUTPUTS.items()},
-    }
-    relations.write_json(output / "COMPLETE.json", record)
-    return record
-
-
-@app.command("prepare")
-def prepare_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation controls
-    run_root: Path = typer.Option(..., exists=True),
-    output: Path | None = None,
-    inputs: Path = typer.Option(..., exists=True, dir_okay=False),
-    workers: int = 48,
-    batch_size: int = 256,
-    progress_seconds: float = 60,
-) -> None:
-    """Prepare peptide searches from accepted identifications in a Slurm allocation."""
-    prepare(
-        run_root,
-        output,
-        inputs=inputs,
-        workers=workers,
-        batch_size=batch_size,
-        progress_seconds=progress_seconds,
-    )
-
-
-@app.command("map")
-def map_command(
-    run_root: Path = typer.Option(..., exists=True),
-    output: Path | None = None,
-    workers: int = 32,
-    chunk_residues: int = 67108864,
-    progress_seconds: float = 60,
-) -> None:
-    """Search every prepared peptide against every reference protein."""
-    map_queries(
-        run_root,
-        output,
-        workers=workers,
-        chunk_residues=chunk_residues,
-        progress_seconds=progress_seconds,
-    )
-
-
-@app.command("reduce")
-def reduce_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation controls
-    run_root: Path = typer.Option(..., exists=True),
-    output: Path | None = None,
-    scratch_root: Path = typer.Option(...),
-    threads: int = 32,
-    progress_seconds: float = 60,
-    food_catalogue: Path = typer.Option(..., exists=True, dir_okay=False),
-) -> None:
-    """Write peptide taxonomy, source/species counts and food-species counts."""
-    reduce(
-        run_root,
-        output,
-        scratch_root=scratch_root,
-        threads=threads,
-        progress_seconds=progress_seconds,
-        food_catalogue=food_catalogue,
-    )
-
-
-if __name__ == "__main__":
-    app()
+    data.mkdir()
+    table.to_parquet(data / "fig5_peptide_lca.parquet", index=False)
+    species = species_contributions(table)
+    species.to_csv(data / "fig5_species_contributions.csv", index=False)
+    foods, catalogue = food_counts(species, Path(config["food_catalogue"]))
+    foods.to_csv(data / "food_counts.csv", index=False)
+    shutil.copyfile(catalogue, data / "food_catalogue.csv")
+    logger.info("Wrote taxonomy for {:,} peptides", len(table))
