@@ -9,8 +9,8 @@ implements, so changes keep the manuscript numbers reproducible.
 (`folds`), the discovery filters (`discovery`), the supplementary spectrum example
 (`validation.example`), compute limits and tools. FragPipe search settings
 come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's
-`Default.workflow`. Configured paths and stage outputs are trusted: each stage writes a
-`COMPLETE.json` with its input and output paths, settings and counts, and stage order is enforced
+`Default.workflow`. Configured paths and stage outputs are trusted: stages whose outputs later
+stages locate write a `COMPLETE.json` with those paths, settings and counts, and stage order is enforced
 by `sbatch --dependency=afterok` chaining (`submit --after`), not by re-reading or re-validating
 earlier outputs. Stage outputs are written
 once; a rerun of a stage writes to a new directory.
@@ -62,7 +62,14 @@ recovered. Technical injections are not biological replicates.
 
 ## Taxonomy and catalogue omissions
 
-Taxonomy uses peptides with completed UniRef100 hits. Genus composition counts accepted AN+ PSMs
+Taxonomy maps each I/L-normalized peptide accepted in the expanded pooled search. Its queries are
+the peptide, its alternatives with one mass-equivalent replacement, its carbamidomethylated-cysteine
+alternatives and the residue bags of its fragment-annotated PSMs; these are matched against
+UniRef100, UHGP-90, the human proteome and cRAP. Taxonomy, held-out recovery and peptide groups use
+one mass-equivalent replacement; discovery uses two (`discovery.mass_equiv_max_substitutions`).
+The lowest common ancestor covers every UniRef100 cluster TaxID the queries hit, after following
+`merged.dmp`. A peptide with a bag too short to search, or with a deleted or unplaceable TaxID,
+keeps an `incomplete_*` status and no taxon, and is counted in the supplementary mapping summary. Genus composition counts accepted AN+ PSMs
 with named-genus assignments, divided by each acquisition's total of such PSMs. A catalogue
 omission is a peptide that occurs in UHGP-100, is absent from every searched reference, and whose
 UHGP-90 representative lacks it. The supplementary example spectrum is annotated with alphabase
