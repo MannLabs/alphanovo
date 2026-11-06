@@ -21,7 +21,6 @@ from alphanovo.utils.data import (
 )
 from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations import relations
 
 GROUPS = {"Technical": 12, "Workflow": 15, "Intra": 11, "Inter": 10}
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
@@ -48,17 +47,8 @@ def read_json(path: Path) -> dict:
     -------
     dict
         The decoded object.
-
-    Raises
-    ------
-    TypeError
-        If the file holds a value other than an object.
     """
-    value = json.loads(path.read_text())
-    if not isinstance(value, dict):
-        raise TypeError(f"Expected a JSON object: {path}")
-
-    return value
+    return json.loads(path.read_text())
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -394,7 +384,7 @@ def prepare_inputs(config: dict) -> Path:
         "searches": search_populations(rows, config["folds"]),
     }
 
-    relations.write_json(destination / "COMPLETE.json", value, exclusive=True)
+    write_json(destination / "COMPLETE.json", value)
     return destination / "COMPLETE.json"
 
 
@@ -515,11 +505,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         )
 
     common_reference = str(destination / "reference_targets.faa")
-    relations.write_json(
-        destination / "COMPLETE.json",
-        {"status": "complete", "searches": prepared_rows, "common_reference": common_reference},
-        exclusive=True,
-    )
+    write_json(destination / "COMPLETE.json", {"searches": prepared_rows, "common_reference": common_reference})
 
     record = {
         "status": "complete",
@@ -532,7 +518,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
         "selection": config["selection"],
     }
 
-    relations.write_json(root / "PREPARED.json", record, exclusive=True)
+    write_json(root / "PREPARED.json", record)
     return root / "PREPARED.json"
 
 

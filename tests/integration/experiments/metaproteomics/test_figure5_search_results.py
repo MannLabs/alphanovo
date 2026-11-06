@@ -11,6 +11,7 @@ import pytest
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import figure5_search_results as results
+from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
 PARENT = "MPEPTIDEKPEPTIDEK"
 
@@ -122,7 +123,7 @@ def prepared_reference_search(tmp_path):
     psm = _psm()
     inputs = _union_inputs(stage, {"psm": [psm], "peptide": [_peptide()]}, [psm], [_ion(psm)])
     config = tmp_path / "search.yaml"
-    results._record(config, {"paths": {"output_dir": str(stage)}})
+    write_json(config, {"paths": {"output_dir": str(stage)}})
     database = tmp_path / "reference.faa"
     database.write_text(">reference\nPEPTIDEK\n>rev_reference\nEDITPEPK\n")
     paths = {"target_decoy_fasta": str(database)}
@@ -133,13 +134,13 @@ def prepared_reference_search(tmp_path):
         "inputs": paths,
         "settings": {},
     }
-    results._record(tmp_path / "PREPARED.json", {"searches": [row]})
-    results._record(stage / "COMPLETE.json", {"inputs": paths, "outputs": {}})
+    write_json(tmp_path / "PREPARED.json", {"searches": [row]})
+    write_json(stage / "COMPLETE.json", {"inputs": paths, "outputs": {}})
     return tmp_path
 
 
 def test_prepare_reference_search_uses_current_prepared_inputs(prepared_reference_search):
-    completed = results._load(results.prepare_search(prepared_reference_search, "pooled_standard"))
+    completed = read_json(results.prepare_search(prepared_reference_search, "pooled_standard"))
     accepted = pd.read_parquet(completed["outputs"]["accepted"])
     assert completed["counts"]["accepted_psms"] == 1
     assert accepted.sequence.tolist() == ["PEPTIDEK"]
@@ -193,7 +194,7 @@ def test_pooled_cohort_gives_reference_precedence_and_independent_report_endpoin
     assert bool(cohort.loc["SGGWK", "appended"])
     assert not bool(cohort.loc["SGGWK", "reference"])
     assert "AGGQK" not in cohort.index
-    endpoints = results._load(Path(outputs["pooled_endpoints"]))
+    endpoints = read_json(Path(outputs["pooled_endpoints"]))
     assert endpoints["psm"]["AN+"] == {"reference": 3, "appended": 2, "total": 5}
     assert endpoints["ambiguity_groups"] == {
         "AN+": {"reference": 2, "appended_only": 1, "total": 3},
@@ -297,7 +298,7 @@ def test_reinjection_group_source_precedence_is_population_specific(tmp_path):
     output = tmp_path / "summary"
     output.mkdir()
     outputs = results._reinjection_outputs(stages, output, 1)
-    rows = results._load(Path(outputs["reinjection_yields"]))["per_fold"]
+    rows = read_json(Path(outputs["reinjection_yields"]))["per_fold"]
     assert rows[0]["heldout_an_only_groups"] == 0
     assert rows[0]["all12_an_only_groups"] == 1
     assert rows[0]["yield_percent"] == 0

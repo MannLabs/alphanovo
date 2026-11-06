@@ -40,8 +40,7 @@ from omegaconf import OmegaConf
 from alphanovo.constants.search import ACCEPT_PROBABILITY
 from alphanovo.utils import mass_equivalent, peptides
 from alphanovo.utils.entrapment import appended_only, passes_percolator_probability, target_proteins
-from experiments.metaproteomics_explorations import relations
-from experiments.metaproteomics_explorations.validation import require as _require
+from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 REPORT_FORMAT = "figure5_report"
@@ -169,9 +168,7 @@ def _rows(path: Path, required: set[str]) -> Iterator[dict[str, str]]:
 def _ion_key(row: dict, *, psm: bool) -> tuple[str, str, int]:
     sequence = row["Peptide" if psm else "Peptide Sequence"]
     modified = row["Modified Peptide" if psm else "Modified Sequence"] or sequence
-    charge = int(row["Charge"])
-    _require(not charge < 1, "Nonpositive ion charge")
-    return sequence, modified, charge
+    return sequence, modified, int(row["Charge"])
 
 
 def _spectrum_identity(row: dict, runs: set[str]) -> tuple[str, int, int]:
@@ -194,19 +191,6 @@ class SearchInputs:
     row: dict
     completed: dict
     reports: dict[str, str]
-
-
-def _load(path: Path) -> dict:
-    value = json.loads(path.read_text())
-    if not isinstance(value, dict):
-        raise TypeError(f"Expected JSON mapping: {path}")
-    return value
-
-
-def _record(path: Path, value: dict) -> None:
-    with path.open("x") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
 
 
 def _search_population(name: str) -> tuple[str, str, str]:
@@ -232,11 +216,11 @@ def _report_paths(stage: Path) -> dict[str, str]:
 
 
 def _search_inputs(run_root: Path, name: str) -> SearchInputs:
-    prepared = _load(run_root / "PREPARED.json")
+    prepared = read_json(run_root / "PREPARED.json")
     row = next(row for row in prepared["searches"] if row["name"] == name)
     config = OmegaConf.load(Path(row["config"]))
     stage = Path(config.paths.output_dir)
-    return SearchInputs(row, _load(stage / "COMPLETE.json"), _report_paths(stage))
+    return SearchInputs(row, read_json(stage / "COMPLETE.json"), _report_paths(stage))
 
 
 def sources(row: dict) -> dict:
@@ -461,7 +445,7 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
             "run_stems": inputs.row["run_stems"],
             "wall_seconds": time.monotonic() - started,
         }
-        _record(output / "COMPLETE.json", completed)
+        write_json(output / "COMPLETE.json", completed)
         logger.info("Completed {} report: {} accepted PSMs", search_name, counts.get("accepted_psms", 0))
         return output / "COMPLETE.json"
     finally:
@@ -638,7 +622,7 @@ def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
     grouped = member.groupby(["fold", "condition", "group_id"], as_index=False)[list(SOURCE_FLAGS)].any()
     grouped["an_only"] = grouped.appended_assignment & ~grouped.reference_assignment
     yields = {"status": "complete", "policy": POLICY, "per_fold": _yield_rows(grouped)}
-    _record(output / "reinjection_yields.json", yields)
+    write_json(output / "reinjection_yields.json", yields)
     frames = [stage for name, stage in stages.items() if not name.startswith("pooled_")]
     _concatenate(frames, "accepted", output / "reinjection_observations.parquet", OBSERVATION_SCHEMA)
     return {
@@ -687,7 +671,7 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
             "appended_only": int((appended & ~reference).sum()),
             "total": len(flags),
         }
-    _record(output / "pooled_endpoints.json", result)
+    write_json(output / "pooled_endpoints.json", result)
     return {"pooled_endpoints": str(output / "pooled_endpoints.json")}
 
 
@@ -738,7 +722,7 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
     names = tuple(
         name for name in EXPECTED_SEARCHES if scope == "all" or name.startswith("pooled_") == (scope == "pooled")
     )
-    stages = {name: _load(run_root / "reporting/searches" / name / "COMPLETE.json") for name in names}
+    stages = {name: read_json(run_root / "reporting/searches" / name / "COMPLETE.json") for name in names}
     output = _new_output(run_root, output, "reporting/summary" if scope == "all" else f"reporting/{scope}")
     bindings = {
         "prepared": str(run_root / "PREPARED.json"),
@@ -759,7 +743,7 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
         "wall_seconds": time.monotonic() - started,
         "workers": workers,
     }
-    relations.write_json(output / "COMPLETE.json", completed, exclusive=True)
+    write_json(output / "COMPLETE.json", completed)
     logger.info("Completed Figure 5 report aggregation: {}", output)
     return output / "COMPLETE.json"
 

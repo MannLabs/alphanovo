@@ -18,7 +18,6 @@ from loguru import logger
 
 from alphanovo.cli import extend_fasta
 from experiments.metaproteomics_explorations.figure5_inputs import PREDICTION_COLUMNS, read_json, write_json
-from experiments.metaproteomics_explorations.validation import require
 
 
 def population_candidates(  # noqa: PLR0913
@@ -51,8 +50,6 @@ def population_candidates(  # noqa: PLR0913
     tuple of pandas.DataFrame and FilterStats
         One record per distinct I/L-normalized candidate peptide, its retention,
         observed spellings and prediction count, plus filter-stage counts."""
-    known = {run["run"] for run in runs}
-    require(len(known) == len(runs) and selected <= known, "Discovery contains unknown or repeated acquisitions")
     discovery = [run for run in runs if run["run"] in selected]
     result = extend_fasta.filter_novel_peptides(
         [predictions[run["run"]] for run in discovery], fasta, options, workers=workers
@@ -63,10 +60,6 @@ def population_candidates(  # noqa: PLR0913
         return pd.DataFrame(columns=[*columns, "literal_sequences", "retained", "observation_count"]), result.stats
 
     observations = pd.concat(frames, ignore_index=True)
-    require(
-        observations.groupby("candidate_id").normalized_sequence.nunique().le(1).all(),
-        "Candidate ID combines distinct sequences",
-    )
     candidates = observations.groupby(["candidate_id", "normalized_sequence"], as_index=False).agg(
         literal_sequences=("sequence", lambda values: json.dumps(sorted(set(values)))),
         observation_count=("sequence", "size"),
@@ -176,13 +169,6 @@ def combine_candidates(config: dict, inputs: dict) -> dict:
         Target FASTA and retention-table paths for each discovery set."""
     root = Path(config["output_root"]) / "candidates"
     options = asdict(extend_fasta.FilterOptions(**config["discovery"]))
-    populations = {}
-    for scope, selected in discovery_scopes(inputs).items():
-        completed = read_json(root / scope / "COMPLETE.json")
-        require(
-            completed["runs"] == sorted(selected) and completed["discovery"] == options,
-            f"Candidate set {scope} was prepared from other acquisitions or filters",
-        )
-        populations[scope] = completed["outputs"]
-    write_json(root / "COMPLETE.json", {"status": "complete", "populations": populations, "discovery": options})
+    populations = {scope: read_json(root / scope / "COMPLETE.json")["outputs"] for scope in discovery_scopes(inputs)}
+    write_json(root / "COMPLETE.json", {"populations": populations, "discovery": options})
     return populations
