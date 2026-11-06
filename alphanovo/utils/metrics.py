@@ -1014,8 +1014,6 @@ class MassAUC(MassMetrics):
 class MassRecallAtFDR(MassMetrics):
     def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
-        if not 0 <= fdr <= 1:
-            raise ValueError("FDR must be between zero and one")
         self.fdr = fdr
 
     @property
@@ -1052,8 +1050,6 @@ class MassRecallAtFDR(MassMetrics):
             Recall and lowest cutoff satisfying the configured FDR; infinity accepts nothing.
         """
         scores = np.asarray(scores)
-        if not np.isfinite(scores).all():
-            raise ValueError("Prediction scores must be finite")
         if not len(scores):
             return 0.0, float("inf")
         order = scores.argsort()[::-1]

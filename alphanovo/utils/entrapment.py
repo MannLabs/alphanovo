@@ -68,13 +68,17 @@ def target_proteins(row: dict[str, str]) -> list[str]:
     return [protein for protein in proteins if not protein.startswith(DECOY_PREFIX)]
 
 
-def iter_accepted_psms(reports: Iterable[str | Path]) -> Iterator[tuple[dict[str, str], list[str]]]:
+def iter_accepted_psms(
+    reports: Iterable[str | Path], columns: Iterable[str]
+) -> Iterator[tuple[dict[str, str], list[str]]]:
     """Read accepted target PSMs from FragPipe reports one row at a time.
 
     Parameters
     ----------
     reports : iterable of str or Path
         Independently filtered Philosopher PSM reports.
+    columns : iterable of str
+        Report columns to return besides those used for acceptance.
 
     Yields
     ------
@@ -82,12 +86,14 @@ def iter_accepted_psms(reports: Iterable[str | Path]) -> Iterator[tuple[dict[str
         Report row and its non-decoy protein accessions. Rows must pass
         :func:`passes_percolator_probability` and have a target protein.
     """
+    usecols = list(dict.fromkeys([*columns, "Probability", "Protein", "Mapped Proteins"]))
     for report in reports:
-        for frame in pd.read_csv(report, sep="\t", dtype=str, keep_default_na=False, chunksize=10_000):
+        for frame in pd.read_csv(report, sep="\t", usecols=usecols, dtype=str, keep_default_na=False, chunksize=10_000):
             for match in frame.to_dict("records"):
-                accepted = passes_percolator_probability(match["Probability"])
+                if not passes_percolator_probability(match["Probability"]):
+                    continue
                 targets = target_proteins(match)
-                if accepted and targets:
+                if targets:
                     yield match, targets
 
 

@@ -330,7 +330,7 @@ def validate_selected_steps(config: DictConfig, steps: tuple[DDASearchStep, ...]
     if DDASearchStep.SEARCH in steps:
         acquisitions = _search_stage_inputs(config, steps)
     elif DDASearchStep.ANALYSIS in steps:
-        _psm_reports(Path(config.paths.output_dir) / "search")
+        find_psm_reports(Path(config.paths.output_dir) / "search")
     return hdf_files, acquisitions
 
 
@@ -464,7 +464,24 @@ def _run_search_job(config: DictConfig, acquisitions: list[Path]) -> None:
     run_dda_search(prepared, scratch_root=scratch_root)
 
 
-def _psm_reports(search_dir: Path) -> list[Path]:
+def find_psm_reports(search_dir: Path) -> list[Path]:
+    """Find the Philosopher PSM reports written under a DDA search directory.
+
+    Parameters
+    ----------
+    search_dir : Path
+        Search output directory.
+
+    Returns
+    -------
+    list of Path
+        Sorted ``psm.tsv`` paths.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the directory contains no report.
+    """
     reports = sorted(search_dir.rglob("psm.tsv"))
     if not reports:
         raise FileNotFoundError(f"No peptide-spectrum match report under {search_dir}")
@@ -487,10 +504,10 @@ def analyze_dda_reports(search_dir: Path, output_path: Path) -> None:
     ValueError
         If a reported probability is missing, nonfinite or outside [0, 1].
     """
-    reports = _psm_reports(search_dir)
+    reports = find_psm_reports(search_dir)
     psm_count = alphanovo_psm_count = 0
     peptides, alphanovo_peptides = set(), set()
-    for match, targets in iter_accepted_psms(reports):
+    for match, targets in iter_accepted_psms(reports, ["Peptide"]):
         sequence = normalize_peptide_sequence(match["Peptide"])
         psm_count += 1
         peptides.add(sequence)
