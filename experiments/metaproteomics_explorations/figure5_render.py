@@ -13,12 +13,12 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.metaproteomics_explorations import figure5_plotting as plotting
 from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
 from experiments.metaproteomics_explorations import figure5_validation_plotting as validation
 from experiments.metaproteomics_explorations.figure5_composition import genus_psm_braycurtis
+from experiments.metaproteomics_explorations.figure5_inputs import read_json
 
 DEFAULT_LAYOUT = Path(__file__).with_name("figure5_layout.json")
 app = typer.Typer(add_completion=False)
@@ -52,10 +52,6 @@ class RenderInputs:
     food_catalogue: Path
 
 
-def _read(path: Path) -> dict:
-    return json.loads(path.read_text())
-
-
 def _json_value(value: np.ndarray | np.generic) -> list | float | int | bool:
     return value.tolist() if isinstance(value, np.ndarray) else value.item()
 
@@ -86,17 +82,8 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
         "reinjection_yields": inputs.results_root / "reinjection_yields.json",
     }
     observations = inputs.results_root / "pooled_observations.parquet"
-    paths = {
-        **{name: str(path) for name, path in endpoint_paths.items()},
-        "peptide_lca": str(lca_path),
-        "food_counts": str(inputs.food_catalogue),
-        "pooled_observations": str(observations),
-        "layout": str(DEFAULT_LAYOUT),
-        "cohort": str(inputs.cohort),
-        "inputs_record": str(inputs.inputs_record),
-    }
-    endpoints, yields = (_read(path) for path in endpoint_paths.values())
-    layout = _read(DEFAULT_LAYOUT)
+    endpoints, yields = (read_json(path) for path in endpoint_paths.values())
+    layout = read_json(DEFAULT_LAYOUT)
     lca = pd.read_parquet(lca_path)
     micro = plotting.complete_uniref_hits(lca)
     foods = _food_display(pd.read_csv(inputs.food_catalogue), layout["food_named"])
@@ -105,7 +92,7 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
     injections = pd.read_csv(inputs.cohort, usecols=["sample", "injection"]).set_index("sample").injection
     folds = {
         fold: sorted(int(injections[sample]) for sample in split["heldout"])
-        for fold, split in _read(inputs.inputs_record)["folds"].items()
+        for fold, split in read_json(inputs.inputs_record)["folds"].items()
     }
     pairs, coverage = genus_psm_braycurtis(observations, lca, cohort)
     output.mkdir(parents=True)
@@ -124,8 +111,6 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
     pairs.to_csv(output / "genus_braycurtis_pairs.csv", index=False, float_format="%.17g")
     coverage.to_csv(output / "genus_psm_coverage.csv", index=False, float_format="%.17g")
     record = {
-        "status": "complete",
-        "acceptance": REPORTED_PSM_ACCEPTANCE,
         "endpoints": endpoints,
         "reinjection_yields": yields,
         "food_display": foods,
@@ -144,7 +129,6 @@ def render_main(inputs: RenderInputs, output: Path) -> dict:
             "coverage_maximum": float(coverage["genus_assigned_psm_fraction"].max()),
             "within_group_medians": pairs.groupby("group")["braycurtis"].median().to_dict(),
         },
-        "inputs": paths,
         "artwork": artwork,
     }
     _write(output / "MAIN_ARTWORK.json", record)
@@ -167,31 +151,24 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         Selected example, numeric panel rows and the artwork's page size and files.
     """
     lca_path = inputs.taxonomy_root / "data/fig5_peptide_lca.parquet"
-    paths = {
-        "reinjection_complete": str(inputs.reinjection_root / "COMPLETE.json"),
-        "clustering_complete": str(inputs.clustering_root / "summary/COMPLETE.json"),
-        "per_fold": str(inputs.reinjection_root / "per_fold.csv"),
-        "population_flow": str(inputs.clustering_root / "summary/population_flow.csv"),
-        "example_data": str(inputs.example_data),
-        "peptide_lca": str(lca_path),
-    }
-    reinjection = _read(Path(paths["reinjection_complete"]))
+    per_fold = inputs.reinjection_root / "per_fold.csv"
+    population_flow = inputs.clustering_root / "summary/population_flow.csv"
     lca = pd.read_parquet(lca_path)
     source_counts = taxonomy.source_counts(lca)
     mapping_counts = taxonomy.mapping_summary(lca)
     output.mkdir(parents=True)
     data = output / "data"
     data.mkdir()
-    shutil.copyfile(inputs.reinjection_root / "per_fold.csv", data / "per_fold.csv")
-    shutil.copyfile(inputs.clustering_root / "summary/population_flow.csv", data / "population_flow.csv")
+    shutil.copyfile(per_fold, data / "per_fold.csv")
+    shutil.copyfile(population_flow, data / "population_flow.csv")
     shutil.copyfile(inputs.example_data, data / "example_data.json")
     source_counts.to_csv(data / "source_assignments.csv", index=False)
     mapping_counts.to_csv(data / "mapping_coverage.csv", index=False)
-    selected = _read(inputs.example_data)
+    selected = read_json(inputs.example_data)
     example = selected["example"]
-    folds = reinjection["folds"]
-    recovery = validation.recovery_rows(pd.read_csv(Path(paths["per_fold"])), folds)
-    clustering_values = validation.clustering_values(pd.read_csv(Path(paths["population_flow"])))
+    folds = read_json(inputs.inputs_record)["folds"]
+    recovery = validation.recovery_rows(pd.read_csv(per_fold), folds)
+    clustering_values = validation.clustering_values(pd.read_csv(population_flow))
     alignment = validation.alignment_record(
         example, SimpleNamespace(**selected["pairs"]), SimpleNamespace(**selected["loci"])
     )
@@ -206,7 +183,7 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         attribution,
         mapping,
         len(lca),
-        _read(DEFAULT_LAYOUT)["supplement"],
+        read_json(DEFAULT_LAYOUT)["supplement"],
     )
     panels = {
         "candidate_recovery": {"numeric_rows": recovery},
@@ -232,9 +209,6 @@ def render_validation(inputs: RenderInputs, output: Path) -> dict:
         },
     }
     record = {
-        "status": "complete",
-        "acceptance": REPORTED_PSM_ACCEPTANCE,
-        "inputs": paths,
         "panels": panels,
         "artwork": artwork,
         "selected_example": {key: example[key] for key in ("norm", "observation_id", "pair_id", "locus_id")},
@@ -288,7 +262,7 @@ def render(  # noqa: PLR0913 -- explicit scientific table families and export de
     apply_panel_style()
     output.mkdir(parents=True)
     records = {name: function(inputs, output / name) for name, function in functions.items() if family in {"all", name}}
-    _write(output / "COMPLETE.json", {"status": "complete", "families": records})
+    _write(output / "COMPLETE.json", {"families": records})
     logger.info("Wrote completed Figure 5 artwork to {}", output)
 
 
