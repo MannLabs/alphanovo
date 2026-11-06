@@ -53,6 +53,7 @@ def calibration_tile(  # noqa: PLR0913
     estimators: list[str],
     evidence_filter: str,
     level_column: str,
+    annotation_format: str = ".2f",
 ) -> None:
     """Draw the mean estimator curves of one entrapment construction and annotate the 1 % values.
 
@@ -72,6 +73,9 @@ def calibration_tile(  # noqa: PLR0913
     level_column : str
         Column holding the FDR threshold as a fraction (``q_cut`` for the DIA sweep,
         ``fdr_level`` for the DDA sweep).
+    annotation_format : str
+        Numeric format for the annotated percentage, allowing small nonzero
+        estimates to remain visible.
 
     Example
     -------
@@ -113,7 +117,7 @@ def calibration_tile(  # noqa: PLR0913
         values.append((float(at_working), color))
     for row, (at_working, color) in enumerate(sorted(values)):
         ax.annotate(
-            f"{at_working:.2f}% at {WORKING_LEVEL:.0%}",
+            f"{at_working:{annotation_format}}% at {WORKING_LEVEL:.0%}",
             (0.15, 0.92 - 0.105 * row),
             xycoords="axes fraction",
             ha="left",

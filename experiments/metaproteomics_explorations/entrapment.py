@@ -235,7 +235,9 @@ def render_calibration(root: Path) -> None:
     fig = plt.figure(figsize=(width / PT_PER_INCH, width / PT_PER_INCH), dpi=plot_settings.export["dpi"])
     axes = [fig.add_axes([0, 0, 0.1, 0.1]) for _ in range(2)]
     for ax, evidence in zip(axes, ("none", "accept_list"), strict=True):
-        calibration.calibration_tile(ax, sweep, "shuffled", list(calibration.ESTIMATOR_STYLE), evidence, "fdr_level")
+        calibration.calibration_tile(
+            ax, sweep, "shuffled", list(calibration.ESTIMATOR_STYLE), evidence, "fdr_level", annotation_format=".4f"
+        )
         ax.set_title(calibration.tile_title("shuffled", evidence, "PSM probability ≥ 0.99", wrap=True))
     legend = calibration.estimator_legend(fig)
     note = fig.text(
