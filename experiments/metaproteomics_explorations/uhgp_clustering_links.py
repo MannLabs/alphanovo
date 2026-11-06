@@ -1,38 +1,60 @@
-"""Join configured UHGP membership tables and extract linked proteins.
+"""Link UHGP100 proteins to their UHGP90 representatives through catalogue membership.
 
-Protein identifiers are literal FASTA first tokens; no sequence normalization,
-sequence similarity, or genome-level substitution is used for cluster membership.
+The UHGP membership TSVs list each original protein next to the representative
+of its cluster. A UHGP100 protein carrying an eligible peptide is a
+representative in the UHGP-100 table; each of its original members is looked up
+in the UHGP-90 table. Protein identifiers are literal FASTA first tokens, and
+sequence similarity never substitutes for membership.
+
+Outputs are the queried proteins, their original members, the member to
+representative links, per-protein coverage of those joins, original members
+assigned to more than one representative, and the FASTA records of linked
+members and representatives.
 """
 
-import os
-import resource
-import time
-from collections import Counter
-from collections.abc import Iterator
-from itertools import groupby
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.csv as pacsv
-import pyarrow.dataset as ds
 import pyarrow.parquet as pq
-import typer
-from pyarrow import acero
 
-from experiments.metaproteomics_explorations import relations
-from experiments.metaproteomics_explorations.validation import require as _require
+MEMBERSHIP_COLUMNS = ["representative_id", "original_member_id"]
+LINK_SCHEMA = pa.schema([(name, pa.string()) for name in ("member_id", "representative_id", "original_member_id")])
+COVERAGE_SCHEMA = pa.schema(
+    [
+        ("member_id", pa.string()),
+        *[
+            (name, pa.int64())
+            for name in ("original_members", "self_rows", "linked_original_members", "representative_links")
+        ],
+        ("status", pa.string()),
+    ]
+)
+CONFLICT_SCHEMA = pa.schema([("original_member_id", pa.string()), ("representative_count", pa.int64())])
+TSV_BLOCK_BYTES = 256 * 1024**2
 
-app = typer.Typer(add_completion=False)
+
+def _write(table: pd.DataFrame, path: Path, schema: pa.Schema) -> None:
+    pq.write_table(pa.Table.from_pandas(table[schema.names], schema=schema, preserve_index=False), path)
 
 
-@app.callback()
-def main() -> None:
-    """Join catalogue memberships and extract their protein sequences."""
+def _membership(path: Path, column: str, values: pd.Series) -> pd.DataFrame:
+    """Stream a headerless membership TSV and keep distinct rows whose ``column`` is in ``values``."""
+    selected = pa.array(values.unique(), type=pa.string())
+    reader = pacsv.open_csv(
+        path,
+        read_options=pacsv.ReadOptions(column_names=MEMBERSHIP_COLUMNS, block_size=TSV_BLOCK_BYTES),
+        parse_options=pacsv.ParseOptions(delimiter="\t", quote_char=False),
+        convert_options=pacsv.ConvertOptions(column_types=dict.fromkeys(MEMBERSHIP_COLUMNS, pa.string())),
+    )
+    batches = [batch.filter(pc.is_in(batch.column(column), value_set=selected)) for batch in reader]
+    table = pa.Table.from_batches(batches, schema=reader.schema).to_pandas()
+    return table.drop_duplicates().reset_index(drop=True)
 
 
-def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> int:
+def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> None:
     found = set()
     selected = False
     with source.open() as handle, destination.open("w") as output:
@@ -46,359 +68,98 @@ def _extract_fasta(source: Path, wanted: set[str], destination: Path) -> int:
                     found.add(identifier)
             if selected:
                 output.write(line)
-    missing = wanted - found
-    if missing:
+    if missing := wanted - found:
         raise ValueError(f"Missing linked protein IDs in {source}: {sorted(missing)[:5]}")
-    return len(found)
 
 
-def _membership_lookup(relation: relations.Relation, column: str) -> pa.Array:
-    arrays = [batch.column(0) for batch in relations.scan_batches(relation, columns=[column])]
-    return pa.concat_arrays(arrays) if arrays else pa.array([], type=pa.string())
-
-
-def _filtered_membership_batches(path: Path, lookup: pa.Array, column: str, threads: int) -> pa.RecordBatchReader:
-    schema = pa.schema([("representative_id", pa.string()), ("original_member_id", pa.string())])
-    file_format = ds.CsvFileFormat(
-        read_options=pacsv.ReadOptions(column_names=schema.names, block_size=8 * 1024 * 1024),
-        parse_options=pacsv.ParseOptions(delimiter="\t", quote_char=False),
-        convert_options=pacsv.ConvertOptions(column_types=schema, strings_can_be_null=True, null_values=[""]),
+def _coverage(queries: pd.Series, originals: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
+    coverage = pd.DataFrame({"member_id": queries})
+    counts = {
+        "original_members": originals.groupby("member_id").size(),
+        "self_rows": originals.loc[originals.member_id.eq(originals.original_member_id)].groupby("member_id").size(),
+        "linked_original_members": links[["member_id", "original_member_id"]]
+        .drop_duplicates()
+        .groupby("member_id")
+        .size(),
+        "representative_links": links[["member_id", "representative_id"]].drop_duplicates().groupby("member_id").size(),
+    }
+    for name, values in counts.items():
+        coverage[name] = coverage.member_id.map(values).fillna(0).astype("int64")
+    coverage["status"] = "complete"
+    coverage.loc[coverage.linked_original_members.ne(coverage.original_members), "status"] = (
+        "incomplete_original_member_join"
     )
-    scan = acero.Declaration(
-        "scan",
-        acero.ScanNodeOptions(
-            ds.dataset(path, format=file_format, schema=schema),
-            batch_size=65536,
-            batch_readahead=1,
-            fragment_readahead=1,
-            use_threads=threads > 1,
-        ),
-    )
-    selected = acero.Declaration(
-        "table_source", acero.TableSourceNodeOptions(pa.Table.from_arrays([lookup], names=["lookup_id"]))
-    )
-    joined = acero.Declaration(
-        "hashjoin",
-        acero.HashJoinNodeOptions(
-            "left semi",
-            left_keys=[column],
-            right_keys=["lookup_id"],
-            left_output=schema.names,
-            right_output=[],
-        ),
-        inputs=[scan, selected],
-    )
-    return joined.to_reader(use_threads=threads > 1)
+    coverage.loc[coverage.self_rows.ne(1), "status"] = "missing_uhgp100_self_membership"
+    coverage.loc[coverage.original_members.eq(0), "status"] = "missing_uhgp100_membership"
+    return coverage
 
 
-def _eligible_hits(hits: Path, eligible: pa.Array, schema: pa.Schema) -> Iterator[pa.RecordBatch]:
-    for batch in relations.scan_batches(hits, columns=["norm", "protein_id"]):
-        selected = batch.filter(pc.is_in(batch.column("norm"), value_set=eligible))
-        if len(selected):
-            yield pa.RecordBatch.from_arrays(selected.columns, schema=schema)
-
-
-def _projected(relation: relations.Relation, schema: pa.Schema) -> Iterator[pa.RecordBatch]:
-    for batch in relations.scan_batches(relation, columns=schema.names):
-        yield batch.cast(schema)
-
-
-def _membership_relation(
-    path: Path,
-    lookup: pa.Array,
-    column: str,
-    layout: tuple[pa.Schema, tuple[str, ...]],
-    output: Path,
-) -> relations.Relation:
-    schema, keys = layout
-    with _filtered_membership_batches(path, lookup, column, pa.cpu_count()) as reader:
-        batches = (pa.RecordBatch.from_arrays(batch.columns, schema=schema) for batch in reader)
-        return relations.sort_relation(batches, schema, keys, output, unique=True)
-
-
-def _count_groups(relation: relations.Relation, key: str, *, self_rows: bool = False) -> Iterator[tuple[str, int, int]]:
-    for value, rows in groupby(relations.scan_rows(relation), key=lambda row: row[key]):
-        count = matched = 0
-        for row in rows:
-            count += 1
-            if self_rows:
-                matched += row["member_id"] == row["original_member_id"]
-        yield value, count, matched
-
-
-def _coverage_rows(
-    queries: relations.Relation,
-    originals: relations.Relation,
-    linked_originals: relations.Relation,
-    pairs: relations.Relation,
-) -> Iterator[dict]:
-    streams = [
-        _count_groups(relation, "member_id", self_rows=relation is originals)
-        for relation in (originals, linked_originals, pairs)
-    ]
-    current = [next(stream, None) for stream in streams]
-    for query in relations.scan_rows(queries):
-        member = query["member_id"]
-        counts = []
-        for index, stream in enumerate(streams):
-            while current[index] is not None and current[index][0] < member:
-                current[index] = next(stream, None)
-            counts.append(
-                current[index] if current[index] is not None and current[index][0] == member else (member, 0, 0)
-            )
-        _, original_count, self_count = counts[0]
-        linked_count, pair_count = counts[1][1], counts[2][1]
-        status = (
-            "missing_uhgp100_membership"
-            if not original_count
-            else "missing_uhgp100_self_membership"
-            if self_count != 1
-            else "incomplete_original_member_join"
-            if linked_count != original_count
-            else "complete"
-        )
-        yield {
-            "member_id": member,
-            "original_members": original_count,
-            "self_rows": self_count,
-            "linked_original_members": linked_count,
-            "representative_links": pair_count,
-            "status": status,
-        }
-
-
-def _join_membership_tables(
+def join_membership_tables(
     *, membership90: Path, membership100: Path, eligible: Path, hits: Path, output: Path
-) -> dict:
-    source90, source100 = membership90, membership100
-    query_schema = pa.schema([("member_id", pa.string())])
-    original_schema = pa.schema([("member_id", pa.string()), ("original_member_id", pa.string())])
-    link_schema = pa.schema([(name, pa.string()) for name in ("member_id", "representative_id", "original_member_id")])
-    with TemporaryDirectory(prefix=".uhgp-membership-", dir=output) as temporary:
-        scratch = Path(temporary)
-        eligible_relation = relations.sort_files(
-            eligible,
-            scratch / "eligible.parquet",
-            ("norm",),
-            schema=pa.schema([("norm", pa.string())]),
-            unique=True,
-        )
-        hit_schema = pa.schema([("norm", pa.string()), ("member_id", pa.string())])
-        hit_relation = relations.sort_relation(
-            _eligible_hits(hits, _membership_lookup(eligible_relation, "norm"), hit_schema),
-            hit_schema,
-            ("norm", "member_id"),
-            scratch / "hits.parquet",
-            unique=True,
-        )
-        selected = relations.join(
-            hit_relation,
-            eligible_relation,
-            ("norm",),
-            ("norm",),
-            query_schema,
-            how="left_semi",
-        )
-        queries = relations.sort_relation(
-            selected, query_schema, ("member_id",), output / "queries.parquet", unique=True
-        )
-        for batch in relations.scan_batches(queries):
-            _require(
-                not batch.column(0).null_count and not pc.any(pc.equal(batch.column(0), "")).as_py(),
-                "Null or empty queried protein IDs",
-            )
-        membership100 = _membership_relation(
-            source100,
-            _membership_lookup(queries, "member_id"),
-            "representative_id",
-            (original_schema, ("member_id", "original_member_id")),
-            scratch / "membership100.parquet",
-        )
-        original_batches = relations.join(
-            membership100,
-            queries,
-            ("member_id",),
-            ("member_id",),
-            original_schema,
-            how="left_semi",
-        )
-        originals = relations.sort_relation(
-            original_batches,
-            original_schema,
-            ("member_id", "original_member_id"),
-            output / "originals.parquet",
-            unique=True,
-        )
-        original_by_id = relations.sort_files(
-            originals, scratch / "original_ids.parquet", ("original_member_id", "member_id")
-        )
-        wanted_schema = pa.schema([("original_member_id", pa.string())])
-        wanted = relations.sort_relation(
-            _projected(original_by_id, wanted_schema),
-            wanted_schema,
-            ("original_member_id",),
-            scratch / "wanted.parquet",
-            unique=True,
-        )
-        member90_schema = pa.schema([("representative_id", pa.string()), ("original_member_id", pa.string())])
-        membership90 = _membership_relation(
-            source90,
-            _membership_lookup(wanted, "original_member_id"),
-            "original_member_id",
-            (member90_schema, ("original_member_id", "representative_id")),
-            scratch / "membership90.parquet",
-        )
-        joined = relations.join(
-            original_by_id,
-            membership90,
-            ("original_member_id",),
-            ("original_member_id",),
-            link_schema,
-        )
-        links = relations.sort_relation(
-            joined,
-            link_schema,
-            ("member_id", "representative_id", "original_member_id"),
-            output / "links.parquet",
-            unique=True,
-        )
-        pair_schema = pa.schema([("member_id", pa.string()), ("representative_id", pa.string())])
-        pairs = relations.sort_relation(
-            _projected(links, pair_schema),
-            pair_schema,
-            tuple(pair_schema.names),
-            scratch / "pairs.parquet",
-            unique=True,
-        )
-        linked_originals = relations.sort_relation(
-            _projected(links, original_schema),
-            original_schema,
-            tuple(original_schema.names),
-            scratch / "linked_originals.parquet",
-            unique=True,
-        )
-        coverage_schema = pa.schema(
-            [
-                ("member_id", pa.string()),
-                *[
-                    (name, pa.int64())
-                    for name in ("original_members", "self_rows", "linked_original_members", "representative_links")
-                ],
-                ("status", pa.string()),
-            ]
-        )
-        relations.write_rows(
-            output / "coverage.parquet", coverage_schema, _coverage_rows(queries, originals, linked_originals, pairs)
-        )
-        conflict_keys = pa.schema([("original_member_id", pa.string()), ("representative_id", pa.string())])
-        conflict_pairs = relations.sort_relation(
-            _projected(links, conflict_keys),
-            conflict_keys,
-            tuple(conflict_keys.names),
-            scratch / "conflict_pairs.parquet",
-            unique=True,
-        )
-        conflict_schema = pa.schema([("original_member_id", pa.string()), ("representative_count", pa.int64())])
-        relations.write_rows(
-            output / "conflicts.parquet",
-            conflict_schema,
-            (
-                {"original_member_id": original, "representative_count": count}
-                for original, count, _ in _count_groups(conflict_pairs, "original_member_id")
-                if count > 1
-            ),
-        )
-        return {"queries": queries.rows, "distinct_pairs": pairs.rows}
-
-
-@app.command()
-def extract_links(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
-    hits: Path = typer.Option(..., exists=True, help="Mapping hits parquet with norm and protein_id"),
-    eligible: Path = typer.Option(..., exists=True, help="Eligible peptide parquet with norm"),
-    membership90: Path = typer.Option(..., exists=True),
-    membership100: Path = typer.Option(..., exists=True),
-    fasta90: Path = typer.Option(..., exists=True),
-    mapped_members: Path = typer.Option(..., exists=True),
-    baseline: Path = typer.Option(..., exists=True),
-    output: Path = typer.Option(...),
-    threads: int = typer.Option(2, min=1),
 ) -> None:
-    """Join every original member of each queried UHGP100 cluster to UHGP90.
+    """Join the UHGP100 proteins of eligible peptides to their UHGP90 representatives.
+
+    Parameters
+    ----------
+    membership90, membership100 : Path
+        Headerless TSVs with representative and original-member columns.
+    eligible : Path
+        Parquet table of peptides in UHGP100 but absent from the baseline (``norm``).
+    hits : Path
+        Parquet table of UHGP100 peptide matches (``norm``, ``protein_id``).
+    output : Path
+        Directory receiving ``queries``, ``originals``, ``links``, ``coverage`` and ``conflicts`` tables.
+    """
+    norms = pd.read_parquet(eligible, columns=["norm"])["norm"]
+    hit_table = pd.read_parquet(hits, columns=["norm", "protein_id"])
+    queries = pd.Series(sorted(hit_table.loc[hit_table.norm.isin(norms), "protein_id"].unique()), dtype=object)
+    _write(pd.DataFrame({"member_id": queries}), output / "queries.parquet", pa.schema([("member_id", pa.string())]))
+    originals = _membership(membership100, "representative_id", queries)
+    originals = originals.rename(columns={"representative_id": "member_id"})
+    originals = originals.sort_values(["member_id", "original_member_id"], ignore_index=True)
+    _write(originals, output / "originals.parquet", LINK_SCHEMA.remove(1))
+    membership90_rows = _membership(membership90, "original_member_id", originals.original_member_id)
+    links = originals.merge(membership90_rows, on="original_member_id")
+    links = links.drop_duplicates().sort_values(LINK_SCHEMA.names, ignore_index=True)
+    _write(links, output / "links.parquet", LINK_SCHEMA)
+    _write(_coverage(queries, originals, links), output / "coverage.parquet", COVERAGE_SCHEMA)
+    representative_counts = (
+        links[["original_member_id", "representative_id"]].drop_duplicates().groupby("original_member_id").size()
+    )
+    conflicts = representative_counts[representative_counts > 1].rename("representative_count").reset_index()
+    _write(conflicts, output / "conflicts.parquet", CONFLICT_SCHEMA)
+
+
+def extract_links(  # noqa: PLR0913 -- separate membership tables, FASTAs and peptide tables
+    *,
+    hits: Path,
+    eligible: Path,
+    membership90: Path,
+    membership100: Path,
+    fasta90: Path,
+    mapped_members: Path,
+    output: Path,
+) -> None:
+    """Join every original member of each queried UHGP100 cluster to UHGP90 and extract both proteins.
 
     Parameters
     ----------
     hits, eligible : Path
         Parquet tables of UHGP100 peptide matches and peptides absent from the baseline.
     membership90, membership100 : Path
-        Configured unheaded TSVs with representative and original-member columns.
+        Headerless TSVs with representative and original-member columns.
     fasta90 : Path
         Searched UHGP90 FASTA supplying linked representative sequences.
     mapped_members : Path
         UHGP100 proteins extracted by exact peptide mapping.
-    baseline : Path
-        Searched baseline FASTA, recorded with the scientific inputs.
     output : Path
-        Fresh directory for membership links and linked protein sequences.
-    threads : int
-        Arrow worker count.
-
-    Notes
-    -----
-    Every UHGP100 original member is joined to UHGP90 column two. Distinct
-    original-member and representative links are retained, including conflicts;
-    sequence similarity does not substitute for catalogue membership.
+        New directory for membership links and linked protein sequences.
     """
-    start = time.monotonic()
-    output.mkdir(parents=True, exist_ok=False)
-    arrow_threads = min(threads, len(os.sched_getaffinity(0)))
-    pa.set_cpu_count(arrow_threads)
-    pa.set_io_thread_count(arrow_threads)
-    joined = _join_membership_tables(
-        membership90=membership90,
-        membership100=membership100,
-        eligible=eligible,
-        hits=hits,
-        output=output,
+    output.mkdir(parents=True)
+    join_membership_tables(
+        membership90=membership90, membership100=membership100, eligible=eligible, hits=hits, output=output
     )
-    representatives = {row["representative_id"] for row in relations.scan_rows(output / "links.parquet")}
-    members = {row["member_id"] for row in relations.scan_rows(output / "queries.parquet")}
+    representatives = set(pd.read_parquet(output / "links.parquet", columns=["representative_id"]).representative_id)
+    members = set(pd.read_parquet(output / "queries.parquet").member_id)
     _extract_fasta(fasta90, representatives, output / "representatives.fasta")
     _extract_fasta(mapped_members, members, output / "members.fasta")
-    coverage = list(relations.scan_rows(output / "coverage.parquet"))
-    status_counts = dict(Counter(row["status"] for row in coverage))
-    counts = {
-        "queried_uhgp100_proteins": joined["queries"],
-        "original_member_witnesses": pq.ParquetFile(output / "originals.parquet").metadata.num_rows,
-        "link_witnesses": pq.ParquetFile(output / "links.parquet").metadata.num_rows,
-        "distinct_protein_representative_links": joined["distinct_pairs"],
-        "original_members_with_conflicting_uhgp90_assignments": pq.ParquetFile(
-            output / "conflicts.parquet"
-        ).metadata.num_rows,
-        "uhgp100_proteins_with_multiple_uhgp90_representatives": sum(
-            row["representative_links"] > 1 for row in coverage
-        ),
-    }
-    relations.write_json(
-        output / "COMPLETE.json",
-        {
-            "complete": True,
-            "all_queries_fully_linked": status_counts.get("complete", 0) == joined["queries"],
-            "inputs": {
-                "hits": str(hits),
-                "eligible": str(eligible),
-                "membership90": str(membership90),
-                "membership100": str(membership100),
-                "fasta90": str(fasta90),
-                "members": str(mapped_members),
-                "baseline": str(baseline),
-            },
-            "query_status_counts": status_counts,
-            "counts": counts,
-            "seconds": time.monotonic() - start,
-            "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-        },
-    )
-
-
-if __name__ == "__main__":
-    app()

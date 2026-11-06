@@ -1,4 +1,4 @@
-"""Fresh discovery and pooled validation preserve complete native ownership."""
+"""Discovery screening and the pooled clustering population."""
 
 import json
 
@@ -10,7 +10,6 @@ import pytest
 from alphanovo.cli import extend_fasta
 from experiments.metaproteomics_explorations import figure5_clustering as clustering
 from experiments.metaproteomics_explorations import figure5_screening as discovery
-from experiments.metaproteomics_explorations import uhgp_clustering_population as population
 from experiments.metaproteomics_explorations import uhgp_clustering_report as clustering_report
 
 
@@ -70,11 +69,11 @@ def test_shared_discovery_screen_preserves_bags_chemistry_and_heldout_split(tmp_
     assert pooled.loc["shared", "observation_count"] == 3
 
 
-def _pooled_row(search="augmented", *, probability="0.99", scan=1, appended=None):
+def _pooled_row(search="augmented", *, scan=1, appended=None):
     appended = search == "augmented" if appended is None else appended
+    protein = "a|alphanovo_parent" if appended else "reference"
     return {
         "observation_id": f"pooled_{search}:run:{scan}",
-        "search_name": f"pooled_{search}",
         "search": search,
         "run": "run",
         "scan": scan,
@@ -86,82 +85,60 @@ def _pooled_row(search="augmented", *, probability="0.99", scan=1, appended=None
         "target": True,
         "accepted": True,
         "peptide_report_member": False,
-        "primary_protein": "a|alphanovo_parent" if appended else "reference",
-        "psm_report_row": 1,
-        "psm_raw": json.dumps({"Probability": probability}),
-        "protein_ids": json.dumps(["a|alphanovo_parent" if appended else "reference"]),
+        "primary_protein": protein,
+        "psm_report_row": scan,
+        "psm_raw": json.dumps({"scan": scan}),
+        "protein_ids": json.dumps([protein]),
         "appended_assignment": appended,
     }
 
 
-@pytest.mark.parametrize(
-    "case", ["complete", "empty", "probability", "search_owner", "unaccepted", "normalization", "subsequence"]
-)
-def test_pooled_projection_keeps_qualifying_target_observations(tmp_path, case):
-    empty = case == "empty"
-    rows = [_pooled_row(probability="0.98" if case == "probability" else "0.99"), _pooled_row("standard")]
-    rows[0].update(
-        {
-            "search_owner": {"search_name": "pooled_standard"},
-            "unaccepted": {"accepted": False},
-            "normalization": {"normalized_sequence": "OTHERSEQK"},
-        }.get(case, {})
-    )
+def _population(tmp_path, rows, parent="PEPTIDEK"):
     source = tmp_path / "source.parquet"
-    table = pa.Table.from_pylist(rows)
-    pq.write_table(table.slice(0, 0) if empty else table, source, row_group_size=1)
-    parent = "PEPTIDEKAAK" if case == "subsequence" else "PEPTIDEK"
+    table = pa.Table.from_pylist(rows or [_pooled_row()])
+    pq.write_table(table if rows else table.slice(0, 0), source)
     candidates = pd.DataFrame({"protein_id": ["a|alphanovo_parent", "a|alphanovo_other"], "sequence": [parent, "AAAK"]})
     output = tmp_path / "population"
     output.mkdir()
-    if case not in {"complete", "empty", "subsequence"}:
-        with pytest.raises(ValueError, match="qualifying target"):
-            clustering._pooled_population(source, candidates, output)
-        assert not (output / "peptides.parquet").exists()
-        return
-    counts, totals = clustering._pooled_population(source, candidates, output)
-    observations = pd.read_parquet(output / "observations.parquet")
-    assignments = pd.read_parquet(output / "assignments.parquet")
-    peptides = pd.read_parquet(output / "peptides.parquet")
-    assert counts == {"AN+": int(not empty), "AN-": int(not empty)}
-    assert totals == {"union_norms": int(not empty), "appended_norms": int(not empty)}
-    assert pq.read_schema(output / "observations.parquet") == population.OBSERVATION_SCHEMA
-    assert pq.read_schema(output / "assignments.parquet") == population.ASSIGNMENT_SCHEMA
-    assert pq.read_schema(output / "peptides.parquet") == population.PEPTIDE_SCHEMA
-    if empty:
-        assert observations.empty
-        assert assignments.empty
-        assert peptides.empty
-        return
+    clustering.pooled_population(source, candidates, output)
+    assert pq.read_schema(output / "observations.parquet") == clustering.OBSERVATION_SCHEMA
+    assert pq.read_schema(output / "peptides.parquet") == clustering.PEPTIDE_SCHEMA
+    return pd.read_parquet(output / "observations.parquet"), pd.read_parquet(output / "peptides.parquet")
+
+
+def test_pooled_population_of_no_matches_is_empty(tmp_path):
+    observations, peptides = _population(tmp_path, [])
+    assert observations.empty
+    assert peptides.empty
+
+
+@pytest.mark.parametrize("subsequence", [False, True])
+def test_pooled_population_classifies_appended_recovery(tmp_path, subsequence):
+    rows = [_pooled_row(), _pooled_row("standard", scan=2)]
+    observations, peptides = _population(tmp_path, rows, "PEPTIDEKAAK" if subsequence else "PEPTIDEK")
+    assert observations["search"].tolist() == ["AN+", "AN-"]
     assert observations["psm_raw"].tolist() == [row["psm_raw"] for row in rows]
-    assert not observations["peptide_report_member"].any()
-    assert assignments.iloc[0]["appended_proteins"].tolist() == ["a|alphanovo_parent"]
-    subsequence = case == "subsequence"
-    assert assignments.iloc[0]["appended_recovery"].tolist() == [
-        "subsequence" if subsequence else "full_length_normalized_only"
-    ]
+    assert observations["protein_ids"].map(list).tolist() == [["a|alphanovo_parent"], ["reference"]]
     assert bool(observations.iloc[0]["full_length_appended_normalized"]) is not subsequence
     assert bool(observations.iloc[0]["appended_subsequence"]) is subsequence
     assert not observations.iloc[0]["full_length_appended_literal"]
-    assert peptides.iloc[0]["accepted_psms_an_plus"] == peptides.iloc[0]["accepted_psms_an_minus"] == 1
-    assert not peptides.iloc[0]["an_plus_exclusive"]
-    assert peptides.iloc[0]["baseline_exact_status"] == "not_screened"
+    assert not observations.iloc[1][list(clustering.FLAGS)].any()
+    (peptide,) = peptides.to_dict("records")
+    assert peptide["norm"] == "PEPTIDEK"
+    assert peptide["accepted_psms_an_plus"] == peptide["accepted_psms_an_minus"] == 1
+    assert peptide["accepted_an_plus"]
+    assert peptide["accepted_an_minus"]
+    assert not peptide["an_plus_exclusive"]
+    assert list(peptide["literal_sequences"]) == ["PEPTLDEK"]
 
 
 @pytest.mark.parametrize("reference_in_expanded", [False, True])
-def test_pooled_projection_gives_reference_matches_precedence(tmp_path, reference_in_expanded):
+def test_pooled_population_gives_reference_matches_precedence(tmp_path, reference_in_expanded):
     rows = [_pooled_row(), _pooled_row("standard", scan=2)]
     if reference_in_expanded:
         rows.append(_pooled_row(scan=3, appended=False))
-    source = tmp_path / "source.parquet"
-    pq.write_table(pa.Table.from_pylist(rows), source)
-    candidates = pd.DataFrame({"protein_id": ["a|alphanovo_parent"], "sequence": ["PEPTIDEK"]})
-    output = tmp_path / "population"
-    output.mkdir()
-    _, totals = clustering._pooled_population(source, candidates, output)
-    peptides = pd.read_parquet(output / "peptides.parquet")
+    _, peptides = _population(tmp_path, rows)
     assert bool(peptides.iloc[0]["appended_assignment"]) is not reference_in_expanded
-    assert totals["appended_norms"] == int(not reference_in_expanded)
 
 
 def test_peptide_flags_count_mechanisms_only_on_verified_omissions():

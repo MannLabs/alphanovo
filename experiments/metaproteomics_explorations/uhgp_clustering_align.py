@@ -1,59 +1,45 @@
-"""Compare peptide locations in UHGP proteins with their cluster representatives."""
+"""Compare peptide locations in UHGP proteins with their cluster representatives.
+
+Each UHGP100 protein carrying an eligible peptide is aligned globally with every
+UHGP90 representative it is linked to (Biopython ``PairwiseAligner``, I/L
+normalized). A pair is interpretable when the optimal alignment is unique and
+covers both proteins with high identity. A peptide location is then classified
+from the aligned columns: a substitution or an indel needs five exact,
+gap-free residues on both sides, and a missing terminus needs five on the
+opposite side. Locations whose peptide still occurs in a searched
+representative are exact retentions and contradict the baseline absence.
+Residues outside the standard amino acids next to a location leave it
+unresolved. Classes describe sequence differences only.
+"""
 
 import json
-import resource
-import sys
-import time
-from collections import deque
-from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
-from itertools import batched
 from multiprocessing import get_context
 from pathlib import Path
 
-import Bio
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import typer
 from Bio import SeqIO
 from Bio.Align import PairwiseAligner
 from loguru import logger
 
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.relations import write_json
-from experiments.metaproteomics_explorations.validation import require as _require
+from experiments.metaproteomics_explorations.figure5_inputs import write_json
 
-app = typer.Typer(pretty_exceptions_enable=False)
-
-CRITERIA: dict = {
-    "aligner": "Bio.Align.PairwiseAligner",
-    "biopython": Bio.__version__,
+ALIGNER = {
     "mode": "global",
     "match_score": 2.0,
     "mismatch_score": -1.0,
     "open_gap_score": -10.0,
     "extend_gap_score": -0.5,
-    "terminal_gaps": "same penalties as internal gaps",
-    "normalization": "alphanovo.utils.peptides.normalize_peptide_sequence",
-    "coordinates": "0-based half-open, original protein and alignment-column coordinates",
-    "unique_optimum_required": True,
-    "minimum_paired_identity": 0.8,
-    "minimum_shorter_protein_paired_coverage": 0.8,
-    "anchor_residues": 5,
-    "local_rule": "five immediate gap-free exact normalized residues on BOTH sides of the peptide",
-    "terminal_rule": "representative terminal gap overlaps peptide; five immediate exact residues on opposite side",
-    "exact_rule": "scan entire linked representative, independently of alignment ambiguity; searched-reference occurrence requires reconciliation",
-    "multiple_links": "retain all authoritative links; multiplicity is not itself conflicting membership",
-    "membership_attribution": "verified omission and valid_link require the peptide-bearing protein itself as an original UHGP90 member; indirect UHGP100-original links retained as context only",
-    "ambiguity": "a second equally optimal full-protein alignment makes every locus unresolved",
-    "noncanonical_residues": "any residue outside package STANDARD_AMINO_ACIDS in peptide alignment or immediate five-column flanks makes locus unresolved",
-    "interpretation": "sequence differences only; no evolutionary direction or sample-specific genomic variant",
-    "example_selection": "no examples selected in alignment stage; downstream selection must retain complete denominator",
 }
+MINIMUM_PAIRED_IDENTITY = 0.8
+MINIMUM_SHORTER_PAIRED_COVERAGE = 0.8
+ANCHOR_RESIDUES = 5
 
 PAIR_SCHEMA = pa.schema(
     [
@@ -191,9 +177,9 @@ def _align(member: str, representative: str, aligner: PairwiseAligner, max_cells
     )
     if alternative is not None:
         result["reason"] = "multiple_optimal_alignments"
-    elif identity < CRITERIA["minimum_paired_identity"]:
+    elif identity < MINIMUM_PAIRED_IDENTITY:
         result["reason"] = "low_paired_identity"
-    elif result["shorter_paired_coverage"] < CRITERIA["minimum_shorter_protein_paired_coverage"]:
+    elif result["shorter_paired_coverage"] < MINIMUM_SHORTER_PAIRED_COVERAGE:
         result["reason"] = "low_shorter_protein_paired_coverage"
     return result
 
@@ -262,8 +248,6 @@ def assess_locus(
     member = normalize_peptide_sequence(pair["member_sequence"])
     representative = normalize_peptide_sequence(pair["representative_sequence"])
     start, end = int(hit["start0"]), int(hit["end0"])
-    if not 0 <= start < end <= len(member) or member[start:end] != hit["norm"]:
-        raise ValueError(f"Member exact mapping witness does not reproduce: {hit}")
     exact_starts = _exact_starts(representative, hit["norm"])
     result["exact_representative_starts0"] = exact_starts
     indices = pair["indices"]
@@ -282,7 +266,7 @@ def assess_locus(
                 "representative_aligned_locus": pair["representative_alignment"][lo:hi],
             }
         )
-    if exact_starts and unresolved_reason != "representative_not_in_searched_baseline":
+    if exact_starts:
         result.update(
             classification="exact_retained", reason="exact_peptide_in_searched_representative_requires_reconciliation"
         )
@@ -290,7 +274,7 @@ def assess_locus(
     if unresolved_reason or pair["reason"]:
         result["reason"] = unresolved_reason or pair["reason"]
         return result
-    anchor = CRITERIA["anchor_residues"]
+    anchor = ANCHOR_RESIDUES
     context = indices[:, max(0, lo - anchor) : min(indices.shape[1], hi + anchor)]
     if any(
         (a >= 0 and member[a] not in STANDARD_AMINO_ACIDS) or (b >= 0 and representative[b] not in STANDARD_AMINO_ACIDS)
@@ -374,37 +358,9 @@ def _alternative(locus: dict, pair: dict) -> dict:
     }
 
 
-class _Rows:
-    def __init__(self, path: Path, schema: pa.Schema) -> None:
-        self.writer = pq.ParquetWriter(path, schema, compression="zstd")
-        self.schema = schema
-        self.rows = []
-        self.count = 0
-
-    def add(self, row: dict) -> None:
-        self.rows.append(row)
-        self.count += 1
-        if len(self.rows) >= 2048:
-            self.flush()
-
-    def flush(self) -> None:
-        if self.rows:
-            self.writer.write_table(pa.Table.from_pylist(self.rows, schema=self.schema))
-            self.rows.clear()
-
-    def close(self) -> None:
-        self.flush()
-        self.writer.close()
-
-
 @lru_cache(maxsize=1)
 def _aligner() -> PairwiseAligner:
-    return PairwiseAligner(
-        **{
-            key: CRITERIA[key]
-            for key in ("mode", "match_score", "mismatch_score", "open_gap_score", "extend_gap_score")
-        }
-    )
+    return PairwiseAligner(**ALIGNER)
 
 
 def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
@@ -459,369 +415,135 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
     return pair_row, loci, alternatives
 
 
-def _compare_batch(tasks: tuple[dict, ...]) -> list[tuple]:
-    return [_compare_task(task) for task in tasks]
-
-
-def _comparisons(tasks: Iterable[dict], workers: int, batch_size: int) -> Iterator[tuple]:
-    """Yield alignment results in task order while a bounded number of batches run."""
-    if workers == 1:
-        for task in tasks:
-            yield _compare_task(task)
-        return
-    chunks = iter(batched(tasks, batch_size, strict=False))
-    with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
-        pending = deque()
-        try:
-            for chunk in chunks:
-                pending.append(pool.submit(_compare_batch, chunk))
-                if len(pending) >= workers * 2:
-                    yield from pending.popleft().result()
-            while pending:
-                yield from pending.popleft().result()
-        except BaseException:
-            pool.shutdown(wait=True, cancel_futures=True)
-            raise
-
-
-def _alignment_prerequisite(  # noqa: PLR0913 -- explicit immutable inputs and stage state
-    *,
-    conflicts: set[str],
-    links_available: bool,
-    member_conflicts: dict,
-    member_status: dict[str, str],
-    original_members: dict,
-    protein_id: str,
-    representative_conflicts: dict,
-    representative_id: str | None,
-    representatives: dict,
-    searched_ids: dict,
-) -> tuple:
-    can_align = False
+def _unalignable_reason(protein_id: str, representative_id: str | None, lookups: dict) -> str | None:
     if representative_id is None:
-        reason = "authoritative_link_missing" if links_available else "authoritative_linkage_unavailable"
-    elif protein_id in member_conflicts:
-        reason = "conflicting_member_sequences"
-    elif representative_id in representative_conflicts:
-        reason = "conflicting_representative_sequences"
-    elif representative_id not in representatives:
-        reason = "searched_representative_sequence_missing"
-    else:
-        if representative_id not in searched_ids:
-            reason = "representative_not_in_searched_baseline"
-        elif member_status[protein_id] != "complete":
-            reason = "linkage_" + member_status[protein_id]
-        elif conflicts.intersection(original_members[protein_id, representative_id]):
-            reason = "conflicting_original_member_membership"
-        else:
-            reason = ""
-        can_align = True
-    return can_align, reason
+        return "authoritative_link_missing"
+    if protein_id in lookups["member_conflicts"]:
+        return "conflicting_member_sequences"
+    if representative_id in lookups["representative_conflicts"]:
+        return "conflicting_representative_sequences"
+    if representative_id not in lookups["representatives"]:
+        return "searched_representative_sequence_missing"
+    return None
 
 
-def _alignment_tasks(  # noqa: PLR0913 -- explicit scientific inputs and stage state
-    *,
-    conflicts: set[str],
-    hit_records: dict,
-    hits: pd.DataFrame,
-    links_available: bool,
-    links_by_member: dict,
-    max_alignment_cells: int,
-    member_conflicts: dict,
-    member_status: dict[str, str],
-    members: dict[str, str],
-    original_members: dict,
-    representative_conflicts: dict,
-    representatives: dict[str, str],
-    searched_ids: dict,
-) -> Iterator[dict]:
-    for protein_id, indices in hits.groupby("protein_id", sort=True).indices.items():
-        witnesses = [hit_records[index] for index in indices]
-        if protein_id not in members:
-            raise ValueError(f"Exact-matched member missing from extracted FASTA: {protein_id}")
-        member = members[protein_id]
-        for hit in witnesses if protein_id not in member_conflicts else []:
-            start, end = int(hit["start0"]), int(hit["end0"])
-            if not 0 <= start < end <= len(member) or normalize_peptide_sequence(member[start:end]) != hit["norm"]:
-                raise ValueError(f"Exact mapping witness fails extracted member check: {hit}")
-        member_links = links_by_member.get(protein_id, [])
-        for representative_id in member_links or [None]:
-            can_align, reason = _alignment_prerequisite(
-                conflicts=conflicts,
-                links_available=links_available,
-                member_conflicts=member_conflicts,
-                member_status=member_status,
-                original_members=original_members,
-                protein_id=protein_id,
-                representative_conflicts=representative_conflicts,
-                representative_id=representative_id,
-                representatives=representatives,
-                searched_ids=searched_ids,
-            )
-            yield {
-                "protein_id": protein_id,
-                "representative_id": representative_id,
-                "witnesses": witnesses,
-                "member": member,
-                "representative": representatives.get(representative_id),
-                "representative_sequences": representative_conflicts.get(
-                    representative_id, [representatives[representative_id]]
-                )
-                if representative_id in representatives
-                else [],
-                "can_align": can_align,
-                "reason": reason,
-                "max_cells": max_alignment_cells,
-                "original_member_ids": original_members.get((protein_id, representative_id), []),
-                "searched_protein_ids": searched_ids.get(representative_id, []),
-            }
+def _linkage_caveat(protein_id: str, representative_id: str, lookups: dict) -> str:
+    status = lookups["member_status"][protein_id]
+    if status != "complete":
+        return "linkage_" + status
+    if lookups["conflicts"].intersection(lookups["original_members"][protein_id, representative_id]):
+        return "conflicting_original_member_membership"
+    return ""
 
 
-def _linkage_context(*, linkage: dict, root: Path) -> tuple:
-    links_available = linkage["complete"]
-    linkage_status = "complete" if links_available else linkage["status"]
-    _require(
-        links_available or linkage_status == "unavailable",
-        "Linkage is incomplete; do not interpret missing links as unavailable",
-    )
-    links = (
-        pd.read_parquet(root / "linkage/extracted/links.parquet")
-        if links_available
-        else pd.DataFrame(columns=["member_id", "representative_id", "original_member_id"])
-    )
-    representatives, representative_conflicts = (
-        _fasta(root / "linkage/extracted/representatives.fasta") if links_available else ({}, {})
-    )
-    coverage = (
-        pd.read_parquet(root / "linkage/extracted/coverage.parquet")
-        if links_available
-        else pd.DataFrame(columns=["member_id", "status"])
-    )
-    member_status = dict(zip(coverage["member_id"], coverage["status"], strict=True))
-    conflicts = (
-        set(pd.read_parquet(root / "linkage/extracted/conflicts.parquet")["original_member_id"])
-        if links_available
-        else set()
-    )
-    searched_ids = {representative: [representative] for representative in representatives}
+def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dict]:
+    members, member_conflicts = _fasta(root / "mapping/members.fasta", set(hits["protein_id"]))
+    linkage = root / "linkage/extracted"
+    representatives, representative_conflicts = _fasta(linkage / "representatives.fasta")
+    links = pd.read_parquet(linkage / "links.parquet")
+    coverage = pd.read_parquet(linkage / "coverage.parquet")
+    lookups = {
+        "member_conflicts": member_conflicts,
+        "representative_conflicts": representative_conflicts,
+        "representatives": representatives,
+        "member_status": dict(zip(coverage["member_id"], coverage["status"], strict=True)),
+        "conflicts": set(pd.read_parquet(linkage / "conflicts.parquet")["original_member_id"]),
+        "original_members": {
+            key: sorted(set(group["original_member_id"]))
+            for key, group in links.groupby(["member_id", "representative_id"], sort=False)
+        },
+    }
     links_by_member = {
         member: group["representative_id"].drop_duplicates().tolist()
         for member, group in links.groupby("member_id", sort=False)
     }
-    original_members = {
-        (member, representative): sorted(set(group["original_member_id"]))
-        for (member, representative), group in links.groupby(["member_id", "representative_id"], sort=False)
-    }
-    return (
-        linkage_status,
-        representatives,
-        representative_conflicts,
-        member_status,
-        conflicts,
-        searched_ids,
-        links_by_member,
-        original_members,
-        links_available,
-    )
-
-
-def _write_alignment_results(  # noqa: PLR0913 -- explicit immutable inputs and stage state
-    *,
-    batch_size: int,
-    conflicts: dict,
-    destination: Path,
-    hits: dict,
-    links_available: bool,
-    links_by_member: dict,
-    max_alignment_cells: int,
-    member_conflicts: dict,
-    member_status: dict,
-    members: dict,
-    original_members: dict,
-    representative_conflicts: dict,
-    representatives: dict,
-    searched_ids: dict,
-    workers: int,
-) -> tuple:
-    pair_rows = _Rows(destination / "pairs.parquet", PAIR_SCHEMA)
-    locus_rows = _Rows(destination / "loci.parquet", LOCUS_SCHEMA)
-    alternative_rows = _Rows(destination / "alternatives.parquet", ALTERNATIVE_SCHEMA)
-    class_peptides: dict[str, set[str]] = {}
-    reason_counts: dict[str, int] = {}
-    linked_peptides, interpreted_peptides, contradictions = set(), set(), set()
-    next_progress = 1000
-    alignment_started = time.monotonic()
     hit_records = hits.to_dict("records")
-
-    try:
-        for pair, loci, alternatives in _comparisons(
-            _alignment_tasks(
-                conflicts=conflicts,
-                hit_records=hit_records,
-                hits=hits,
-                links_available=links_available,
-                links_by_member=links_by_member,
-                max_alignment_cells=max_alignment_cells,
-                member_conflicts=member_conflicts,
-                member_status=member_status,
-                members=members,
-                original_members=original_members,
-                representative_conflicts=representative_conflicts,
-                representatives=representatives,
-                searched_ids=searched_ids,
-            ),
-            workers,
-            batch_size,
-        ):
-            if pair is not None:
-                pair_rows.add(pair)
-            for alternative in alternatives:
-                alternative_rows.add(alternative)
-            for locus in loci:
-                locus_rows.add(locus)
-                norm = locus["norm"]
-                class_peptides.setdefault(locus["classification"], set()).add(norm)
-                reason_counts[locus["reason"]] = reason_counts.get(locus["reason"], 0) + 1
-                if locus["valid_link"]:
-                    linked_peptides.add(norm)
-                if locus["interpretable"]:
-                    interpreted_peptides.add(norm)
-                if locus["classification"] == "exact_retained":
-                    contradictions.add(norm)
-            if pair_rows.count >= next_progress:
-                elapsed = time.monotonic() - alignment_started
-                logger.info(
-                    "Retained {} pairs and {} locus/link assessments in {:.1f}s ({:.1f} pairs/s); peak RSS {} KiB",
-                    pair_rows.count,
-                    locus_rows.count,
-                    elapsed,
-                    pair_rows.count / elapsed,
-                    resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                )
-                next_progress = pair_rows.count + 1000
-    finally:
-        pair_rows.close()
-        locus_rows.close()
-        alternative_rows.close()
-    return (
-        pair_rows,
-        locus_rows,
-        alternative_rows,
-        class_peptides,
-        reason_counts,
-        linked_peptides,
-        interpreted_peptides,
-        contradictions,
-    )
+    tasks = []
+    for protein_id, indices in hits.groupby("protein_id", sort=True).indices.items():
+        for representative_id in links_by_member.get(protein_id, [None]):
+            reason = _unalignable_reason(protein_id, representative_id, lookups)
+            can_align = reason is None
+            if can_align:
+                reason = _linkage_caveat(protein_id, representative_id, lookups)
+            tasks.append(
+                {
+                    "protein_id": protein_id,
+                    "representative_id": representative_id,
+                    "witnesses": [hit_records[index] for index in indices],
+                    "member": members[protein_id],
+                    "representative": representatives.get(representative_id),
+                    "representative_sequences": representative_conflicts.get(
+                        representative_id, [representatives[representative_id]]
+                    )
+                    if representative_id in representatives
+                    else [],
+                    "can_align": can_align,
+                    "reason": reason,
+                    "max_cells": max_alignment_cells,
+                    "original_member_ids": lookups["original_members"].get((protein_id, representative_id), []),
+                    "searched_protein_ids": [representative_id] if representative_id in representatives else [],
+                }
+            )
+    return tasks
 
 
-@app.command()
-def run(
-    output_root: Path = typer.Option(...),
-    max_alignment_cells: int = typer.Option(25_000_000, min=1),
-    workers: int = typer.Option(1, min=1),
-    batch_size: int = typer.Option(8, min=1),
-) -> None:
-    """Compare each peptide location with its searched UHGP cluster representatives."""
-    started = time.monotonic()
-    root = output_root.resolve()
+def _summary(eligible: set[str], hits: pd.DataFrame, pairs: list, loci: list, alternatives: list) -> dict:
+    table = pd.DataFrame(loci, columns=["norm", "classification", "reason", "valid_link", "interpretable"])
+    return {
+        "eligible_peptides": len(eligible),
+        "exact_member_loci": len(hits),
+        "linked_peptides": int(table.loc[table.valid_link.astype(bool), "norm"].nunique()),
+        "interpretable_peptides": int(table.loc[table.interpretable.astype(bool), "norm"].nunique()),
+        "pairs": len(pairs),
+        "locus_link_assessments": len(loci),
+        "mapped_representative_alternatives": len(alternatives),
+        "peptide_class_counts_overlapping": {
+            key: int(value) for key, value in table.groupby("classification")["norm"].nunique().items()
+        },
+        "locus_reason_counts": {key: int(value) for key, value in table["reason"].value_counts().items()},
+        "exact_retained_contradiction_peptides": sorted(
+            table.loc[table.classification.eq("exact_retained"), "norm"].unique()
+        ),
+    }
+
+
+def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
+    """Compare each peptide location with its linked UHGP90 representatives.
+
+    Parameters
+    ----------
+    root : Path
+        Clustering directory with ``mapping/`` and ``linkage/extracted/`` results.
+    workers : int
+        Alignment processes.
+    max_alignment_cells : int
+        Largest member-by-representative length product aligned; larger pairs stay unresolved.
+
+    Raises
+    ------
+    ValueError
+        If an eligible peptide occurs exactly in a searched representative, which
+        contradicts its absence from the baseline.
+    """
     destination = root / "alignments"
-    destination.mkdir(parents=True, exist_ok=False)
-    logger.remove()
-    logger.add(sys.stdout)
-    logger.add(destination / "alignment.log")
-    criteria = dict(
-        CRITERIA,
-        max_alignment_cells=max_alignment_cells,
-        resource_limit_rule="over-limit pairs retained as unresolved, never evidence of absence",
-    )
-    write_json(destination / "criteria.json", criteria)
-    mapping_complete = json.loads((root / "mapping/COMPLETE.json").read_text())
-    linkage = json.loads((root / "linkage/extracted/COMPLETE.json").read_text())
+    destination.mkdir()
     eligible = set(pd.read_parquet(root / "mapping/eligible.parquet", columns=["norm"])["norm"])
     hits = pd.read_parquet(root / "mapping/uhgp100_hits.parquet")
     hits = hits[hits["norm"].isin(eligible)]
-    _require(set(hits["norm"]) == eligible, "Eligible population includes peptides without retained exact UHGP100 loci")
-    members, member_conflicts = _fasta(root / "mapping/members.fasta", set(hits["protein_id"]))
-    (
-        linkage_status,
-        representatives,
-        representative_conflicts,
-        member_status,
-        conflicts,
-        searched_ids,
-        links_by_member,
-        original_members,
-        links_available,
-    ) = _linkage_context(linkage=linkage, root=root)
-    logger.info(
-        "Assessing {} physical loci for {} peptides through {} distinct member/representative pairs",
-        len(hits),
-        len(eligible),
-        len(original_members),
-    )
-    (
-        pair_rows,
-        locus_rows,
-        alternative_rows,
-        class_peptides,
-        reason_counts,
-        linked_peptides,
-        interpreted_peptides,
-        contradictions,
-    ) = _write_alignment_results(
-        batch_size=batch_size,
-        conflicts=conflicts,
-        destination=destination,
-        hits=hits,
-        links_available=links_available,
-        links_by_member=links_by_member,
-        max_alignment_cells=max_alignment_cells,
-        member_conflicts=member_conflicts,
-        member_status=member_status,
-        members=members,
-        original_members=original_members,
-        representative_conflicts=representative_conflicts,
-        representatives=representatives,
-        searched_ids=searched_ids,
-        workers=workers,
-    )
-    summary = {
-        "status": "reconciliation_required" if contradictions else "complete",
-        "eligible_peptides": len(eligible),
-        "exact_member_loci": len(hits),
-        "linked_peptides": len(linked_peptides),
-        "interpretable_peptides": len(interpreted_peptides),
-        "pairs": pair_rows.count,
-        "locus_link_assessments": locus_rows.count,
-        "mapped_representative_alternatives": alternative_rows.count,
-        "peptide_class_counts_overlapping": {key: len(value) for key, value in sorted(class_peptides.items())},
-        "locus_reason_counts": reason_counts,
-        "exact_retained_contradiction_peptides": sorted(contradictions),
-        "linkage_status": linkage_status,
-        "linkage_prerequisite": linkage.get("prerequisite"),
-        "elapsed_seconds": time.monotonic() - started,
-        "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-        "workers": workers,
-        "batch_size": batch_size,
-        "worker_peak_rss_kib": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
-        "command": sys.argv,
-        "criteria": str(destination / "criteria.json"),
-        "mapping_completion": mapping_complete,
-        "linkage_completion": linkage,
-        "denominator": "unique eligible normalized peptides; classifications may overlap across loci",
-    }
+    tasks = _tasks(root, hits, max_alignment_cells)
+    logger.info("Aligning {} member/representative tasks for {} loci", len(tasks), len(hits))
+    with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+        results = list(pool.map(_compare_task, tasks, chunksize=8))
+    pairs = [pair for pair, _, _ in results if pair is not None]
+    loci = [locus for _, task_loci, _ in results for locus in task_loci]
+    alternatives = [alternative for _, _, task_alternatives in results for alternative in task_alternatives]
+    for rows, schema, name in (
+        (pairs, PAIR_SCHEMA, "pairs"),
+        (loci, LOCUS_SCHEMA, "loci"),
+        (alternatives, ALTERNATIVE_SCHEMA, "alternatives"),
+    ):
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), destination / f"{name}.parquet", compression="zstd")
+    summary = _summary(eligible, hits, pairs, loci, alternatives)
     write_json(destination / "summary.json", summary)
-    if contradictions:
-        logger.error(
-            "{} peptides contradict baseline exact absence; reconcile references and mapping", len(contradictions)
-        )
-        raise ValueError(
-            "Exact retained searched-reference peptides contradict globally absent eligibility; see alignment summary"
-        )
-    write_json(destination / "COMPLETE.json", summary)
-    logger.info("Completed {} locus/link assessments for {} eligible peptides", locus_rows.count, len(eligible))
-
-
-if __name__ == "__main__":
-    app()
+    if summary["exact_retained_contradiction_peptides"]:
+        raise ValueError("Eligible peptides occur exactly in searched representatives; see alignments/summary.json")

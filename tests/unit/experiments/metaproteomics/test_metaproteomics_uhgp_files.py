@@ -1,4 +1,4 @@
-"""Complete original-member joins preserve conflicts and empty typed outputs."""
+"""UHGP membership joins keep distinct original members, conflicts and typed empty tables."""
 
 from pathlib import Path
 
@@ -29,9 +29,7 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(tmp_pa
         hits=hits,
         fasta90=fasta90,
         mapped_members=mapped_members,
-        baseline=fasta90,
         output=output,
-        threads=1,
     )
     assert len(pd.read_parquet(output / "queries.parquet")) == 4
     coverage = pd.read_parquet(output / "coverage.parquet").set_index("member_id")
@@ -54,13 +52,13 @@ def test_empty_membership_queries_export_typed_empty_tables(tmp_path: Path) -> N
     pd.DataFrame({"norm": ["N"], "protein_id": ["u1"]}).to_parquet(hits, index=False)
     membership = tmp_path / "membership.tsv"
     membership.write_text("u1\tu1\n")
-    count = links._join_membership_tables(
+    links.join_membership_tables(
         membership90=membership,
         membership100=membership,
         eligible=eligible,
         hits=hits,
         output=tmp_path,
     )
-    assert count["queries"] == 0
+    assert pq.read_table(tmp_path / "queries.parquet").num_rows == 0
     assert pq.read_table(tmp_path / "links.parquet").num_rows == 0
     assert pq.read_schema(tmp_path / "coverage.parquet").field("original_members").type == pa.int64()

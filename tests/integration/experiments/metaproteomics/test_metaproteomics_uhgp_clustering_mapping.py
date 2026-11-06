@@ -1,6 +1,5 @@
-"""Complete configured-reference scans preserve exact coordinates and eligibility."""
+"""Exact peptide scans of the baseline and UHGP100 FASTAs keep every coordinate."""
 
-import json
 import os
 from pathlib import Path
 
@@ -12,8 +11,7 @@ from experiments.metaproteomics_explorations import uhgp_clustering_mapping as m
 
 
 @pytest.fixture
-def frozen_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> dict:
-    monkeypatch.setenv("SLURM_JOB_ID", "test")
+def frozen_run(tmp_path: Path, request: pytest.FixtureRequest) -> dict:
     population = tmp_path / "population"
     population.mkdir()
     baseline = tmp_path / "searched.faa"
@@ -43,17 +41,6 @@ def frozen_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.
             "appended_assignment": pd.Series([True] * len(norms), dtype=bool),
         }
     ).to_parquet(peptides, index=False)
-    inputs = population / "INPUTS.json"
-    inputs.write_text(json.dumps({"references": {"baseline": str(baseline)}}))
-    (population / "COMPLETE.json").write_text(
-        json.dumps(
-            {
-                "complete": True,
-                "inputs": str(inputs),
-                "outputs": {"peptides.parquet": str(peptides)},
-            }
-        )
-    )
     return {
         "root": tmp_path,
         "baseline": baseline,
@@ -77,7 +64,6 @@ def test_complete_reference_coordinates_and_eligibility(frozen_run: dict, worker
         partition_bytes=64,
     )
     output = frozen_run["root"] / "mapping"
-    complete = json.loads((output / "COMPLETE.json").read_text())
     found = {}
     for source, proteins in frozen_run["proteins"].items():
         expected = {
@@ -90,10 +76,6 @@ def test_complete_reference_coordinates_and_eligibility(frozen_run: dict, worker
         witnesses = pd.read_parquet(output / f"{source}_hits.parquet")
         assert set(witnesses.itertuples(index=False, name=None)) == expected
         assert len(witnesses) == len(expected)
-        assert complete[source]["complete"]
-        assert complete[source]["records"] == len(proteins)
-        assert complete[source]["queries"] == len(frozen_run["norms"])
-        assert complete[source]["reference"] == str(frozen_run["baseline" if source == "baseline" else "catalogue"])
         found[source] = {row[0] for row in expected}
     result = pd.read_parquet(output / "peptides.parquet").set_index("norm")
     assert set(result.index[result.exact_baseline_present]) == found["baseline"]
