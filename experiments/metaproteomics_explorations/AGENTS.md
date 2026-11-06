@@ -110,6 +110,9 @@ by the shared decoy builder. Preserve the reference entries and their decoys.
 Submit through hpcl11 to p.hpcl10 with normal_mann QoS. Keep all generated
 outputs, scratch and caches under the configured project-storage output root.
 
+Fold small follow-up fixes for this experiment into the existing Figure 5 PR
+branch. Create a separate PR only when the user explicitly requests one.
+
 When the user requests half-hour checks, provide updates to the user at that
 interval. Writing scheduler states to local files alone does not satisfy this
 request. Verify that a scheduled check can wake the conversation or deliver an
