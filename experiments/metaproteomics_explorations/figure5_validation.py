@@ -12,49 +12,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
-QUALIFICATION = "Discovery-only candidate screening. Technical injections are not biological replicates."
 SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
 
 
-def _candidate_table(prepared: dict) -> pd.DataFrame:
-    candidates = []
-    for fold in "ABC":
-        retained = pd.read_parquet(Path(prepared["candidate_populations"][fold]["retention"]))
-        retained = retained.loc[retained.retained].copy()
-        if not retained.sequence.eq(retained.sequence.map(normalize_peptide_sequence)).all():
-            raise ValueError("Retained candidate must be I/L-normalized")
-        retained["fold"] = fold
-        candidates.append(retained)
-    return pd.concat(candidates, ignore_index=True)
-
-
-def _heldout_inputs(prepared: dict, raw: dict) -> dict:
-    rows = {row["name"]: row for row in prepared["searches"]}
-    technical = [row for row in raw["runs"] if row["group"] == "Technical"]
-    owners = {row["run"] for row in technical}
-    if len(owners) != 12:
-        raise ValueError("Reinjection validation requires the twelve physical technical injections")
-    heldout = []
-    for fold, split in raw["folds"].items():
-        discovery, testing = set(split["discovery"]), set(split["heldout"])
-        if len(discovery) != 8 or len(testing) != 4 or discovery & testing or discovery | testing != owners:
-            raise ValueError("Discovery and held-out injections do not preserve the eight/four split")
-        for mode in ("standard", "augmented"):
-            if set(rows[f"crossfit_{fold}_{mode}"]["run_stems"]) != testing:
-                raise ValueError("Native search owners differ from the declared held-out fold")
-        heldout.extend(testing)
-    if set(raw["folds"]) != {"A", "B", "C"} or len(heldout) != len(set(heldout)):
-        raise ValueError("Held-out folds must partition the physical technical cohort")
-    return {"runs": technical, "folds": raw["folds"]}
-
-
-def prepare_validation_inputs(run_root: Path) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
-    """Read held-out peptide matches and their corresponding discovery candidates.
+def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Read held-out peptide matches and the retained discovery candidates of each fold.
 
     Parameters
     ----------
@@ -63,22 +28,18 @@ def prepare_validation_inputs(run_root: Path) -> tuple[dict, pd.DataFrame, pd.Da
 
     Returns
     -------
-    tuple of (dict, pandas.DataFrame, pandas.DataFrame)
-        Injection split, accepted held-out matches and retained discovery candidates.
+    tuple of pandas.DataFrame
+        Accepted held-out matches and retained discovery candidates with ``fold``.
     """
     prepared = read_json(run_root / "PREPARED.json")
-    raw = read_json(Path(prepared["raw_inputs"]))
     summary = read_json(run_root / "reporting/summary/COMPLETE.json")
     observations = pd.read_parquet(Path(summary["outputs"]["reinjection_observations"]))
-    observations = observations.loc[observations.search_name.isin(SEARCH_NAMES)].copy()
-    if observations.observation_id.duplicated().any():
-        raise ValueError("Fresh held-out observations repeat a physical owner")
-    heldout = _heldout_inputs(prepared, raw)
-    for name, group in observations.groupby("search_name"):
-        _, fold, _ = name.split("_")
-        if not set(group.run) <= set(raw["folds"][fold]["heldout"]):
-            raise ValueError("Held-out observation belongs to another acquisition cohort")
-    return heldout, observations, _candidate_table(prepared)
+    observations = observations.loc[observations.search_name.isin(SEARCH_NAMES)]
+    candidates = []
+    for fold in "ABC":
+        retained = pd.read_parquet(Path(prepared["candidate_populations"][fold]["retention"]))
+        candidates.append(retained.loc[retained.retained].assign(fold=fold))
+    return observations, pd.concat(candidates, ignore_index=True)
 
 
 def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> pd.DataFrame:
@@ -149,24 +110,12 @@ def run_reinjection(run_root: Path, output: Path) -> Path:
     Path
         The completion record listing the per-fold summary and candidate table.
     """
-    heldout, observations, candidates = prepare_validation_inputs(run_root)
+    observations, candidates = prepare_validation_inputs(run_root)
     recovery = candidate_recovery(candidates, observations)
     output.mkdir(parents=True)
     recovery.to_parquet(output / "candidate_recovery.parquet", index=False)
     per_fold = recovery.groupby("fold").agg(candidates=("sequence", "size"), recovered=("recovered", "sum"))
     per_fold.reset_index().to_csv(output / "per_fold.csv", index=False)
-    write_json(
-        output / "COMPLETE.json",
-        {
-            "status": "complete",
-            "acceptance": REPORTED_PSM_ACCEPTANCE,
-            "qualification": QUALIFICATION,
-            "folds": heldout["folds"],
-            "source": str(run_root / "reporting/summary/COMPLETE.json"),
-            "outputs": {
-                "candidate_recovery": str(output / "candidate_recovery.parquet"),
-                "per_fold": str(output / "per_fold.csv"),
-            },
-        },
-    )
+    outputs = {"candidate_recovery": output / "candidate_recovery.parquet", "per_fold": output / "per_fold.csv"}
+    write_json(output / "COMPLETE.json", {"outputs": {name: str(path) for name, path in outputs.items()}})
     return output / "COMPLETE.json"

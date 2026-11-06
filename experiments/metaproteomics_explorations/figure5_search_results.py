@@ -19,34 +19,26 @@ rate for an AlphaNovo-only subset."""
 
 import csv
 import json
-import multiprocessing
 import sys
-import time
-from array import array
 from collections import Counter
 from collections.abc import Iterator
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import typer
 from loguru import logger
 from omegaconf import OmegaConf
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
-from alphanovo.constants.search import ACCEPT_PROBABILITY
 from alphanovo.utils import mass_equivalent, peptides
 from alphanovo.utils.entrapment import appended_only, passes_percolator_probability, target_proteins
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
-app = typer.Typer(add_completion=False, no_args_is_help=True)
-REPORT_FORMAT = "figure5_report"
-RESULTS_FORMAT = "figure5_results"
 REPORT_BATCH_SIZE_ROWS = 10_000
-MASS_GROUP_BATCH_SIZE_PEPTIDES = 1_000
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 EXPECTED_SEARCHES = (
     "pooled_standard",
@@ -54,44 +46,6 @@ EXPECTED_SEARCHES = (
     *(f"crossfit_{fold}_{search}" for fold in "ABC" for search in ("standard", "augmented")),
     *(f"all12_{fold}" for fold in "ABC"),
 )
-JOIN_POLICY = {
-    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
-    "probability_comparator": ">=",
-    "probability_field": "Probability",
-    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 in every target search condition before counting or peptide deduplication",
-    "psm": "target membership in independently Philosopher-filtered psm.tsv with reported Probability >= 0.99",
-    "peptide": "literal Peptide membership in independently Philosopher-filtered peptide.tsv",
-    "ion": "literal sequence, modified form and charge membership in independently Philosopher-filtered ion.tsv",
-    "thresholds": {"psm": 0.01, "ion": 0.01, "peptide": 0.01},
-    "target_only": True,
-    "target_owners": "nonempty union of Protein and Mapped Proteins with at least one non-decoy accession, independent of primary ordering",
-    "spectrum_unit": "acquisition run plus integer native scan; a scan accepted at several charges keeps its highest-Probability row, the earlier report row on ties",
-}
-SOURCE_POLICY = {
-    "fields": ["Protein", "Mapped Proteins"],
-    "rule": "AlphaNovo if every target protein is an appended a| entry; reference if any target protein is a reference protein",
-    "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
-    "categories": "reference_shared if any observation is reference-credited; otherwise an_only",
-    "shared_assignments": "any reference-credited AND any AlphaNovo-credited observation of the same sequence",
-    "appended_digests": "peptides MSFragger digests from appended entries keep FragPipe's protein-mapping credit and are not screened against the references again",
-    "decoy_only_rows": "excluded before crediting",
-}
-POLICY = {
-    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
-    "probability_comparator": ">=",
-    "probability_field": "Probability",
-    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 before counting or peptide deduplication",
-    "probability_population": "every target search before peptide deduplication",
-    "reinjection_acceptance": JOIN_POLICY,
-    "sources": SOURCE_POLICY,
-    "pooled_acceptance": "target PSM membership with reported Probability >= 0.99; the independently filtered peptide-report endpoint requires qualifying target PSM support",
-    "pooled_main_b": "qualifying target PSM counts and independently filtered peptide-report mass groups with qualifying PSM support",
-    "pooled_main_c_f": "PSM-derived I/L-normalized sequences of the expanded pooled search; any reference-credited observation across runs makes the sequence reference, and it is appended only when no observation is reference-credited",
-    "mass_groups": "connected components over the observed I/L-normalized sequences of all searches together, one shared mass-equivalent substitution per link, excluding D->N and E->Q reversions",
-    "mass_group_an_only": "any reference-credited member excludes that population's entire group from AN-only",
-    "mass_group_reference": "in each pooled search, a peptide-report mass group with any reference-credited member "
-    "counts as reference and every other group as appended_only",
-}
 OBSERVATION_SCHEMA = pa.schema(
     [
         *[(name, pa.string()) for name in ("observation_id", "search_name", "fold", "condition", "search", "run")],
@@ -133,8 +87,6 @@ PEPTIDE_SCHEMA = pa.schema(
         ("report_raw", pa.string()),
     ]
 )
-WORKER_SEQUENCE_INDEX: dict[str, int] = {}
-WORKER_MASS_REPLACEMENTS: dict[str, tuple[str, ...]] = {}
 DEAMIDATION_REVERSIONS = {"D": "N", "E": "Q"}
 MASS_COLUMNS = {
     "calculated_mass": "Calculated Peptide Mass",
@@ -411,7 +363,6 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
     -------
     pathlib.Path
         JSON file recording result paths and counts."""
-    started = time.monotonic()
     run_root = run_root.resolve()
     _search_population(search_name)
     inputs = _search_inputs(run_root, search_name)
@@ -425,17 +376,9 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
         counts["ion_report_target_ions"] = len(ion_members)
         counts.update(_stream_observations(inputs, output, (peptide_members, ion_members)))
         completed = {
-            "schema": REPORT_FORMAT,
-            "status": "complete",
             "search_name": search_name,
-            "inputs": {
-                "prepared": str(run_root / "PREPARED.json"),
-                "search_complete": str(run_root / "searches" / search_name / "COMPLETE.json"),
-                "config": inputs.row["config"],
-            },
             "reports": inputs.reports,
             "search_inputs": inputs.completed["inputs"],
-            "policy": POLICY,
             "outputs": {
                 "accepted": str(output / "accepted.parquet"),
                 "peptide_report": str(output / "peptide_report.parquet"),
@@ -443,7 +386,6 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
             "counts": counts,
             "settings": inputs.row["settings"],
             "run_stems": inputs.row["run_stems"],
-            "wall_seconds": time.monotonic() - started,
         }
         write_json(output / "COMPLETE.json", completed)
         logger.info("Completed {} report: {} accepted PSMs", search_name, counts.get("accepted_psms", 0))
@@ -461,75 +403,20 @@ def _grouping_replacements() -> dict[str, tuple[str, ...]]:
     return {fragment: values for fragment, values in replacements.items() if values}
 
 
-def _group_worker(index: dict, rules: dict) -> None:
-    global WORKER_SEQUENCE_INDEX, WORKER_MASS_REPLACEMENTS
-    WORKER_SEQUENCE_INDEX, WORKER_MASS_REPLACEMENTS = index, rules
+def _grouping_edges(ordered: list[str]) -> tuple[list[int], list[int]]:
+    replacements = _grouping_replacements()
+    index = {sequence: offset for offset, sequence in enumerate(ordered)}
+    left, right = [], []
+    for offset, sequence in enumerate(ordered):
+        for variant in mass_equivalent.generate_variants(sequence, replacements, max_substitutions=1):
+            match = index.get(variant)
+            if match is not None and match != offset:
+                left.append(offset)
+                right.append(match)
+    return left, right
 
 
-def _edges(task: tuple[int, list[str]]) -> tuple[int, int, list[tuple[int, int]]]:
-    begin, sequences = task
-    edges = []
-    for offset, sequence in enumerate(sequences):
-        left = begin + offset
-        for variant in mass_equivalent.generate_variants(sequence, WORKER_MASS_REPLACEMENTS, max_substitutions=1):
-            right = WORKER_SEQUENCE_INDEX.get(variant)
-            if right is not None and right != left:
-                edges.append((min(left, right), max(left, right)))
-    return begin, len(sequences), sorted(edges)
-
-
-def _find(parent: array, index: int) -> int:
-    while parent[index] != index:
-        parent[index] = parent[parent[index]]
-        index = parent[index]
-    return index
-
-
-def _join(parent: array, sizes: array, left: int, right: int) -> None:
-    left, right = _find(parent, left), _find(parent, right)
-    if left == right:
-        return
-    if sizes[left] < sizes[right]:
-        left, right = right, left
-    parent[right] = left
-    sizes[left] += sizes[right]
-
-
-def _edge_batches(
-    sequences: list[str], index: dict, rules: dict, workers: int
-) -> Iterator[tuple[int, int, list[tuple[int, int]]]]:
-    tasks = iter(
-        (begin, sequences[begin : begin + MASS_GROUP_BATCH_SIZE_PEPTIDES])
-        for begin in range(0, len(sequences), MASS_GROUP_BATCH_SIZE_PEPTIDES)
-    )
-    if workers == 1:
-        _group_worker(index, rules)
-        for task in tasks:
-            yield _edges(task)
-        return
-    with ProcessPoolExecutor(
-        max_workers=workers,
-        # Workers use pure sequence operations and share the imported annotation
-        # libraries and observed index instead of copying them into every process.
-        mp_context=multiprocessing.get_context("fork"),
-        initializer=_group_worker,
-        initargs=(index, rules),
-    ) as pool:
-        pending = set()
-        for _ in range(workers * 2):
-            task = next(tasks, None)
-            if task is not None:
-                pending.add(pool.submit(_edges, task))
-        while pending:
-            ready, pending = wait(pending, return_when=FIRST_COMPLETED)
-            for future in ready:
-                yield future.result()
-                task = next(tasks, None)
-                if task is not None:
-                    pending.add(pool.submit(_edges, task))
-
-
-def mass_groups(sequences: set[str], workers: int = 1) -> pd.DataFrame:
+def mass_groups(sequences: set[str]) -> pd.DataFrame:
     """Group observed peptides connected by mass-equivalent replacements.
 
     Two observed sequences are linked when one mass-equivalent replacement turns
@@ -540,36 +427,25 @@ def mass_groups(sequences: set[str], workers: int = 1) -> pd.DataFrame:
     ----------
     sequences : set of str
         Observed I/L-normalized peptide sequences.
-    workers : int, optional
-        CPU workers used to find connections between the observed peptides.
 
     Returns
     -------
     pandas.DataFrame
-        One normalized_sequence/group_id association per observed peptide sequence."""
-    if workers < 1 or len(sequences) >= 2**32:
-        raise ValueError("Invalid CPU count or sequence population exceeds the uint32 representation")
+        One normalized_sequence/group_id row per observed sequence; a group is
+        named after its alphabetically first member.
+
+    Example
+    -------
+    >>> from experiments.metaproteomics_explorations.figure5_search_results import mass_groups
+    >>> mass_groups({"ANQK", "AGGQK", "AQK", "AEK"}).group_id.tolist()
+    ['AEK', 'AGGQK', 'AGGQK', 'AQK']
+    """
     ordered = sorted(sequences)
-    if not ordered:
-        return pd.DataFrame({column: pd.Series(dtype="string") for column in ("normalized_sequence", "group_id")})
-    if any(peptides.normalize_peptide_sequence(value) != value for value in ordered):
-        raise ValueError("Sequence grouping requires normalized observed inputs")
-    index = {sequence: offset for offset, sequence in enumerate(ordered)}
-    parent, sizes = array("I", range(len(ordered))), array("I", [1]) * len(ordered)
-    completed, processed = set(), 0
-    for begin, count, edges in _edge_batches(ordered, index, _grouping_replacements(), workers):
-        if begin in completed:
-            raise ValueError("Duplicate mass-group work unit")
-        completed.add(begin)
-        processed += count
-        for left, right in edges:
-            _join(parent, sizes, left, right)
-    if processed != len(ordered) or completed != set(range(0, len(ordered), MASS_GROUP_BATCH_SIZE_PEPTIDES)):
-        raise ValueError("Sequence mass-group coverage is incomplete")
-    representatives, groups = {}, []
-    for offset, sequence in enumerate(ordered):
-        groups.append(representatives.setdefault(_find(parent, offset), sequence))
-    return pd.DataFrame({"normalized_sequence": ordered, "group_id": groups})
+    left, right = _grouping_edges(ordered)
+    graph = coo_matrix((np.ones(len(left), dtype=np.int8), (left, right)), shape=(len(ordered), len(ordered)))
+    _, labels = connected_components(graph, directed=False)
+    first = pd.Series(ordered).groupby(labels).transform("first")
+    return pd.DataFrame({"normalized_sequence": ordered, "group_id": first.to_numpy(dtype=object)})
 
 
 def _concatenate(stages: list[dict], label: str, output: Path, schema: pa.Schema) -> None:
@@ -615,13 +491,13 @@ def _yield_rows(grouped: pd.DataFrame) -> list[dict]:
     return rows
 
 
-def _reinjection_outputs(stages: dict, output: Path, workers: int) -> dict:
+def _reinjection_outputs(stages: dict, output: Path) -> dict:
     membership = _reinjection_membership(stages)
-    groups = mass_groups(set(membership.normalized_sequence), workers)
+    groups = mass_groups(set(membership.normalized_sequence))
     member = membership.merge(groups, on="normalized_sequence", validate="many_to_one")
     grouped = member.groupby(["fold", "condition", "group_id"], as_index=False)[list(SOURCE_FLAGS)].any()
     grouped["an_only"] = grouped.appended_assignment & ~grouped.reference_assignment
-    yields = {"status": "complete", "policy": POLICY, "per_fold": _yield_rows(grouped)}
+    yields = {"per_fold": _yield_rows(grouped)}
     write_json(output / "reinjection_yields.json", yields)
     frames = [stage for name, stage in stages.items() if not name.startswith("pooled_")]
     _concatenate(frames, "accepted", output / "reinjection_observations.parquet", OBSERVATION_SCHEMA)
@@ -647,15 +523,15 @@ def _pooled_cohort(frame: pd.DataFrame) -> pd.DataFrame:
     return cohort.drop(columns="any_appended")
 
 
-def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
+def _pooled_endpoints(stages: dict, output: Path) -> dict:
     names = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
     columns = ["normalized_sequence", *SOURCE_FLAGS]
     peptide_frames = {
         search: pd.read_parquet(stages[name]["outputs"]["peptide_report"], columns=columns)
         for search, name in names.items()
     }
-    groups = mass_groups(set().union(*(set(frame.normalized_sequence) for frame in peptide_frames.values())), workers)
-    result = {"policy": POLICY, "psm": {}, "ambiguity_groups": {}}
+    groups = mass_groups(set().union(*(set(frame.normalized_sequence) for frame in peptide_frames.values())))
+    result = {"psm": {}, "ambiguity_groups": {}}
     for search, name in names.items():
         counts = stages[name]["counts"]
         result["psm"][search] = {
@@ -675,14 +551,14 @@ def _pooled_endpoints(stages: dict, output: Path, workers: int) -> dict:
     return {"pooled_endpoints": str(output / "pooled_endpoints.json")}
 
 
-def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:
+def _pooled_outputs(stages: dict, output: Path) -> dict:
     pooled = [stages[name] for name in ("pooled_standard", "pooled_augmented")]
     _concatenate(pooled, "accepted", output / "pooled_observations.parquet", OBSERVATION_SCHEMA)
     columns = ["normalized_sequence", "sequence", "run", "search", *SOURCE_FLAGS]
     observations = pd.read_parquet(output / "pooled_observations.parquet", columns=columns)
     cohort = _pooled_cohort(observations.loc[observations.search.eq("augmented")])
     cohort.to_parquet(output / "pooled_cohort.parquet", index=False)
-    result = _pooled_endpoints(stages, output, workers)
+    result = _pooled_endpoints(stages, output)
     result.update(
         {
             name: str(output / filename)
@@ -695,79 +571,23 @@ def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:
     return result
 
 
-def aggregate_results(run_root: Path, output: Path | None = None, workers: int = 1, scope: str = "all") -> Path:
+def aggregate_results(run_root: Path, output: Path) -> Path:
     """Combine search results into pooled counts and held-out recovery inputs.
 
     Parameters
     ----------
     run_root : pathlib.Path
         Analysis directory containing the individual search reports.
-    output : pathlib.Path or None, optional
-        New summary directory; defaults to reporting/summary.
-    workers : int, optional
-        CPU workers used to group observed peptide sequences.
-    scope : str, optional
-        Searches to combine: all, reinjection, or pooled.
+    output : pathlib.Path
+        New summary directory.
 
     Returns
     -------
     pathlib.Path
-        JSON file recording result paths, search inputs and aggregate counts."""
-    if workers < 1:
-        raise ValueError("Aggregate CPU worker count must be positive")
-    if scope not in {"all", "reinjection", "pooled"}:
-        raise ValueError("Aggregate scope must be all, reinjection, or pooled")
-    started = time.monotonic()
-    run_root = run_root.resolve()
-    names = tuple(
-        name for name in EXPECTED_SEARCHES if scope == "all" or name.startswith("pooled_") == (scope == "pooled")
-    )
-    stages = {name: read_json(run_root / "reporting/searches" / name / "COMPLETE.json") for name in names}
-    output = _new_output(run_root, output, "reporting/summary" if scope == "all" else f"reporting/{scope}")
-    bindings = {
-        "prepared": str(run_root / "PREPARED.json"),
-        "search_reports": {name: str(run_root / "reporting/searches" / name / "COMPLETE.json") for name in names},
-    }
-    outputs = {}
-    if scope in {"all", "reinjection"}:
-        outputs.update(_reinjection_outputs(stages, output, workers))
-    if scope in {"all", "pooled"}:
-        outputs.update(_pooled_outputs(stages, output, workers))
-    completed = {
-        "schema": RESULTS_FORMAT,
-        "status": "complete",
-        "inputs": bindings,
-        "outputs": outputs,
-        "policy": POLICY,
-        "scope": scope,
-        "wall_seconds": time.monotonic() - started,
-        "workers": workers,
-    }
-    write_json(output / "COMPLETE.json", completed)
+        JSON file recording the result paths."""
+    stages = {name: read_json(run_root / "reporting/searches" / name / "COMPLETE.json") for name in EXPECTED_SEARCHES}
+    output.mkdir(parents=True)
+    outputs = {**_reinjection_outputs(stages, output), **_pooled_outputs(stages, output)}
+    write_json(output / "COMPLETE.json", {"outputs": outputs})
     logger.info("Completed Figure 5 report aggregation: {}", output)
     return output / "COMPLETE.json"
-
-
-@app.command("prepare")
-def prepare_cli(
-    run_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
-    search: Annotated[str, typer.Option()],
-    output: Annotated[Path | None, typer.Option()] = None,
-) -> None:
-    """Write accepted peptide-match tables for one database search."""
-    typer.echo(prepare_search(run_root, search, output))
-
-
-@app.command("aggregate")
-def aggregate_cli(
-    run_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
-    output: Annotated[Path | None, typer.Option()] = None,
-    workers: Annotated[int, typer.Option(min=1)] = 1,
-    scope: Annotated[str, typer.Option(help="all, reinjection, or pooled")] = "all",
-) -> None:
-    """Combine the selected search reports into counts and comparison tables."""
-    typer.echo(aggregate_results(run_root, output, workers, scope))
-
-
-if __name__ == "__main__":
-    app()

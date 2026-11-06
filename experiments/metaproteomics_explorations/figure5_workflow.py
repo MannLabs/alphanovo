@@ -161,7 +161,7 @@ def report(config: dict) -> None:
     prepared = inputs.read_json(root / "PREPARED.json")
     for row in prepared["searches"]:
         reporting.prepare_search(root, row["name"], output=root / "reporting" / "searches" / row["name"])
-    reporting.aggregate_results(root, output=root / "reporting" / "summary", workers=config["resources"]["workers"])
+    reporting.aggregate_results(root, root / "reporting" / "summary")
 
 
 def map_taxonomy(config: dict) -> None:

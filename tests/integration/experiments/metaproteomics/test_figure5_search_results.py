@@ -186,7 +186,7 @@ def test_pooled_cohort_gives_reference_precedence_and_independent_report_endpoin
     }
     output = tmp_path / "summary"
     output.mkdir()
-    outputs = results._pooled_outputs(stages, output, 1)
+    outputs = results._pooled_outputs(stages, output)
     cohort = pd.read_parquet(outputs["pooled_cohort"]).set_index("normalized_sequence")
     assert not bool(cohort.loc[normalize_peptide_sequence(PARENT), "appended"])
     assert bool(cohort.loc[normalize_peptide_sequence(PARENT), "reference"])
@@ -249,18 +249,6 @@ def test_mass_groups_require_observed_intermediates_and_exclude_deamidation_reve
     assert grouped["AEK"] != grouped["AQK"]
     grouped = results.mass_groups(ends | {"AGGQK"}).set_index("normalized_sequence").group_id
     assert grouped["ANQK"] == grouped["AGGQK"] == grouped["AGGAGK"]
-    with pytest.raises(ValueError, match="normalized"):
-        results.mass_groups({"PEPTLDEK"})
-
-
-def test_mass_groups_preserve_components_across_workers_and_completion_order(monkeypatch):
-    monkeypatch.setattr(results, "MASS_GROUP_BATCH_SIZE_PEPTIDES", 2)
-    population = {"ANQK", "AGGQK", "AGGAGK", "ADK", "ANK", "AEK", "AQK", "PEPTIDEK"}
-    expected = results.mass_groups(population, 1)
-    pd.testing.assert_frame_equal(expected, results.mass_groups(population, 2))
-    edge_batches = results._edge_batches
-    monkeypatch.setattr(results, "_edge_batches", lambda *args: reversed(list(edge_batches(*args))))
-    pd.testing.assert_frame_equal(expected, results.mass_groups(population, 1))
 
 
 def test_an_only_group_excludes_reference_population_members():
@@ -297,7 +285,7 @@ def test_reinjection_group_source_precedence_is_population_specific(tmp_path):
     stages = {"crossfit_A_augmented": {"outputs": {"accepted": str(path)}}}
     output = tmp_path / "summary"
     output.mkdir()
-    outputs = results._reinjection_outputs(stages, output, 1)
+    outputs = results._reinjection_outputs(stages, output)
     rows = read_json(Path(outputs["reinjection_yields"]))["per_fold"]
     assert rows[0]["heldout_an_only_groups"] == 0
     assert rows[0]["all12_an_only_groups"] == 1
