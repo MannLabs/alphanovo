@@ -116,16 +116,17 @@ ALTERNATIVE_SCHEMA = pa.schema(
 
 def _fasta(path: Path, requested_ids: set[str] | None = None) -> tuple[dict[str, str], dict[str, list[str]]]:
     sequences, conflicts = {}, {}
-    for record in SeqIO.parse(path, "fasta"):
-        if requested_ids is not None and record.id not in requested_ids:
-            continue
-        sequence = str(record.seq)
-        if record.id in sequences and sequences[record.id] != sequence:
-            alternatives = conflicts.setdefault(record.id, [sequences[record.id]])
-            if sequence not in alternatives:
-                alternatives.append(sequence)
-        else:
-            sequences[record.id] = sequence
+    with Path(path).open() as handle:
+        for record in SeqIO.parse(handle, "fasta"):
+            if requested_ids is not None and record.id not in requested_ids:
+                continue
+            sequence = str(record.seq)
+            if record.id in sequences and sequences[record.id] != sequence:
+                alternatives = conflicts.setdefault(record.id, [sequences[record.id]])
+                if sequence not in alternatives:
+                    alternatives.append(sequence)
+            else:
+                sequences[record.id] = sequence
     return sequences, conflicts
 
 
