@@ -101,8 +101,8 @@ uv run python -m experiments.entrapment.intact prepare --species E_coli ...
 uv run python -m experiments.entrapment.intact submit --species E_coli ...
 ```
 
-`prepare` checks each prediction file against the hash in the panel receipt and writes the forms
-to `appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
+`prepare` reads the prediction files recorded in the panel receipt and writes the forms to
+`appended_forms.tsv`. `DIANN_KNOWN_UNIMOD` lists the modifications DIA-NN 2.3.2 recognises in a
 library without `unimod.obo` in its installation folder, found by loading a library containing each
 accession the panels' predictions use. Forms with any other modification are left out, and
 sequences left without a form are removed from the panel, together with their shuffle partner,
