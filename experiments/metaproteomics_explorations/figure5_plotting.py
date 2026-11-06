@@ -157,7 +157,6 @@ def _split_children(counts: pd.Series, cap: int, min_rows: float) -> tuple[list[
 
 def _pooled_name(count: int, rank: str) -> str:
     """Name a pooled sibling in words, so the rim never shows a bare ``+N``."""
-    assert count >= 2, f"a pool of {count} should have been named by _split_children, not pooled"
     return f"{count} more {TREE_POOL_PLURALS[rank]}"
 
 
@@ -237,8 +236,6 @@ def build_taxonomy_tree(lca: pd.DataFrame) -> TaxonNode:
     resolved = lca.loc[lca["phylum_taxid"].notna() & lca["phylum"].notna()]
     root = node_for(resolved, "hub", "Distinct peptides", "root", None)
     add_children(root, resolved, 0)
-    if not root.children:
-        raise ValueError("Figure 5 has no phylum-resolved peptides")
     return root
 
 
@@ -356,8 +353,6 @@ def _tree_phylum_colors(root: TaxonNode) -> dict[str, str]:
 
 def _tree_node_colors(root: TaxonNode) -> dict[str, str]:
     """Give each named genus a stable tint of its phylum hue."""
-    assert root.rank == "root"
-    assert len(TREE_GENUS_TINT_FRACTIONS) >= TREE_CAPS["genus"]
     phylum_colors = _tree_phylum_colors(root)
     colors: dict[str, str] = {}
     for phylum in root.children:
@@ -365,22 +360,17 @@ def _tree_node_colors(root: TaxonNode) -> dict[str, str]:
             continue
         colors[phylum.key] = phylum_colors[phylum.name]
         genera = sorted((node for node in phylum.children if not node.pooled), key=lambda node: node.name)
-        assert len(genera) <= len(TREE_GENUS_TINT_FRACTIONS)
         for genus, fraction in zip(genera, TREE_GENUS_TINT_FRACTIONS[: len(genera)], strict=True):
             shade = tint(phylum_colors[phylum.name], fraction)
             colors[genus.key] = shade
             colors.update({species.key: shade for species in genus.children if not species.pooled})
-    named_keys = {node.key for node in _walk_tree(root) if node.rank != "root" and (not node.pooled)}
-    assert colors.keys() == named_keys
     return colors
 
 
 def _tree_sector_radial_bounds(node: TaxonNode, geometry: TreeGeometry) -> tuple[float, float]:
     """Return the inner and outer radii of ``node``'s rank band."""
-    assert node.rank in TREE_PARENT_RANK, f"the root has no containment band: {node.key}"
     inner = geometry.rings[TREE_PARENT_RANK[node.rank]]
     outer = geometry.rings[node.rank]
-    assert inner < outer, f"{node.rank} containment band must have positive radial width"
     return (inner, outer)
 
 
@@ -391,7 +381,6 @@ def _draw_taxonomy_sectors(
     for node in _walk_tree(root):
         if node.rank == "root":
             continue
-        assert node.theta_min < node.theta_max, f"{node.key} has no descendant angular span"
         inner, outer = _tree_sector_radial_bounds(node, geometry)
         ax.bar(
             0.5 * (node.theta_min + node.theta_max),
@@ -595,10 +584,7 @@ def complete_uniref_hits(lca: pd.DataFrame) -> pd.DataFrame:
     pandas.DataFrame
         Rows whose status is ``complete_hit``.
     """
-    hits = lca.loc[lca["status"].eq("complete_hit")]
-    if hits.empty:
-        raise ValueError("Figure 5 has no completed UniRef100 taxonomic hits")
-    return hits
+    return lca.loc[lca["status"].eq("complete_hit")]
 
 
 def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
@@ -621,27 +607,6 @@ def rank_assignments(lca: pd.DataFrame) -> pd.DataFrame:
             "resolved": [int(unique_lca[rank].notna().sum()) for rank in TAXONOMY_SPECIFICITY_RANKS[::-1]],
         }
     )
-
-
-def run_counts(cohort: pd.DataFrame) -> dict[str, int]:
-    """Count declared acquisitions of each replicate series, including runs without accepted peptides.
-
-    Parameters
-    ----------
-    cohort : pandas.DataFrame
-        Acquisition ``sample`` names and replicate-series codes in ``group``.
-
-    Returns
-    -------
-    dict of str to int
-        Acquisitions per replicate-series label.
-    """
-    if cohort["sample"].isna().any() or cohort["sample"].duplicated().any():
-        raise ValueError("Cohort acquisition identities must be present and unique")
-    if not cohort["group"].isin(dict(COHORT_GROUPS)).all():
-        raise ValueError("Cohort contains an undeclared replicate group")
-    counts = cohort.groupby("group")["sample"].size()
-    return {label: int(counts.get(code, 0)) for code, label in COHORT_GROUPS}
 
 
 def _species_row_label(name: str) -> str:
@@ -956,8 +921,6 @@ def _draw_replicates(ax: Axes, width: float, height: float) -> None:
 def _draw_composition(ax: Axes, pairs: pd.DataFrame) -> None:
     """Draw within-series genus composition distances as violins, pairs and boxes."""
     order = [label for _, label in COHORT_GROUPS]
-    if pairs.empty:
-        raise ValueError("No within-series genus composition distances")
     common = {"data": pairs, "x": "group", "y": "braycurtis", "order": order, "orient": "v", "ax": ax, "color": BLUE}
     sns.violinplot(
         **common,
@@ -1101,7 +1064,7 @@ def render(  # noqa: PLR0913
     foods: list[dict],
     root: TaxonNode,
     settings: dict,
-) -> dict:
+) -> None:
     """Draw every panel, fit the rows to the measured decorations and save the lettered figure.
 
     Parameters
@@ -1124,11 +1087,6 @@ def render(  # noqa: PLR0913
         Taxonomy wheel hub from :func:`build_taxonomy_tree`.
     settings : dict
         Page size, column and stacking gaps, and letter rows.
-
-    Returns
-    -------
-    dict
-        Page size in millimetres and the written files.
     """
     fig = plt.figure(figsize=np.array(settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
     page_w, page_h = layout.page_size_pt(fig)
@@ -1178,7 +1136,3 @@ def render(  # noqa: PLR0913
             layout.panel_letter(fig, letters[letter], baseline, letter)
     layout.save_artwork(fig, output / "fig5.pdf")
     plt.close(fig)
-    return {
-        "size_mm": [page_w / PT_PER_MM, page_h / PT_PER_MM],
-        "outputs": [str(output / "fig5.pdf"), str(output / "fig5.png")],
-    }

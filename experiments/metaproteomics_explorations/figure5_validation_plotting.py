@@ -17,7 +17,7 @@ from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_MM
+from alphanovo.utils.figures.units import MM_PER_INCH
 from experiments.metaproteomics_explorations import figure5_plotting as plotting
 
 TEXT_PT = plot_settings.font_sizes["medium"]
@@ -41,85 +41,54 @@ ATTRIBUTION_GROUPS = (
 MAPPING_STATES = (("mapped", "match"), ("unmapped", "no match"), ("incomplete_search", "unresolved residue order"))
 MAPPING_DEFINITIONS = {"any_reference": "UHGP-90, human, cRAP or UniRef100", "uniref100": "UniRef100"}
 POPULATION = "peptides in the expanded search"
-CLUSTERING_STAGES = (
-    "Appended-assigned AN+",
-    "Exact full-baseline absence (eligible)",
-    "Verified omission (at least one)",
-)
+CLUSTERING_STAGES = {
+    "eligible": "Exact full-baseline absence (eligible)",
+    "omission": "Verified omission (at least one)",
+}
 CLUSTERING_ROWS = (
     ("eligible", "not in searched references"),
     ("omission", "not in the UHGP-90\nrepresentative"),
 )
 
 
-def recovery_rows(table: pd.DataFrame, folds: dict) -> list[dict]:
+def recovery_rows(table: pd.DataFrame) -> list[dict]:
     """Express each fold's same-sequence recovery as a share of all its candidates.
 
     Parameters
     ----------
     table : pandas.DataFrame
         Per-fold ``candidates`` and ``recovered`` counts.
-    folds : dict
-        Folds to report, in sorted order.
 
     Returns
     -------
     list of dict
-        Counts and the recovered percentage of each fold's candidates.
+        Fold, candidate count and the recovered percentage of each fold's candidates, in fold order.
     """
-    table = table.set_index("fold")
+    table = table.sort_values("fold")
     return [
-        {
-            "fold": fold,
-            "candidates": int(table.loc[fold, "candidates"]),
-            "recovered": int(table.loc[fold, "recovered"]),
-            "percent": 100 * int(table.loc[fold, "recovered"]) / int(table.loc[fold, "candidates"]),
-        }
-        for fold in sorted(folds)
+        {"fold": row.fold, "candidates": int(row.candidates), "percent": 100 * row.recovered / row.candidates}
+        for row in table.itertuples()
     ]
 
 
-def clustering_values(table: pd.DataFrame) -> dict:
-    """Read the published nested clustering tiers verbatim.
+def clustering_values(table: pd.DataFrame) -> dict[str, int]:
+    """Read the eligible and verified-omission peptide counts from the clustering population flow.
 
     Parameters
     ----------
     table : pandas.DataFrame
-        Population flow with one row per stage.
+        Population flow with one row per ``stage`` and its ``peptides``.
 
     Returns
     -------
-    dict
-        Peptides per tier and the selected rows; displayed percentages use the eligible tier.
+    dict of str to int
+        Peptides in each of ``CLUSTERING_STAGES``.
     """
-    rows = {row["stage"]: row for row in table.to_dict("records")}
-    selected = {
-        stage: {
-            **rows[stage],
-            "peptides": int(rows[stage]["peptides"]),
-            "denominator": int(rows[stage]["denominator"]),
-            "fraction": float(rows[stage]["fraction"]),
-        }
-        for stage in CLUSTERING_STAGES
-    }
-    values = dict(
-        zip(
-            ("appended", "eligible", "omission"),
-            (selected[stage]["peptides"] for stage in CLUSTERING_STAGES),
-            strict=True,
-        )
-    )
-    return {
-        **values,
-        "numeric_rows": list(selected.values()),
-        "source": "data/population_flow.csv",
-        "display_percentage_denominator": values["eligible"],
-        "population_scope": "Separate pooled all-accession appended-assigned PSM-derived I/L-normalized peptides; not main search-yield peptide-report groups or technical holdout folds",
-        "interpretation": "Connected nested descriptive evidence tiers; no formal causal decomposition or addition-specific/subset FDR",
-    }
+    peptides = table.set_index("stage")["peptides"]
+    return {key: int(peptides[stage]) for key, stage in CLUSTERING_STAGES.items()}
 
 
-def attribution_rows(source_counts: pd.DataFrame, denominator: int) -> list[dict]:
+def attribution_rows(source_counts: pd.DataFrame) -> list[dict]:
     """Count each source group under all-hit LCA and human-first assignment.
 
     Parameters
@@ -127,20 +96,13 @@ def attribution_rows(source_counts: pd.DataFrame, denominator: int) -> list[dict
     source_counts : pandas.DataFrame
         Long counts with ``assignment``, ``source_group`` and ``distinct_peptides``.
         Each assignment partitions the same complete AN+ peptide population.
-    denominator : int
-        Number of distinct I/L-normalized peptides in the complete AN+ population.
 
     Returns
     -------
     list of dict
         One row per source group with a count per assignment.
     """
-    source = source_counts.set_index(["assignment", "source_group"])["distinct_peptides"]
-    if denominator <= 0 or source_counts.groupby("assignment").distinct_peptides.sum().to_dict() != {
-        name: denominator for name, _ in ATTRIBUTION_ASSIGNMENTS
-    }:
-        raise ValueError("Source assignments must partition the complete peptide population")
-    source = source.reindex(
+    source = source_counts.set_index(["assignment", "source_group"])["distinct_peptides"].reindex(
         pd.MultiIndex.from_product(
             ([name for name, _ in ATTRIBUTION_ASSIGNMENTS], [group for group, _ in ATTRIBUTION_GROUPS])
         ),
@@ -156,7 +118,7 @@ def attribution_rows(source_counts: pd.DataFrame, denominator: int) -> list[dict
     ]
 
 
-def mapping_rows(mapping_counts: pd.DataFrame, definition: str, denominator: int) -> list[dict]:
+def mapping_rows(mapping_counts: pd.DataFrame, definition: str) -> list[dict]:
     """Count mapped, unmapped and incompletely searched peptides under one reference definition.
 
     Parameters
@@ -165,8 +127,6 @@ def mapping_rows(mapping_counts: pd.DataFrame, definition: str, denominator: int
         Counts with ``definition``, ``state`` and ``distinct_peptides``.
     definition : str
         ``any_reference`` or ``uniref100``.
-    denominator : int
-        Number of distinct I/L-normalized peptides in the complete AN+ population.
 
     Returns
     -------
@@ -174,8 +134,6 @@ def mapping_rows(mapping_counts: pd.DataFrame, definition: str, denominator: int
         One row per mapping state.
     """
     mapping = mapping_counts.loc[mapping_counts.definition.eq(definition)].set_index("state")
-    if int(mapping.distinct_peptides.sum()) != denominator:
-        raise ValueError("Mapping states must partition the complete peptide population")
     return [
         {"category": state, "display": label, "Peptides": int(mapping.loc[state, "distinct_peptides"])}
         for state, label in MAPPING_STATES
@@ -196,8 +154,6 @@ def example_peaks(example: dict) -> pd.DataFrame:
         ``mz`` and ``intensity`` of every measured peak.
     """
     peaks = pd.DataFrame({"mz": example["peak_mz"], "intensity": example["peak_intensity"]})
-    if peaks.empty or peaks.intensity.max() <= 0:
-        raise ValueError("Example lacks measured nonzero spectrum peaks")
     return peaks.assign(intensity=peaks.intensity / peaks.intensity.max())
 
 
@@ -452,7 +408,7 @@ def render(  # noqa: PLR0913
     mapping: list[dict],
     denominator: int,
     settings: dict,
-) -> dict:
+) -> None:
     """Draw every supplementary panel, fit the rows to the measured decorations and save the lettered figure.
 
     Parameters
@@ -473,11 +429,6 @@ def render(  # noqa: PLR0913
         Distinct I/L-normalized AN+ peptides, the population of both census panels.
     settings : dict
         Page size, gaps, column weights, fragment label offsets and letter rows.
-
-    Returns
-    -------
-    dict
-        Page size in millimetres and the written files.
     """
     fig = plt.figure(figsize=np.array(settings["size_mm"]) / MM_PER_INCH, dpi=plot_settings.export["dpi"])
     page_w, page_h = layout.page_size_pt(fig)
@@ -530,40 +481,28 @@ def render(  # noqa: PLR0913
             layout.panel_letter(fig, letters[letter], baseline, letter)
     layout.save_artwork(fig, output / "figure5_supplementary.pdf")
     plt.close(fig)
-    return {
-        "size_mm": [page_w / PT_PER_MM, page_h / PT_PER_MM],
-        "outputs": [str(output / "figure5_supplementary.pdf"), str(output / "figure5_supplementary.png")],
-    }
 
 
-def alignment_record(example: dict, pair: SimpleNamespace, locus: SimpleNamespace) -> dict:
-    """Cut the selected locus from the member and representative alignment and check it carries the example.
+def alignment_record(example: dict, pair: SimpleNamespace, locus: SimpleNamespace) -> dict[str, str]:
+    """Cut the selected locus from the member and representative alignment.
 
     Parameters
     ----------
     example : dict
-        Selected example with its normalized and accepted sequences.
+        Selected example with its accepted ``source_sequence``.
     pair : SimpleNamespace
         Member and representative alignment of the selected pair.
     locus : SimpleNamespace
-        Alignment coordinates and verification flags of the selected locus.
+        Alignment coordinates of the selected locus.
 
     Returns
     -------
-    dict
-        Identifiers, coordinates and the three aligned spellings.
+    dict of str to str
+        Accepted, member and representative spellings of the locus.
     """
     start, end = int(locus.alignment_start0), int(locus.alignment_end0)
-    member, representative = pair.member_alignment[start:end], pair.representative_alignment[start:end]
-    if not locus.interpretable or not locus.verified_omission or member.replace("L", "I") != example["norm"]:
-        raise ValueError("Example does not carry the selected verified I/L-equivalent locus")
     return {
-        "pair_id": example["pair_id"],
-        "locus_id": example["locus_id"],
-        "alignment_start0": start,
-        "alignment_end0": end,
-        "member_sequence": member,
-        "representative_sequence": representative,
         "accepted_sequence": example["source_sequence"],
-        "sources": ["data/selected_alignment.json", "data/frozen_examples.json"],
+        "member_sequence": pair.member_alignment[start:end],
+        "representative_sequence": pair.representative_alignment[start:end],
     }

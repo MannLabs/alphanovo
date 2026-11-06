@@ -171,18 +171,7 @@ def render(config: dict) -> None:
         Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
     """
     root = Path(config["output_root"])
-    rendering.render(
-        results_root=root / "reporting" / "summary",
-        taxonomy_root=root / "taxonomy",
-        reinjection_root=root / "validation" / "reinjection",
-        clustering_root=root / "validation" / "pooled",
-        example_data=root / "validation" / "pooled" / "summary" / "example_data.json",
-        cohort=root / "inputs" / "cohort.csv",
-        inputs_record=root / "inputs" / "COMPLETE.json",
-        output=root / "artwork",
-        family="all",
-        food_catalogue=root / "taxonomy" / "data" / "food_counts.csv",
-    )
+    rendering.render(root, root / "artwork")
 
 
 def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope: str | None = None) -> None:
