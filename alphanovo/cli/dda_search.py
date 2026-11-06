@@ -10,7 +10,6 @@ Experiments can also call the prepared-search worker directly.
 
 import csv
 import json
-import math
 import os
 import re
 import subprocess
@@ -73,24 +72,11 @@ def _read_workflow(path: Path) -> str:
 
 
 def _search_resources(config: DictConfig) -> tuple[int, int]:
-    parameters = config.workflow.stages.search
-    cpus = parameters.cpus_per_task
-    memory = parameters.mem_gb
+    memory_gb = config.workflow.stages.search.mem_gb
     ram_gb = config.msfragger.ram_gb
-    if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
-        raise ValueError("workflow.stages.search.cpus_per_task must be a positive integer")
-    if isinstance(memory, bool) or not isinstance(memory, (float, int)) or not math.isfinite(memory) or memory < 1:
-        raise ValueError("workflow.stages.search.mem_gb must provide at least one GB")
-    if isinstance(ram_gb, bool) or not isinstance(ram_gb, int) or ram_gb < 1 or ram_gb >= memory:
-        raise ValueError("msfragger.ram_gb must be a positive integer below workflow.stages.search.mem_gb")
-    if parameters.nodes != 1 or parameters.tasks_per_node != 1:
-        raise ValueError("DDA search runs as one CPU task on one node")
-    for key, value in parameters.items():
-        if key in {"gpus_per_node", "slurm_gpus_per_task", "slurm_gres"} and value not in {None, 0, ""}:
-            raise ValueError("DDA search requires CPU resources")
-    if parameters.timeout_min <= 0 or config.workflow.executor.slurm_max_num_timeout < 0:
-        raise ValueError("DDA search time limits are invalid")
-    return ram_gb, cpus
+    if ram_gb >= memory_gb:
+        raise ValueError("msfragger.ram_gb must be below workflow.stages.search.mem_gb")
+    return ram_gb, config.workflow.stages.search.cpus_per_task
 
 
 def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
@@ -111,19 +97,9 @@ def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
         resolved.paths[name] = str(Path(resolved.paths[name]).expanduser().resolve())
     for name in TOOL_PATHS:
         resolved.tools[name] = str(Path(resolved.tools[name]).expanduser().resolve())
-    required_files = [
-        *(Path(resolved.paths[name]) for name in INPUT_PATHS),
-        Path(resolved.tools.fragpipe),
-        Path(resolved.tools.java_home) / "bin" / "java",
-    ]
-    for path in required_files:
-        if not path.is_file():
-            raise FileNotFoundError(f"Required DDA search file is missing: {path}")
-    if Path(resolved.paths.output_dir).exists():
-        raise FileExistsError(f"Search output directory already exists: {resolved.paths.output_dir}")
+    search.require_files(("DDA search input", path) for path in _input_paths(resolved).values())
     _search_resources(resolved)
     _read_workflow(Path(resolved.paths.fragpipe_workflow))
-    read_fragpipe_manifest(Path(resolved.paths.fragpipe_manifest))
     return resolved
 
 
