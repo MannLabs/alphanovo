@@ -123,6 +123,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Choose data-processing approaches by measured runtime and memory at representative scale; resolve equivalent indexing choices without asking the user. Document helpers as well as public functions.
 - The pseudo-FDR filtering 300-line budget covers production code, including docstrings; tests and usage documentation are outside that count.
 - Pseudo-FDR filtering (`pseudo_fdr`) combines peptides accepted by the selected pooled or group cutoffs into one extended FASTA, using the existing reference-matching filters.
+- Leave FragPipe outputs and complete analysis records unchanged. Apply the 20-protein limit only when writing our CSV or TSV reports, including the primary protein. Preserve classification from complete assignments before shortening the lists. Readers must not truncate assignments or raise CSV field-size limits to accommodate unbounded protein lists.
+- Name file-writing and file-replacement functions for those operations. Use existing serialization methods instead of rebuilding writers.
 - For experiment inputs and artifacts, load configured paths directly and record
   those paths in configuration and artifact records. Do not add file-content
   hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link

@@ -58,6 +58,8 @@ Experiment code can prepare specialized candidate FASTAs and search populations,
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
 Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.
 
+FragPipe outputs remain unchanged. Source classification uses complete protein assignments, which are retained in the analysis records.
+
 ## Pseudo-FDR filtering
 
 `uv run python -m alphanovo.cli.pseudo_fdr --config /path/to/pseudo_fdr.yaml` filters existing AlphaNovo predictions using reference-search labels. Each prediction CSV is read once, and pooled and group calculations reuse the same peptide matches. Example configuration:
@@ -78,7 +80,7 @@ groups: {condition_a: [sample.a], condition_b: [sample.b]}
 
 Acquisition keys are the basenames in FragPipe's `Spectrum` column, including any dots. `source_file` must equal the prediction CSV value, and `spec_idx` must be the acquisition's actual scan number; no scan offsets are inferred. Predictions use the current `Alphabet` token IDs in `peptide_prediction`, with `score` and `beam_rank`; only rank zero contributes, once per acquisition and scan. Labels retain modifications through AlphaBase's MSFragger translator and use the existing mass-based peptide matching, including I/L equivalence. Conflicting labels for one scan raise an error.
 
-Supply reference-only Philosopher `psm.tsv` reports after the existing 1% filters; targets must also pass `Probability >= 0.99`. To run a search first, set `search` to a prepared DDA YAML with explicit reference target/decoy FASTA, FragPipe workflow and manifest paths. Its digestion and modification settings are used unchanged. The existing Submitit search stage runs the DDA worker followed by filtering. Its output directory must differ from the pseudo-FDR output directory; `psm_reports` names the reports it will produce.
+Supply reference-only Philosopher `psm.tsv` reports after the existing 1% filters. Labels must have `Is Decoy=false` and pass `Probability >= 0.99`. Calibration reads only spectrum identity, peptide, assigned modifications, probability and decoy status. To run a search first, set `search` to a prepared DDA YAML with explicit reference target/decoy FASTA, FragPipe workflow and manifest paths. Its digestion and modification settings are used unchanged. The existing Submitit search stage runs the DDA worker followed by filtering. Its output directory must differ from the pseudo-FDR output directory; `psm_reports` names the reports it will produce.
 
 The cutoff is the lowest score giving at least `1 - fdr` agreement on labelled spectra, accepting tied scores together with `score >= threshold`. Defaults are `fdr: 0.05` and `filtering: pooled`. The pooled calculation always runs; configured groups must partition acquisitions and are calculated separately. Set `filtering: group` to apply each group's own cutoff. Groups without labels or a valid cutoff accept nothing, with no pooled substitution. Omit `groups` for a pooled-only calculation.
 

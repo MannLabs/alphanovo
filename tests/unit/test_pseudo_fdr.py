@@ -62,10 +62,26 @@ def pseudo_fdr_config(tmp_path, alphabet):
     rows += [rows[0], ("run.a", 20, "", 0.98, "ref"), ("run.b", 1, "", 0.99, "ref"), ("run.c", 1, "", 1, "rev_ref")]
     pd.DataFrame(
         [
-            (f"{name}.{scan}.{scan}.2", "PEPTLDEM", mods, probability, protein, "ref" if name == "run.a" else "")
+            (
+                f"{name}.{scan}.{scan}.2",
+                "PEPTLDEM",
+                mods,
+                probability,
+                name == "run.c",
+                protein,
+                "ref" if name == "run.a" else "",
+            )
             for name, scan, mods, probability, protein in rows
         ],
-        columns=["Spectrum", "Peptide", "Assigned Modifications", "Probability", "Protein", "Mapped Proteins"],
+        columns=[
+            "Spectrum",
+            "Peptide",
+            "Assigned Modifications",
+            "Probability",
+            "Is Decoy",
+            "Protein",
+            "Mapped Proteins",
+        ],
     ).to_csv(report, sep="\t", index=False)
     config = OmegaConf.create(
         {
@@ -79,6 +95,16 @@ def pseudo_fdr_config(tmp_path, alphabet):
         }
     )
     return config, tmp_path / "pseudo_fdr.yaml"
+
+
+def test_labels_use_decoy_status_without_protein_annotations(pseudo_fdr_config, alphabet):
+    """Select accepted target labels independently of protein annotations."""
+    config, _ = pseudo_fdr_config
+    report = config.psm_reports[0]
+    frame = pd.read_csv(report, sep="\t", keep_default_na=False).drop(columns=["Protein", "Mapped Proteins"])
+    frame.to_csv(report, sep="\t", index=False)
+    labels = pseudo_fdr._read_labels(config.psm_reports, alphabet)
+    assert labels.groupby("raw_name").size().to_dict() == {"run.a": 19, "run.b": 1}
 
 
 @pytest.fixture
@@ -149,7 +175,9 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
     else:
         submit.assert_not_called()
         worker.assert_not_called()
-    assert reader.call_count == len({source.predictions for source in config.acquisitions.values()})
+    assert reader.call_count == len({source.predictions for source in config.acquisitions.values()}) + len(
+        config.psm_reports
+    )
     matcher.assert_called_once()
     assert len(matcher.call_args.args[1]) == 20
     accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")

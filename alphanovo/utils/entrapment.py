@@ -7,10 +7,11 @@ Its target proteins are the non-decoy accessions in ``Protein`` and
 protein is an appended ``a|`` entry, and to the reference otherwise.
 """
 
-import csv
 import math
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+
+import pandas as pd
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
 
@@ -82,8 +83,8 @@ def iter_accepted_psms(reports: Iterable[str | Path]) -> Iterator[tuple[dict[str
         :func:`passes_percolator_probability` and have a target protein.
     """
     for report in reports:
-        with Path(report).open(newline="") as stream:
-            for match in csv.DictReader(stream, delimiter="\t"):
+        for frame in pd.read_csv(report, sep="\t", dtype=str, keep_default_na=False, chunksize=10_000):
+            for match in frame.to_dict("records"):
                 accepted = passes_percolator_probability(match["Probability"])
                 targets = target_proteins(match)
                 if accepted and targets:

@@ -19,20 +19,23 @@ from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATION_ALIASES, no
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import canonicalize_predictions
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.entrapment import iter_accepted_psms
+from alphanovo.utils.entrapment import passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.metrics import MassRecallAtFDR
 
 
 def _read_labels(reports: list[str], alphabet: Alphabet) -> pd.DataFrame:
-    """Read distinct modified labels using the shared DDA acceptance rules.
+    """Read accepted target labels without loading protein annotations.
 
     Retain actual scan numbers and acquisition names containing dots; reject unsupported tokens.
     """
-    rows = []
-    for match, _ in iter_accepted_psms(reports):
-        rows.append((match["Spectrum"], match["Peptide"], match["Assigned Modifications"]))
-    labels = pd.DataFrame(rows, columns=["Spectrum", "Peptide", "Assigned Modifications"])
+    columns = ["Spectrum", "Peptide", "Assigned Modifications", "Probability", "Is Decoy"]
+    labels = pd.concat(
+        pd.read_csv(report, sep="\t", usecols=columns, keep_default_na=False, dtype={"Is Decoy": bool})
+        for report in reports
+    )
+    accepted = labels.Probability.map(passes_percolator_probability) & ~labels["Is Decoy"]
+    labels = labels[accepted].copy()
 
     spectrum = labels.Spectrum.str.rsplit(".", n=3)
     labels["raw_name"] = spectrum.str[0]
