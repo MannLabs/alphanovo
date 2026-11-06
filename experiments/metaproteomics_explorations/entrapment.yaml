@@ -1,15 +1,45 @@
 source_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261104
-output_root: /fs/pool/pool-mann-projects/Lebedev/entrapment/figure5_20261104/excluding_six_parents
-scratch_root: ${output_root}/scratch
+paths:
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/entrapment/figure5_20261104/shuffled
+scratch_root: ${paths.output_dir}/scratch
 excluded_targets: [ESDNFPFFER, INAEHSNIHK, QQQQQQQQQQII, QQQQQQQQQQQII, EQEEEERGR, IFDNDIYTK]
-prepared_controls: ${output_root}/recovery/entrapment_sets.json
-workers: 32
-slurm:
-  login_host: hpcl11
-  partition: p.hpcl10
-  qos: normal_mann
-resources:
-  prepare: {cpus: 32, memory_gb: 460, minutes: 1440}
-  search: {cpus: 128, memory_gb: 460, minutes: 1440}
-  analyze: {cpus: 16, memory_gb: 128, minutes: 1440}
-  render: {cpus: 2, memory_gb: 8, minutes: 30}
+workflow:
+  executor:
+    cluster: slurm
+    folder: ${paths.output_dir}/logs/submitit/%j
+    slurm_max_num_timeout: 0
+  stages:
+    prepare: &cpu
+      name: figure5-entrapment-prepare
+      slurm_partition: p.hpcl10
+      slurm_qos: normal_mann
+      nodes: 1
+      tasks_per_node: 1
+      cpus_per_task: 32
+      mem_gb: 460
+      timeout_min: 1440
+      slurm_additional_parameters: {threads-per-core: 2}
+      slurm_setup:
+        - >-
+          mkdir -p "${scratch_root}" "${paths.output_dir}/cache/uv"
+          "${paths.output_dir}/cache/matplotlib" "${paths.output_dir}/cache/numba"
+        - >-
+          export TMPDIR="${scratch_root}" UV_CACHE_DIR="${paths.output_dir}/cache/uv"
+          XDG_CACHE_HOME="${paths.output_dir}/cache" MPLCONFIGDIR="${paths.output_dir}/cache/matplotlib"
+          NUMBA_CACHE_DIR="${paths.output_dir}/cache/numba" PYTHONDONTWRITEBYTECODE=1 SLURM_CPU_BIND=none
+        - export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+    search:
+      <<: *cpu
+      name: figure5-entrapment-search
+      cpus_per_task: 128
+    analyze:
+      <<: *cpu
+      name: figure5-entrapment-analyze
+      cpus_per_task: 16
+      mem_gb: 128
+    render:
+      <<: *cpu
+      name: figure5-entrapment-render
+      cpus_per_task: 2
+      mem_gb: 8
+      timeout_min: 30

@@ -1,7 +1,6 @@
 import json
 from collections import Counter
 from pathlib import Path
-from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -9,10 +8,11 @@ from pyteomics import fasta
 
 from experiments.entrapment import build
 from experiments.entrapment.build import build_shuffled_pairs
-from experiments.metaproteomics_explorations.entrapment import estimate_populations, load_hits
+from experiments.entrapment.dda import load_accepted, sweep_rows
 from experiments.metaproteomics_explorations.entrapment_controls import (
-    AmbiguityScreen,
-    _ControlScreen,
+    _group_patterns,
+    _matching_patterns,
+    _unshufflable,
     prediction_universe,
     prepare_controls,
     validate_pairs,
@@ -33,8 +33,8 @@ from experiments.metaproteomics_explorations.entrapment_controls import (
     ],
 )
 def test_controls_exclude_complete_patterns_even_without_anchors(pattern, control, matches):
-    screen = AmbiguityScreen.from_patterns({pattern})
-    assert (control in screen.matches({control})) is matches
+    patterns = _group_patterns({pattern})
+    assert (control in _matching_patterns({control}, patterns)) is matches
 
 
 def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
@@ -51,23 +51,23 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
     assert scores == {"ACDEFGHIK": 0.99}
-    assert AmbiguityScreen.from_patterns(patterns).matches({"PEPTGAIDEK"}) == {"PEPTGAIDEK"}
+    assert _matching_patterns({"PEPTGAIDEK"}, _group_patterns(patterns)) == {"PEPTGAIDEK"}
 
 
 def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
     targets = ["ACDEFGHIK", "PEPTAGIDEK"]
 
     def accept(candidates):
-        return set(candidates.values()), {}
+        return {sequence for _, sequence in candidates}, {}
 
     first, _, _ = build_shuffled_pairs(targets, set(targets), accept)
     control = first[0][1]
     patterns = {control[:2] + "[" + control[2:4] + "]" + control[4:]}
-    screen = AmbiguityScreen.from_patterns(patterns)
+    patterns = _group_patterns(patterns)
 
     def reject_compatible(candidates):
-        sequences = set(candidates.values())
-        return sequences - screen.matches(sequences), {}
+        sequences = {sequence for _, sequence in candidates}
+        return sequences - _matching_patterns(sequences, patterns), {}
 
     pairs, iterations, dropped = build_shuffled_pairs(targets, set(targets), reject_compatible)
     assert pairs == build_shuffled_pairs(list(reversed(targets)), set(targets), reject_compatible)[0]
@@ -85,9 +85,9 @@ def test_missing_partner_cannot_shrink_frozen_candidates():
 
 @pytest.mark.parametrize("pattern", ["[ACDEFGHIK]", "[ACDEFGHI]K"])
 def test_fully_unresolved_proposal_prevents_false_control(pattern):
-    screen = AmbiguityScreen.from_patterns({pattern})
-    assert screen.unshufflable({"ACDEFGHIK", "PEPTAGIDEK"}) == {"ACDEFGHIK"}
-    assert not AmbiguityScreen.from_patterns({"ACDE[FG]HIK"}).unshufflable({"ACDEFGHIK"})
+    patterns = _group_patterns({pattern})
+    assert _unshufflable({"ACDEFGHIK", "PEPTAGIDEK"}, patterns) == {"ACDEFGHIK"}
+    assert not _unshufflable({"ACDEFGHIK"}, _group_patterns({"ACDE[FG]HIK"}))
 
 
 @pytest.fixture
@@ -112,11 +112,10 @@ def control_inputs(tmp_path):
     (source / "inputs" / "COMPLETE.json").write_text(json.dumps({"runs": [{"prediction": str(predictions)}]}))
     config = {
         "source_root": str(source),
-        "output_root": str(output),
+        "paths": {"output_dir": str(output)},
         "scratch_root": str(scratch),
         "excluded_targets": ["ESDNFPFFER", "INAEHSNIHK"],
-        "prepared_controls": None,
-        "workers": 1,
+        "workflow": {"stages": {"prepare": {"cpus_per_task": 1}}},
     }
     prepared = {
         "candidate_populations": {"pooled": {"targets": str(targets), "retention": str(source / "retention.json")}},
@@ -140,45 +139,42 @@ def test_only_explicit_exclusions_change_candidates_and_all_predictions_still_ex
     validate_pairs({"ACDEFGHIK"}, receipt["pairs"])
 
 
-def test_prepared_controls_require_the_complete_retained_population(control_inputs):
-    config, prepared = control_inputs
-    receipt = prepare_controls(config, prepared)
-    previous = Path(config["output_root"])
-    config["output_root"] = str(previous / "resumed")
-    (Path(config["output_root"]) / "inputs").mkdir(parents=True)
-    config["prepared_controls"] = str(previous / "entrapment_sets.json")
-    resumed = prepare_controls(config, prepared)
-    assert dict(resumed["pairs"]) == dict(receipt["pairs"])
-    assert list(fasta.read(resumed["inputs"]["targets"])) == [("a|alphanovo_1", "ACDEFGHIK")]
-    config["output_root"] = str(previous / "incomplete")
-    (Path(config["output_root"]) / "inputs").mkdir(parents=True)
-    receipt["pairs"] = []
-    incomplete = previous / "incomplete_pairs.json"
-    incomplete.write_text(json.dumps(receipt))
-    config["prepared_controls"] = str(incomplete)
-    with pytest.raises(ValueError, match="Every frozen candidate"):
-        prepare_controls(config, prepared)
+def test_retries_screen_only_new_controls_and_save_accepted_pairs(tmp_path):
+    checked = set()
+    checkpoint = tmp_path / "accepted_pairs.json"
+
+    def screen(candidates):
+        sequences = {sequence for _, sequence in candidates}
+        assert not sequences & checked
+        checked.update(sequences)
+        return {sequence for target, sequence in candidates if target == "ACDEFGHIK" or checkpoint.exists()}, {}
+
+    targets = {"ACDEFGHIK", "PEPTAGIDEK"}
+    pairs, _, missing = build_shuffled_pairs(sorted(targets), targets, screen, checkpoint)
+    assert not missing
+    saved = json.loads(checkpoint.read_text())
+    assert dict(saved["pairs"]) == dict(pairs)
+    assert saved["unpaired_targets"] == []
 
 
-def test_retries_screen_only_new_controls_and_save_accepted_pairs(tmp_path, monkeypatch):
-    filtering = Mock(wraps=build._filter_candidates)
-    monkeypatch.setattr(build, "_filter_candidates", filtering)
-    screen = _ControlScreen(
-        {"reference": "MPEPTIDEK"},
-        AmbiguityScreen.from_patterns({"PEPT[AG]IDEK"}),
-        {"ACDEFGHIK": 0.99, "PEPTAGIDEK": 0.99},
-        tmp_path,
-        1,
-    )
-    first = {"ACDEFGHIK": "GFEDCAHIK", "PEPTAGIDEK": "PEPTGAIDEK"}
-    assert screen(first)[0] == {"GFEDCAHIK"}
-    second = {"ACDEFGHIK": "GFEDCAHIK", "PEPTAGIDEK": "GATPEPIDEK"}
-    assert screen(second)[0] == {"GFEDCAHIK", "GATPEPIDEK"}
-    assert screen(second)[0] == {"GFEDCAHIK", "GATPEPIDEK"}
-    assert [call.args[0] for call in filtering.call_args_list] == [["GFEDCAHIK"], ["GATPEPIDEK"]]
-    checkpoint = json.loads((tmp_path / "accepted_pairs.json").read_text())
-    assert dict(checkpoint["pairs"]) == second
-    assert checkpoint["unpaired_targets"] == []
+def test_short_parent_exhaustion_finds_control_missed_by_random_draws(monkeypatch):
+    monkeypatch.setattr(build.random.Random, "sample", lambda self, sequence, size: list(sequence))
+    parent, control = "ACDEFGHIK", "GFEDCAHIK"
+    pairs, _, missing = build_shuffled_pairs([parent], {parent}, lambda candidates: ({control}, {}))
+    assert pairs == [(parent, control)]
+    assert missing == []
+
+
+def test_mass_equivalence_excludes_original_predictions_without_excluding_prior_trials(monkeypatch):
+    parent, first, second = "ACDEFGHIK", "GFEDCAHIK", "FGEDCAHIK"
+    draws = iter([first, second])
+    monkeypatch.setattr(build.random.Random, "sample", lambda self, sequence, size: list(next(draws, parent)[:-1]))
+    # Reject the first trial. It is mass-equivalent to the second, but was never a prediction.
+    pairs, _, missing = build_shuffled_pairs([parent], {parent}, lambda candidates: ({second}, {}))
+    assert pairs == [(parent, second)]
+    assert missing == []
+    pairs, _, _ = build_shuffled_pairs([parent], {parent, first}, lambda candidates: ({second}, {}))
+    assert pairs == []
 
 
 @pytest.mark.parametrize("control", ["GFEDCAHIK", "IHGFEDCAK"])
@@ -235,11 +231,12 @@ def hits(tmp_path):
     pd.DataFrame(rows, columns=["Spectrum", "Peptide", "Probability", "Protein", "Mapped Proteins"]).to_csv(
         path, sep="\t", index=False
     )
-    return load_hits(path, {"run1", "run2", "run3"})
+    return load_accepted(path, {"run1", "run2", "run3"})
 
 
 def test_counts_whole_peptides_once_and_keeps_probability_ties(panel, hits):
-    pooled, by_run = estimate_populations(panel, hits, 0.01, ["run1", "run2", "run3"], 30)
+    pooled = sweep_rows(panel, {0.01: hits}, max_length=30)
+    by_run = sweep_rows(panel, {0.01: hits}, max_length=30, runs=["run1", "run2", "run3"])
     before, after = pooled
     assert (before["N_T"], before["N_E"], before["N_E_without_T"], before["N_E_over_T"]) == (1, 2, 1, 0)
     assert before["combined"] == pytest.approx(400 / 3)

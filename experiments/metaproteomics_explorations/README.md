@@ -60,19 +60,23 @@ remaining candidate with a valid control. The pairing receipt records both the
 original candidate count and the explicit exclusions.
 
 Controls that already passed the fixed prediction and reference exclusions stay
-accepted during retries; only newly drawn controls are screened again. Each
+accepted during retries. Only newly drawn controls are screened again. Each
 screening pass saves accepted pairs and the remaining parents in scratch storage.
-`prepared_controls` can point to a completed pairing receipt; set it to `null`
-to construct controls from scratch. When recovering controls in a preceding
-job, pass its ID with `submit --after` so search preparation waits for completion.
+After random retries, short parents receive exhaustive permutation checks.
+Preparation constructs the full pairing from the original inputs without a
+separate recovery job or prepared-controls file.
 
 ```bash
+ssh -F /dev/null hpcl11
+cd /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/worktrees/pr305-fixes
 uv run python -m experiments.metaproteomics_explorations.entrapment submit \
   --config experiments/metaproteomics_explorations/entrapment.yaml
 ```
 
-The configuration selects the saved pooled search and a fresh output directory.
-Submission chains preparation, one search, analysis and rendering through hpcl11.
+The configuration selects the saved pooled search and a fresh `paths.output_dir`.
+The shared search executor chains preparation, one search, analysis and rendering
+on hpcl11. Use `submit --stage prepare` to generate and check inputs without
+submitting a search. Each stage's resources use the shared `workflow.stages` format.
 The saved FragPipe settings and pooled rescoring population are reused. Each
 candidate sits next to its control in the FASTA, followed by their reversed
 search decoys; entrapment controls are ordinary search targets.

@@ -2,27 +2,24 @@
 
 Every original prediction, at every score and beam, excludes its literal
 sequence, mass-equivalent alternatives and complete ambiguity patterns from
-the controls. Patterns without a usable seed are checked by their residue
-composition and resolved positions instead of being skipped.
+the controls. Every bag pattern is checked by its residue composition and
+resolved positions, including patterns without a usable anchor.
 """
 
 import shutil
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
 from pathlib import Path
 
-import pandas as pd
 from loguru import logger
 from pyteomics import fasta
 
 from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.constants.search import DECOY_PREFIX
-from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern, parse_pattern
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import build
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
-from experiments.metaproteomics_explorations.prepared_bag_mapping import PreparedBagIndex
 
 
 def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
@@ -36,98 +33,32 @@ def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
     return offset == len(sequence)
 
 
-@dataclass
-class AmbiguityScreen:
-    """Match complete control sequences against all proposed ambiguity patterns.
+def _group_patterns(patterns: set[str]) -> dict[str, list[list[str | Counter]]]:
+    """Group complete patterns by composition, which every matching sequence must share."""
+    grouped = defaultdict(list)
+    for original in sorted(patterns):
+        pattern = normalize_peptide_sequence(original)
+        sequence = pattern.replace("[", "").replace("]", "")
+        grouped["".join(sorted(sequence))].append(parse_pattern(pattern))
+    return dict(grouped)
 
-    Parameters
-    ----------
-    index : PreparedBagIndex
-        Shared matcher for patterns with a usable anchor.
-    lengths : dict of int to int
-        Full sequence length for each indexed pattern.
-    unseeded : dict
-        Remaining parsed patterns, indexed by normalized residue composition.
-    """
 
-    index: PreparedBagIndex
-    lengths: dict[int, int]
-    unseeded: dict[str, list[list[str | Counter]]]
+def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
+    return {
+        sequence
+        for sequence in sequences
+        if any(_whole_pattern_match(elements, sequence) for elements in patterns.get("".join(sorted(sequence)), ()))
+    }
 
-    @classmethod
-    def from_patterns(cls, patterns: set[str]) -> "AmbiguityScreen":
-        """Compile all patterns, retaining checks for those without usable anchors.
 
-        Parameters
-        ----------
-        patterns : set of str
-            Bag representations from the complete unselected predictions.
-
-        Returns
-        -------
-        AmbiguityScreen
-            Reusable complete-sequence matcher.
-        """
-        indexed = []
-        lengths = {}
-        unseeded = defaultdict(list)
-        for pattern_id, original in enumerate(sorted(patterns)):
-            pattern = normalize_peptide_sequence(original)
-            elements = parse_pattern(pattern)
-            sequence = pattern.replace("[", "").replace("]", "")
-            if is_searchable_pattern(pattern):
-                indexed.append((pattern_id, pattern))
-                lengths[pattern_id] = len(sequence)
-            else:
-                unseeded["".join(sorted(sequence))].append(elements)
-        return cls(PreparedBagIndex.build(indexed), lengths, dict(unseeded))
-
-    def matches(self, sequences: set[str]) -> set[str]:
-        """Return controls compatible with any complete proposed pattern.
-
-        Parameters
-        ----------
-        sequences : set of str
-            I/L-normalized shuffled sequences.
-
-        Returns
-        -------
-        set of str
-            Controls to reject, including matches to patterns lacking anchors.
-        """
-        rejected = set()
-        for pattern_id, sequence in self.index.iter_hits({sequence: sequence for sequence in sorted(sequences)}):
-            if self.lengths[pattern_id] == len(sequence):
-                rejected.add(sequence)
-        for sequence in sequences - rejected:
-            patterns = self.unseeded.get("".join(sorted(sequence)), ())
-            if any(_whole_pattern_match(elements, sequence) for elements in patterns):
-                rejected.add(sequence)
-        return rejected
-
-    def unshufflable(self, targets: set[str]) -> set[str]:
-        """Find parents whose proposed bags permit every possible shuffle.
-
-        Parameters
-        ----------
-        targets : set of str
-            I/L-normalized parents with a fixed C-terminal residue.
-
-        Returns
-        -------
-        set of str
-            Parents explained by a completely unordered pattern, or an
-            unordered prefix followed only by the fixed C-terminal residue.
-        """
-        blocked = set()
-        for target in targets:
-            for elements in self.unseeded.get("".join(sorted(target)), ()):
-                whole_bag = len(elements) == 1 and isinstance(elements[0], Counter)
-                fixed_tail = len(elements) == 2 and isinstance(elements[0], Counter) and elements[1] == target[-1]
-                if whole_bag or fixed_tail:
-                    blocked.add(target)
-                    break
-        return blocked
+def _unshufflable(targets: set[str], patterns: dict) -> set[str]:
+    return {
+        target
+        for target in targets
+        for elements in patterns.get("".join(sorted(target)), ())
+        if (len(elements) == 1 and isinstance(elements[0], Counter))
+        or (len(elements) == 2 and isinstance(elements[0], Counter) and elements[1] == target[-1])
+    }
 
 
 def prediction_universe(runs: list[dict], targets: set[str]) -> tuple[set[str], set[str], dict[str, float]]:
@@ -149,69 +80,19 @@ def prediction_universe(runs: list[dict], targets: set[str]) -> tuple[set[str], 
     patterns: set[str] = set()
     scores: dict[str, float] = {}
     columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_SCORE]
-    for run in runs:
-        logger.info("Reading all predictions from {}", run["prediction"])
-        for frame in pd.read_csv(run["prediction"], usecols=columns, chunksize=100_000):
-            normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna().astype(str).str.strip().str.upper()
-            normalized = normalized.map(normalize_peptide_sequence)
-            sequences.update(normalized)
-            bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
-            patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
-            selected = normalized[normalized.isin(targets)]
-            best = (
-                frame.loc[selected.index].assign(sequence=selected).groupby("sequence")[PREDICTION_COLUMN_SCORE].max()
-            )
-            for sequence, score in best.items():
-                scores[sequence] = max(scores.get(sequence, float("-inf")), float(score))
+    for frame in build._prediction_frames([Path(run["prediction"]) for run in runs], columns):
+        normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
+        sequences.update(normalized.dropna())
+        bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
+        patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
+        selected = frame.loc[normalized.isin(targets)]
+        for sequence, score in (
+            selected.groupby(PREDICTION_COLUMN_PEPTIDE_UNMODIFIED)[PREDICTION_COLUMN_SCORE].max().items()
+        ):
+            scores[sequence] = max(scores.get(sequence, float("-inf")), float(score))
     if targets - scores.keys():
         raise ValueError("Frozen candidates lack scores in the original predictions")
     return sequences, patterns, scores
-
-
-@dataclass
-class _ControlScreen:
-    reference: dict[str, str]
-    ambiguity: AmbiguityScreen
-    scores: dict[str, float]
-    directory: Path
-    workers: int
-    accepted: dict[str, str] = field(default_factory=dict)
-
-    def __call__(self, candidates: dict[str, str]) -> tuple[set[str], dict[str, object]]:
-        unchecked = {
-            target: sequence for target, sequence in candidates.items() if self.accepted.get(target) != sequence
-        }
-        rejected = self.ambiguity.matches(set(unchecked.values()))
-        remaining = {target: sequence for target, sequence in unchecked.items() if sequence not in rejected}
-        logger.info("Rejected {} controls matching proposed ambiguity patterns", len(rejected))
-        record = {
-            "new_candidates": len(unchecked),
-            "previously_accepted": len(candidates) - len(unchecked),
-            "ambiguity_matches": sorted(rejected),
-        }
-        if remaining:
-            logger.info("Screening {} new controls against the reference", len(remaining))
-            result = build._filter_candidates(
-                list(remaining.values()),
-                [self.scores[target] for target in remaining],
-                self.reference,
-                self.directory / "shuffle_candidates.csv",
-                workers=self.workers,
-            )
-            novel = set(result.novel_peptides)
-            self.accepted.update({target: sequence for target, sequence in remaining.items() if sequence in novel})
-            record.update(build._result_receipt(result))
-        checkpoint = self.directory / "accepted_pairs.json"
-        temporary = checkpoint.with_suffix(".json.tmp")
-        write_json(
-            temporary,
-            {
-                "pairs": sorted(self.accepted.items()),
-                "unpaired_targets": sorted(self.scores.keys() - self.accepted.keys()),
-            },
-        )
-        temporary.replace(checkpoint)
-        return {sequence for target, sequence in candidates.items() if self.accepted.get(target) == sequence}, record
 
 
 def validate_pairs(targets: set[str], pairs: list[tuple[str, str]]) -> None:
@@ -253,7 +134,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     dict
         Complete pairing and screening receipt.
     """
-    root = Path(config["output_root"])
+    root = Path(config["paths"]["output_dir"])
     source = Path(config["source_root"])
     original = prepared["candidate_populations"]["pooled"]
     records = list(fasta.read(original["targets"]))
@@ -272,20 +153,11 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
             ((header, sequence) for header, sequence in records if normalize_peptide_sequence(sequence) in targets),
             output=handle,
         )
-    if config["prepared_controls"] is not None:
-        receipt = read_json(Path(config["prepared_controls"]))
-        validate_pairs(targets, receipt["pairs"])
-        if set(receipt["excluded_targets"]) != excluded or receipt["inputs"]["source_targets"] != original["targets"]:
-            raise ValueError("Prepared controls do not describe the configured source and exclusions")
-        receipt["inputs"]["targets"] = str(target_path)
-        receipt["prepared_controls"] = config["prepared_controls"]
-        write_json(root / "entrapment_sets.json", receipt)
-        return receipt
     runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
     universe, patterns, scores = prediction_universe(runs, targets)
-    ambiguity = AmbiguityScreen.from_patterns(patterns)
+    ambiguity = _group_patterns(patterns)
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
-    blocked = ambiguity.unshufflable(targets)
+    blocked = _unshufflable(targets, ambiguity)
     if blocked:
         write_json(
             root / "shuffle_construction.json",
@@ -296,8 +168,25 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         )
         raise ValueError(f"{len(blocked)} frozen candidates cannot have a control outside all proposed bags")
     reference = extend_fasta.load_reference_fasta([Path(prepared["common_reference"])])
-    screen = _ControlScreen(reference, ambiguity, scores, Path(config["scratch_root"]), config["workers"])
-    pairs, iterations, dropped = build.build_shuffled_pairs(sorted(targets), universe, screen)
+
+    def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict]:
+        rejected = _matching_patterns({sequence for _, sequence in candidates}, ambiguity)
+        remaining = [(target, sequence) for target, sequence in candidates if sequence not in rejected]
+        record = {"ambiguity_rejected": len(rejected)}
+        if not remaining:
+            return set(), record
+        result = build._filter_candidates(
+            [sequence for _, sequence in remaining],
+            [scores[target] for target, _ in remaining],
+            reference,
+            Path(config["scratch_root"]) / "shuffle_candidates.csv",
+            workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
+        )
+        return set(result.novel_peptides), {**record, **build._result_receipt(result)}
+
+    pairs, iterations, dropped = build.build_shuffled_pairs(
+        sorted(targets), universe, screen, Path(config["scratch_root"]) / "accepted_pairs.json"
+    )
     write_json(root / "shuffle_construction.json", {"iterations": iterations, "unpaired_targets": dropped})
     validate_pairs(targets, pairs)
     receipt = {

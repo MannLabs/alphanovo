@@ -40,7 +40,7 @@ import typer
 from loguru import logger
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY
-from alphanovo.utils.entrapment import passes_percolator_probability
+from alphanovo.utils.entrapment import passes_percolator_probability, target_proteins
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
@@ -209,42 +209,70 @@ def _sweep_psm(run_dir: Path, level: float) -> Path:
     return run_dir / "sweep" / f"fdr_{level:g}" / "psm.tsv"
 
 
-def load_accepted(psm_path: Path) -> pd.DataFrame:
-    """Accepted PSM rows on appended or entrapment entries only, with normalized peptides.
+def load_accepted(psm_path: Path, runs: set[str] | None = None) -> pd.DataFrame:
+    """Read appended/control PSMs, excluding search decoys and reference assignments.
 
-    Razor and mapped proteins are joined the way the DIA reports list protein identifiers.
+    Parameters
+    ----------
+    psm_path : pathlib.Path
+        Philosopher PSM report after threshold filtering.
+    runs : set of str, optional
+        Expected acquisition names. When supplied, extract and validate them
+        from Spectrum identifiers for per-acquisition counts.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Accepted rows with normalized peptides and optional acquisition names.
     """
-    frame = pd.read_csv(psm_path, sep="\t", usecols=PSM_COLUMNS, dtype={"Mapped Proteins": str})
-    mapped = frame["Mapped Proteins"].fillna("").str.replace(", ", ";", regex=False)
-    protein_ids = frame["Protein"].str.cat(mapped, sep=";").str.strip(";")
-    return flag_entrapment_hits(frame, protein_ids, frame["Peptide"], MIN_LENGTH)
+    columns = [*PSM_COLUMNS, "Spectrum"] if runs is not None else PSM_COLUMNS
+    frame = pd.read_csv(psm_path, sep="\t", usecols=columns, keep_default_na=False)
+    proteins = frame[["Protein", "Mapped Proteins"]].apply(lambda row: target_proteins(row.to_dict()), axis=1)
+    frame = frame.loc[proteins.map(bool)].copy()
+    if runs is not None:
+        frame["run"] = frame["Spectrum"].str.rsplit(".", n=3).str[0]
+        if set(frame["run"]) - runs:
+            raise ValueError(f"Unexpected acquisitions in {psm_path}")
+    return flag_entrapment_hits(frame, proteins.loc[frame.index].map(";".join), frame["Peptide"], MIN_LENGTH)
 
 
-def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame], max_length: int | None) -> list[dict]:
+def sweep_rows(
+    receipt: dict,
+    accepted_by_level: dict[float, pd.DataFrame],
+    max_length: int | None,
+    runs: list[str] | None = None,
+) -> list[dict]:
     """Evaluate every estimator at every FDR level and evidence filter for one panel.
 
     Panel members longer than ``max_length``, the search's digest bound, cannot be identified
     whole and are not counted. The paired estimator ranks by the best Percolator
-    probability of each peptide, the DDA counterpart of ranking by PEP.
+    probability of each peptide, the DDA counterpart of ranking by PEP. If ``runs`` is
+    supplied, count each acquisition separately using the pooled-filtered rows, including
+    empty runs.
     """
     target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH, max_length)
     pairs = panel_pairs(receipt, MIN_LENGTH, max_length)
     rows = []
     for level, accepted in sorted(accepted_by_level.items()):
-        for evidence_filter, subset in (
-            ("none", accepted),
-            ("accept_list", accepted[accepted["Probability"].map(passes_percolator_probability).astype(bool)]),
-        ):
-            rows.append(
-                {
-                    "target": receipt["target"],
-                    "donor": receipt["entrap"],
-                    "arm": "shuffled" if pairs is not None else "foreign",
-                    "evidence_filter": evidence_filter,
-                    "fdr_level": level,
-                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True),
-                }
-            )
+        populations = [(None, accepted)] if runs is None else [(run, accepted.loc[accepted.run == run]) for run in runs]
+        for run, population in populations:
+            for evidence_filter, subset in (
+                ("none", population),
+                ("accept_list", population[population["Probability"].map(passes_percolator_probability).astype(bool)]),
+            ):
+                rows.append(
+                    {
+                        **({"run": run} if run is not None else {}),
+                        "target": receipt["target"],
+                        "donor": receipt["entrap"],
+                        "arm": "shuffled" if pairs is not None else "foreign",
+                        "evidence_filter": evidence_filter,
+                        "fdr_level": level,
+                        **estimate_panel(
+                            subset, target_panel, entrap_panel, pairs, "Probability", higher_is_better=True
+                        ),
+                    }
+                )
     return rows
 
 
