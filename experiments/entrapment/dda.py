@@ -39,8 +39,8 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.figures import layout
 from alphanovo.utils.entrapment import ACCEPT_PROBABILITY
+from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
