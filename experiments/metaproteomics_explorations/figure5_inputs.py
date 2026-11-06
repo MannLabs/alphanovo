@@ -19,12 +19,9 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_SCORE,
 )
-from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
-GROUPS = {"Technical": 12, "Workflow": 15, "Intra": 11, "Inter": 10}
 CANDIDATE_SCOPES = ("pooled", "A", "B", "C", "all12")
-RETENTION = "retain a normalized sequence only when no eligible discovery prediction is excluded by the configured extend_fasta filters; preserve all ambiguity patterns, literal forms and acquisition assignments"
 PREDICTION_COLUMNS = frozenset(
     {
         PREDICTION_COLUMN_BAGS,
@@ -67,37 +64,8 @@ def write_json(path: Path, value: dict) -> None:
         handle.write("\n")
 
 
-def _path(value: str, parent: Path, *, directory: bool = False) -> str:
-    path = Path(value).expanduser()
-    path = (parent / path).resolve() if not path.is_absolute() else path.resolve()
-    if not (path.is_dir() if directory else path.is_file()):
-        raise ValueError(f"Required input {'directory' if directory else 'file'} is missing: {path}")
-    return str(path)
-
-
-def _resolve_paths(value: dict, parent: Path) -> None:
-    groups = {
-        "references": ("microbial", "human", "contaminant", "uhgp100", "uniref100"),
-        "taxonomy": ("nodes", "names", "merged", "deleted"),
-        "linkage": ("uhgp90", "uhgp100"),
-        "search": ("workflow",),
-        "tools": ("fragpipe",),
-    }
-    for group, names in groups.items():
-        for name in names:
-            value[group][name] = _path(value[group][name], parent)
-
-    for name in ("cohort", "food_catalogue"):
-        value[name] = _path(value[name], parent)
-    for name in ("tools_folder", "java_home"):
-        value["tools"][name] = _path(value["tools"][name], parent, directory=True)
-    for name in ("output_root", "scratch_root"):
-        supplied = Path(value[name]).expanduser()
-        value[name] = str((parent / supplied).resolve() if not supplied.is_absolute() else supplied.resolve())
-
-
 def load_config(path: Path) -> dict:
-    """Resolve explicit raw-input paths relative to a Figure 5 YAML file.
+    """Read a Figure 5 YAML file.
 
     Parameters
     ----------
@@ -107,75 +75,15 @@ def load_config(path: Path) -> dict:
     Returns
     -------
     dict
-        Resolved configuration. Missing settings fail before artifact creation.
+        Configuration with interpolations resolved and its own path under ``configuration``.
     """
-    path = path.resolve(strict=True)
     value = OmegaConf.to_container(OmegaConf.load(path), resolve=True, throw_on_missing=True)
-    if not isinstance(value, dict):
-        raise TypeError("Figure 5 configuration must be a mapping")
-
-    _resolve_paths(value, path.parent)
-    if (
-        value["search"]["experiment"] in {"", ".", ".."}
-        or Path(value["search"]["experiment"]).name != value["search"]["experiment"]
-    ):
-        raise ValueError("Search experiment must be one relative directory name")
-
-    validate_resources(value["resources"])
-    value["configuration"] = str(path)
+    value["configuration"] = str(path.resolve())
     return value
 
 
-def validate_resources(resources: dict) -> None:
-    """Check that the configured workers fit the allocated CPUs and memory.
-
-    Parameters
-    ----------
-    resources : dict
-        ``cpus``, ``memory_gb``, ``workers``, ``ram_gb``, ``timeout_minutes`` and ``native_threads``.
-
-    Raises
-    ------
-    ValueError
-        If a value is not a positive integer, workers exceed CPUs, or the FragPipe heap
-        leaves no memory for Python workers.
-    """
-    for name in (
-        "cpus",
-        "memory_gb",
-        "workers",
-        "ram_gb",
-        "timeout_minutes",
-        "native_threads",
-    ):
-        if type(resources[name]) is not int or resources[name] < 1:
-            raise ValueError(f"resources.{name} must be a positive integer")
-
-    if resources["workers"] > resources["cpus"]:
-        raise ValueError("Worker count exceeds allocated CPUs")
-    if resources["ram_gb"] >= resources["memory_gb"]:
-        raise ValueError("FragPipe heap must leave memory for Python workers")
-
-
-def _cohort_row(row: dict, parent: Path) -> None:
-    sample = row["sample"]
-    if not sample or Path(sample).name != sample or sample in {".", ".."}:
-        raise ValueError("Sample identifiers must be unique file stems")
-
-    row["run"] = sample
-    row["prediction_csv"] = _path(row["prediction_csv"], parent)
-    row["mzml"] = _path(row["mzml"], parent)
-    if Path(row["mzml"]).stem != sample:
-        raise ValueError(f"Acquisition stem differs from its declared sample: {sample}")
-
-    if row["group"] == "Technical":
-        row["injection"] = int(row["injection"])
-    elif row["injection"]:
-        raise ValueError("Only technical acquisitions have injection numbers")
-
-
 def read_cohort(path: Path) -> list[dict]:
-    """Read acquisition paths and check the twelve-injection split.
+    """Read acquisition paths and technical injection numbers.
 
     The CSV columns are ``sample,group,injection,prediction_csv,mzml``. Technical
     injection numbers identify the fixed folds; other groups leave injection blank.
@@ -183,7 +91,7 @@ def read_cohort(path: Path) -> list[dict]:
     Parameters
     ----------
     path : Path
-        Cohort CSV; relative file paths resolve against its directory.
+        Cohort CSV.
 
     Returns
     -------
@@ -191,26 +99,11 @@ def read_cohort(path: Path) -> list[dict]:
         One record per acquisition, sorted by sample, with ``run`` set to the sample.
     """
     with path.open(newline="") as handle:
-        reader = csv.DictReader(handle)
-        required = {"sample", "group", "injection", "prediction_csv", "mzml"}
-        if reader.fieldnames is None or set(reader.fieldnames) != required:
-            raise ValueError(f"Cohort requires exactly these columns: {sorted(required)}")
-        rows = list(reader)
-
-    if len(rows) != sum(GROUPS.values()) or len({row["sample"] for row in rows}) != len(rows):
-        raise ValueError("Require the complete, unique 48-acquisition cohort")
-    if {group: sum(row["group"] == group for row in rows) for group in GROUPS} != GROUPS:
-        raise ValueError("Cohort group populations differ from the Figure 5 design")
-    if {row["group"] for row in rows} != set(GROUPS):
-        raise ValueError("Cohort contains an unknown group")
-
+        rows = list(csv.DictReader(handle))
     for row in rows:
-        _cohort_row(row, path.parent)
-
-    technical = [row for row in rows if row["group"] == "Technical"]
-    if len(technical) != 12 or {row["injection"] for row in technical} != set(range(1, 13)):
-        raise ValueError("Require twelve unique technical injections numbered 1..12")
-
+        row["run"] = row["sample"]
+        if row["group"] == "Technical":
+            row["injection"] = int(row["injection"])
     return sorted(rows, key=lambda row: row["sample"])
 
 
@@ -301,12 +194,7 @@ def extract_observations(row: dict, selection: dict, fold: str = "physical") -> 
         Eligible predictions with sequence, normalized sequence, resolved-position
         count, spectrum and acquisition columns.
     """
-    path = Path(row["prediction"])
-    frame = pd.read_csv(path)
-    missing = PREDICTION_COLUMNS - set(frame.columns)
-    if missing:
-        raise ValueError(f"{path}: missing analysis prediction columns: {sorted(missing)}")
-
+    frame = pd.read_csv(Path(row["prediction"]))
     frame["prediction_row"] = frame.index
     normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).map(normalize_peptide_sequence)
     resolved = (
@@ -373,14 +261,11 @@ def prepare_inputs(config: dict) -> Path:
     )
 
     value = {
-        "status": "complete",
         "sources": sources,
         "runs": rows,
         "folds": cohort_folds(rows, config["folds"]),
         "selection": config["selection"],
         "discovery": config["discovery"],
-        "acceptance": REPORTED_PSM_ACCEPTANCE,
-        "retention": RETENTION,
         "searches": search_populations(rows, config["folds"]),
     }
 
@@ -508,13 +393,10 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     write_json(destination / "COMPLETE.json", {"searches": prepared_rows, "common_reference": common_reference})
 
     record = {
-        "status": "complete",
-        "catalog": str(root / "inputs" / "COMPLETE.json"),
         "raw_inputs": str(root / "inputs" / "COMPLETE.json"),
         "common_reference": common_reference,
         "searches": prepared_rows,
         "candidate_populations": candidates,
-        "acceptance": REPORTED_PSM_ACCEPTANCE,
         "selection": config["selection"],
     }
 
