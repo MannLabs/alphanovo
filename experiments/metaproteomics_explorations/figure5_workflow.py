@@ -13,7 +13,6 @@ Run from the repository root::
 job wait for earlier jobs to succeed, so the stages can be chained in one go.
 """
 
-import os
 import shlex
 import subprocess
 from enum import StrEnum
@@ -48,31 +47,6 @@ class Stage(StrEnum):
     TAXONOMY = "taxonomy"
     VALIDATION = "validation"
     RENDER = "render"
-
-
-def allocation(config: dict) -> None:
-    """Check that the requested CPUs and memory fit the current SLURM job.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-
-    Raises
-    ------
-    ValueError
-        If no SLURM job is active or the configured resources exceed it.
-    """
-    if not os.environ.get("SLURM_JOB_ID"):
-        raise ValueError("Run scientific stages inside SLURM; use the submit command from a login node")
-    resources = config["resources"]
-    cpus = len(os.sched_getaffinity(0))
-    if resources["cpus"] > cpus:
-        raise ValueError(f"Configured CPUs exceed this task's affinity ({cpus})")
-    memory = os.environ.get("SLURM_MEM_PER_NODE")
-    if memory is not None and resources["memory_gb"] * 1024 > int(memory):
-        raise ValueError("Configured memory exceeds this SLURM allocation")
-    inputs.validate_resources(resources)
 
 
 def _raw(config: dict) -> dict:
@@ -214,8 +188,6 @@ def render(config: dict) -> None:
 def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope: str | None = None) -> None:
     """Run the selected processing steps in the current allocation.
 
-    Rendering alone runs without a SLURM allocation or scratch directory.
-
     Parameters
     ----------
     config : dict
@@ -227,14 +199,6 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
     scope : str or None, optional
         Single discovery set for ``Stage.CANDIDATES``.
     """
-    if search_name is not None and stage != Stage.SEARCH:
-        raise ValueError("--search-name is valid only for --stage search")
-    if scope is not None and stage != Stage.CANDIDATES:
-        raise ValueError("--scope is valid only for --stage candidates")
-    if stage == Stage.RENDER:
-        render(config)
-        return
-    allocation(config)
     functions = {
         Stage.INPUTS: prepare_inputs,
         Stage.CANDIDATES: candidates,
@@ -281,17 +245,6 @@ def run_cli(  # noqa: PLR0913
         prepared = inputs.read_json(Path(configuration["output_root"]) / "PREPARED.json")
         search_name = prepared["searches"][search_index]["name"]
     execute(configuration, stage, search_name=search_name, scope=scope)
-
-
-@app.command("check")
-def check_cli(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> None:
-    """Check configured input paths, acquisition splits and requested resources."""
-    configuration = inputs.load_config(config)
-    populations = inputs.search_populations(inputs.read_cohort(Path(configuration["cohort"])), configuration["folds"])
-    for population in populations:
-        typer.echo(
-            f"{population['name']}: {len(population['run_stems'])} acquisitions; candidates={population['candidates']}"
-        )
 
 
 @app.command("submit")
