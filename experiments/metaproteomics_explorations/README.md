@@ -12,14 +12,13 @@ prediction CSVs and mzML files. Searches run stock FragPipe through the
 [shared DDA workflow](../../docs/dda_search_workflow.md) with the settings in
 `config/dda_search.yaml`. [AGENTS.md](AGENTS.md) records the counting rules.
 
-From the repository root, check the inputs and then submit the stages. Each `submit` prints the
+From the repository root, submit the stages. Each `submit` prints the
 SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
 `--array-parallelism` limits how many candidate or search array tasks run at once.
 
 ```bash
 config=experiments/metaproteomics_explorations/figure5.yaml
 figure5() { uv run python -m experiments.metaproteomics_explorations.figure5_workflow "$@" --config "$config"; }
-figure5 check
 inputs=$(figure5 submit --stage inputs)
 candidates=$(figure5 submit --stage candidates --array-parallelism 2 --after "$inputs")
 prepare=$(figure5 submit --stage prepare --after "$candidates")
