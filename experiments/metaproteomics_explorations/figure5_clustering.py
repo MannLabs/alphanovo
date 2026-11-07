@@ -17,8 +17,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
 
 from experiments.metaproteomics_explorations import uhgp_clustering_align as alignment
 from experiments.metaproteomics_explorations import uhgp_clustering_links as linkage
@@ -33,39 +31,33 @@ FLAGS = (
     "full_length_appended_normalized",
     "appended_subsequence",
 )
-OBSERVATION_SCHEMA = pa.schema(
-    [
-        ("observation_id", pa.string()),
-        ("search", pa.string()),
-        ("run", pa.string()),
-        ("scan", pa.int64()),
-        ("charge", pa.int64()),
-        ("spectrum", pa.string()),
-        ("norm", pa.string()),
-        ("sequence", pa.string()),
-        ("modified_form", pa.string()),
-        ("target", pa.bool_()),
-        ("peptide_report_member", pa.bool_()),
-        ("accepted", pa.bool_()),
-        *[(name, pa.bool_()) for name in FLAGS],
-        ("primary_protein", pa.string()),
-        ("protein_ids", pa.list_(pa.string())),
-        ("psm_report_row", pa.int64()),
-        ("psm_raw", pa.string()),
-    ]
-)
-PEPTIDE_SCHEMA = pa.schema(
-    [
-        ("norm", pa.string()),
-        ("accepted_an_minus", pa.bool_()),
-        ("accepted_an_plus", pa.bool_()),
-        ("an_plus_exclusive", pa.bool_()),
-        *[(name, pa.bool_()) for name in FLAGS],
-        ("accepted_psms_an_minus", pa.int64()),
-        ("accepted_psms_an_plus", pa.int64()),
-        ("literal_sequences", pa.list_(pa.string())),
-    ]
-)
+OBSERVATION_COLUMNS = [
+    "observation_id",
+    "search",
+    "run",
+    "scan",
+    "charge",
+    "spectrum",
+    "norm",
+    "sequence",
+    "assigned_modifications",
+    "calculated_mass",
+    "observed_mass",
+    "precursor_mz",
+    "retention",
+    *FLAGS,
+    "protein_ids",
+]
+PEPTIDE_COLUMNS = [
+    "norm",
+    "accepted_an_minus",
+    "accepted_an_plus",
+    "an_plus_exclusive",
+    *FLAGS,
+    "accepted_psms_an_minus",
+    "accepted_psms_an_plus",
+    "literal_sequences",
+]
 
 
 def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> None:
@@ -82,7 +74,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
         A PSM is a full-length recovery when an appended entry it maps to equals
         its literal or I/L-normalized sequence, and a subsequence otherwise.
     """
-    columns = [name for name in OBSERVATION_SCHEMA.names if name not in (*FLAGS, "norm")]
+    columns = [name for name in OBSERVATION_COLUMNS if name not in (*FLAGS, "norm")]
     rows = pd.read_parquet(source, columns=[*columns, "normalized_sequence", "appended_assignment"])
     rows = rows.rename(columns={"normalized_sequence": "norm"})
     rows["search"] = rows["search"].map(SEARCH_LABELS)
@@ -94,11 +86,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     rows["full_length_appended_literal"] = literal.groupby(level=0).any().reindex(rows.index, fill_value=False)
     rows["full_length_appended_normalized"] = normalized.groupby(level=0).any().reindex(rows.index, fill_value=False)
     rows["appended_subsequence"] = rows["appended_assignment"] & ~rows["full_length_appended_normalized"]
-    pq.write_table(
-        pa.Table.from_pandas(rows[OBSERVATION_SCHEMA.names], schema=OBSERVATION_SCHEMA, preserve_index=False),
-        output / "observations.parquet",
-        compression="zstd",
-    )
+    rows[OBSERVATION_COLUMNS].to_parquet(output / "observations.parquet", index=False)
     plus = rows["search"].eq("AN+")
     grouped = rows.assign(
         plus=plus.astype(np.int64),
@@ -114,11 +102,7 @@ def pooled_population(source: Path, candidates: pd.DataFrame, output: Path) -> N
     peptides["accepted_an_plus"] = counts["plus"] > 0
     peptides["an_plus_exclusive"] = peptides["accepted_an_plus"] & ~peptides["accepted_an_minus"]
     peptides["literal_sequences"] = grouped["sequence"].agg(lambda values: sorted(set(values)))
-    pq.write_table(
-        pa.Table.from_pandas(peptides.reset_index()[PEPTIDE_SCHEMA.names], schema=PEPTIDE_SCHEMA, preserve_index=False),
-        output / "peptides.parquet",
-        compression="zstd",
-    )
+    peptides.reset_index()[PEPTIDE_COLUMNS].to_parquet(output / "peptides.parquet", index=False)
 
 
 def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
@@ -142,10 +126,9 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
     root = run_root / "validation/pooled" if output is None else output
     workers = config["resources"]["workers"]
     prepared = read_json(run_root / "PREPARED.json")
-    summary = read_json(run_root / "reporting/summary/COMPLETE.json")
     candidates = pd.read_parquet(prepared["candidate_populations"]["pooled"]["retention"])
     (root / "population").mkdir(parents=True)
-    pooled_population(Path(summary["outputs"]["pooled_observations"]), candidates, root / "population")
+    pooled_population(run_root / "reporting/summary/pooled_observations.parquet", candidates, root / "population")
     baseline = Path(prepared["common_reference"])
     mapping.run(root=root, baseline=baseline, uhgp100=Path(config["references"]["uhgp100"]), workers=workers)
     linkage.extract_links(

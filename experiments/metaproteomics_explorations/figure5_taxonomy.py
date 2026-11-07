@@ -78,7 +78,7 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
     Parameters
     ----------
     run_root : Path
-        Figure 5 output root with ``reporting/summary/COMPLETE.json``.
+        Figure 5 output root with ``reporting/summary/pooled_observations.parquet``.
 
     Returns
     -------
@@ -86,9 +86,8 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
         One row per accepted PSM with ``sample``, ``source`` (``catalogue`` or
         ``appended``) and the report columns that spectrum annotation needs.
     """
-    reporting = read_json(run_root / "reporting/summary/COMPLETE.json")
     psms = pd.read_parquet(
-        reporting["outputs"]["pooled_observations"],
+        run_root / "reporting/summary/pooled_observations.parquet",
         columns=[
             "run",
             "scan",
@@ -102,7 +101,7 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
             "retention",
             "appended_assignment",
         ],
-        filters=[("search_name", "==", SEARCH_NAME), ("accepted", "==", True), ("target", "==", True)],
+        filters=[("search_name", "==", SEARCH_NAME)],
     )
     return pd.DataFrame(
         {

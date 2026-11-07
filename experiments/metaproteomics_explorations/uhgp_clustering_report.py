@@ -4,7 +4,6 @@ Counts are distinct I/L-normalized peptides, not the loci that carry them. The e
 annotated with AlphaBase b and y fragments at the fragment tolerance and charges of the expanded search.
 """
 
-import json
 from pathlib import Path
 from typing import cast
 
@@ -135,19 +134,18 @@ def example_data(root: Path, example: dict, loci: pd.DataFrame, *, mzml: dict[st
     observation = pd.read_parquet(
         root / "population/observations.parquet", filters=[("observation_id", "==", example["observation_id"])]
     ).iloc[0]
-    raw = json.loads(observation.psm_raw)
     translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     source = next(
         evidence.translate_batch(
             [
                 {
                     "sequence": observation.sequence,
-                    "_tmp_mods": raw["Assigned Modifications"],
+                    "_tmp_mods": observation.assigned_modifications,
                     "spectrum": observation.spectrum,
-                    "observed_neutral_mass": float(raw["Calibrated Observed Mass"]),
-                    "calculated_neutral_mass": float(raw["Calculated Peptide Mass"]),
-                    "precursor_mz": float(raw["Observed M/Z"]),
-                    "rt": float(raw["Retention"]) / 60,
+                    "observed_neutral_mass": observation.observed_mass,
+                    "calculated_neutral_mass": observation.calculated_mass,
+                    "precursor_mz": observation.precursor_mz,
+                    "rt": observation.retention / 60,
                 }
             ],
             translator,

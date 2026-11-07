@@ -32,8 +32,7 @@ def prepare_validation_inputs(run_root: Path) -> tuple[pd.DataFrame, pd.DataFram
         Accepted held-out matches and retained discovery candidates with ``fold``.
     """
     prepared = read_json(run_root / "PREPARED.json")
-    summary = read_json(run_root / "reporting/summary/COMPLETE.json")
-    observations = pd.read_parquet(Path(summary["outputs"]["reinjection_observations"]))
+    observations = pd.read_parquet(run_root / "reporting/summary/reinjection_observations.parquet")
     observations = observations.loc[observations.search_name.isin(SEARCH_NAMES)]
     candidates = []
     for fold in "ABC":
@@ -54,7 +53,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     candidates : pandas.DataFrame
         Retained peptides with ``fold`` and I/L-normalized ``sequence``.
     observations : pandas.DataFrame
-        Held-out matches with ``fold``, ``search``, ``accepted``, ``run`` and ``normalized_sequence``.
+        Held-out matches with ``fold``, ``search``, ``run`` and ``normalized_sequence``.
 
     Returns
     -------
@@ -70,7 +69,6 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     ...     {
     ...         "fold": ["A", "A", "A"],
     ...         "search": ["augmented", "standard", "augmented"],
-    ...         "accepted": [True, True, True],
     ...         "run": ["run1", "run2", "run3"],
     ...         "normalized_sequence": ["PEPTIDEK", "ACDEFGK", "PEPNK"],
     ...     }
@@ -78,7 +76,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     >>> candidate_recovery(candidates, observations)[["sequence", "recovered", "recovered_runs"]].values.tolist()
     [['PEPTIDEK', True, ['run1']], ['ACDEFGK', False, []], ['PEPGGK', True, ['run3']]]
     """
-    accepted = observations.loc[observations.accepted & observations.search.eq("augmented")]
+    accepted = observations.loc[observations.search.eq("augmented")]
     runs = accepted.groupby(["fold", "normalized_sequence"]).run.agg(set).to_dict()
     replacements = build_swap_table()
     recovered_runs = [

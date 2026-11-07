@@ -81,13 +81,11 @@ def _pooled_row(search="augmented", *, scan=1, appended=None):
         "spectrum": f"run.{scan}.{scan}.2",
         "sequence": "PEPTLDEK",
         "normalized_sequence": "PEPTIDEK",
-        "modified_form": "PEPTLDEK/2",
-        "target": True,
-        "accepted": True,
-        "peptide_report_member": False,
-        "primary_protein": protein,
-        "psm_report_row": scan,
-        "psm_raw": json.dumps({"scan": scan}),
+        "assigned_modifications": "",
+        "calculated_mass": 927.4549,
+        "observed_mass": 927.4549,
+        "precursor_mz": 464.7347,
+        "retention": 1200.25,
         "protein_ids": json.dumps([protein]),
         "appended_assignment": appended,
     }
@@ -101,8 +99,6 @@ def _population(tmp_path, rows, parent="PEPTIDEK"):
     output = tmp_path / "population"
     output.mkdir()
     clustering.pooled_population(source, candidates, output)
-    assert pq.read_schema(output / "observations.parquet") == clustering.OBSERVATION_SCHEMA
-    assert pq.read_schema(output / "peptides.parquet") == clustering.PEPTIDE_SCHEMA
     return pd.read_parquet(output / "observations.parquet"), pd.read_parquet(output / "peptides.parquet")
 
 
@@ -117,7 +113,7 @@ def test_pooled_population_classifies_appended_recovery(tmp_path, subsequence):
     rows = [_pooled_row(), _pooled_row("standard", scan=2)]
     observations, peptides = _population(tmp_path, rows, "PEPTIDEKAAK" if subsequence else "PEPTIDEK")
     assert observations["search"].tolist() == ["AN+", "AN-"]
-    assert observations["psm_raw"].tolist() == [row["psm_raw"] for row in rows]
+    assert observations["retention"].tolist() == [row["retention"] for row in rows]
     assert observations["protein_ids"].map(list).tolist() == [["a|alphanovo_parent"], ["reference"]]
     assert bool(observations.iloc[0]["full_length_appended_normalized"]) is not subsequence
     assert bool(observations.iloc[0]["appended_subsequence"]) is subsequence

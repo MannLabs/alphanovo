@@ -31,15 +31,13 @@ def validation_workspace(tmp_path):
                 "search": search,
                 "run": heldout[0],
                 "normalized_sequence": "PEPTIDEK",
-                "accepted": True,
             }
             for search in ("standard", "augmented")
         )
-    source = run_root / "reporting/summary/observations.parquet"
+    source = run_root / "reporting/summary/reinjection_observations.parquet"
     source.parent.mkdir(parents=True)
     pd.DataFrame(observations).to_parquet(source, index=False)
     write_json(run_root / "PREPARED.json", {"candidate_populations": populations})
-    write_json(run_root / "reporting/summary/COMPLETE.json", {"outputs": {"reinjection_observations": str(source)}})
     return run_root, folds
 
 
@@ -65,9 +63,7 @@ def test_recovery_counts_every_retained_candidate_and_only_expanded_matches(vali
 )
 def test_recovery_accepts_one_mass_equivalent_replacement(observed, search, recovered):
     candidates = pd.DataFrame({"fold": ["A"], "sequence": ["GGPEPGGK"]})
-    observations = pd.DataFrame(
-        {"fold": ["A"], "search": [search], "accepted": [True], "run": ["run1"], "normalized_sequence": [observed]}
-    )
+    observations = pd.DataFrame({"fold": ["A"], "search": [search], "run": ["run1"], "normalized_sequence": [observed]})
     result = validation.candidate_recovery(candidates, observations).iloc[0]
     assert bool(result.recovered) is recovered
     assert list(result.recovered_runs) == (["run1"] if recovered else [])
