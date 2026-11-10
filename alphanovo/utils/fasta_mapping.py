@@ -28,6 +28,7 @@ import gzip
 import multiprocessing
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from concurrent.futures import ProcessPoolExecutor
 from itertools import pairwise
 from pathlib import Path
 
@@ -245,6 +246,7 @@ def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers:
     receiving pickled copies, so ``scan`` can be a closure over large read-only
     state such as an Aho-Corasick automaton. With more than one worker the
     reference is cut into four slices per worker to balance uneven slices.
+    A worker killed by the operating system raises ``BrokenProcessPool``.
 
     Parameters
     ----------
@@ -277,8 +279,8 @@ def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers:
     bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
     _FORKED_SCAN = (scan, proteins)
     try:
-        with multiprocessing.get_context("fork").Pool(workers) as pool:
-            return pool.map(_scan_slice, bounds, chunksize=1)
+        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
+            return list(pool.map(_scan_slice, bounds))
     finally:
         _FORKED_SCAN = ()
 
