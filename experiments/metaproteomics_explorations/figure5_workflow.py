@@ -53,31 +53,11 @@ def _raw(config: dict) -> dict:
     return inputs.read_json(Path(config["output_root"]) / "inputs" / "COMPLETE.json")
 
 
-def prepare_inputs(config: dict) -> None:
-    """Save eligible predictions with their acquisition and prediction file paths.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    """
-    inputs.prepare_inputs(config)
-
-
 def _sequence_preparation(config: dict) -> dict:
     return {**config, "output_root": str(Path(config["output_root"]) / "sequence_preparation")}
 
 
-def candidates(config: dict, scope: str | None = None) -> None:
-    """Select discovery peptides for one or every discovery set.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    scope : str or None, optional
-        Discovery set from ``figure5_screening.discovery_scopes``; None runs every set.
-    """
+def _candidates(config: dict, scope: str | None = None) -> None:
     raw = _raw(config)
     scopes = list(screening.discovery_scopes(raw))
     if scope is not None:
@@ -89,29 +69,13 @@ def candidates(config: dict, scope: str | None = None) -> None:
         screening.prepare_scope(_sequence_preparation(config), raw, selected)
 
 
-def prepare(config: dict) -> None:
-    """Combine the discovery sets and prepare the searches.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    """
+def _prepare(config: dict) -> None:
     raw = _raw(config)
     populations = screening.combine_candidates(_sequence_preparation(config), raw)
     inputs.prepare_searches(config, raw, populations)
 
 
-def search(config: dict, name: str | None = None) -> None:
-    """Run each selected database search and its confidence estimation.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    name : str or None, optional
-        Search listed in ``PREPARED.json``; None runs every search.
-    """
+def _search(config: dict, name: str | None = None) -> None:
     prepared = inputs.read_json(Path(config["output_root"]) / "PREPARED.json")
     names = [row["name"] for row in prepared["searches"]]
     if name is not None:
@@ -123,14 +87,7 @@ def search(config: dict, name: str | None = None) -> None:
         inputs.search_one(config, selected)
 
 
-def report(config: dict) -> None:
-    """Count target peptide-spectrum matches with reported Probability >= 0.99.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    """
+def _report(config: dict) -> None:
     root = Path(config["output_root"])
     prepared = inputs.read_json(root / "PREPARED.json")
     for row in prepared["searches"]:
@@ -138,38 +95,13 @@ def report(config: dict) -> None:
     reporting.aggregate_results(root, root / "reporting" / "summary")
 
 
-def map_taxonomy(config: dict) -> None:
-    """Map accepted peptide matches to the configured protein references and taxa.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    """
-    taxonomy.run(Path(config["output_root"]), config)
-
-
-def validate(config: dict) -> None:
-    """Check held-out peptide recovery and UHGP-90 clustering omissions for AlphaNovo matches.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    """
+def _validate(config: dict) -> None:
     root = Path(config["output_root"])
     validation.run_reinjection(root, root / "validation" / "reinjection")
     clustering.run(config, _raw(config), output=root / "validation" / "pooled")
 
 
-def render(config: dict) -> None:
-    """Draw the main figure and supplement from the completed result tables.
-
-    Parameters
-    ----------
-    config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
-    """
+def _render(config: dict) -> None:
     root = Path(config["output_root"])
     rendering.render(root, root / "artwork")
 
@@ -189,14 +121,14 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
         Single discovery set for ``Stage.CANDIDATES``.
     """
     functions = {
-        Stage.INPUTS: prepare_inputs,
-        Stage.CANDIDATES: candidates,
-        Stage.PREPARE: prepare,
-        Stage.SEARCH: search,
-        Stage.REPORT: report,
-        Stage.TAXONOMY: map_taxonomy,
-        Stage.VALIDATION: validate,
-        Stage.RENDER: render,
+        Stage.INPUTS: inputs.prepare_inputs,
+        Stage.CANDIDATES: _candidates,
+        Stage.PREPARE: _prepare,
+        Stage.SEARCH: _search,
+        Stage.REPORT: _report,
+        Stage.TAXONOMY: lambda config: taxonomy.run(Path(config["output_root"]), config),
+        Stage.VALIDATION: _validate,
+        Stage.RENDER: _render,
     }
     stages = list(functions) if stage == Stage.ALL else [stage]
     scratch = Path(config["scratch_root"])
@@ -206,9 +138,9 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
         for selected in stages:
             logger.info("Figure 5 stage: {}", selected)
             if selected == Stage.SEARCH:
-                search(configuration, search_name)
+                _search(configuration, search_name)
             elif selected == Stage.CANDIDATES:
-                candidates(configuration, scope)
+                _candidates(configuration, scope)
             else:
                 functions[selected](configuration)
 

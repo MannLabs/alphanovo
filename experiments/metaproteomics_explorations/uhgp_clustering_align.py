@@ -67,10 +67,8 @@ LOCUS_SCHEMA = pa.schema(
     [
         ("norm", pa.string()),
         ("protein_id", pa.string()),
-        ("record_index", pa.int64()),
         ("start0", pa.int64()),
         ("end0", pa.int64()),
-        ("matched_sequence", pa.string()),
         ("representative_id", pa.string()),
         ("pair_id", pa.string()),
         ("locus_id", pa.string()),
@@ -78,7 +76,6 @@ LOCUS_SCHEMA = pa.schema(
         ("reason", pa.string()),
         ("valid_link", pa.bool_()),
         ("direct_member_assignment", pa.bool_()),
-        ("linkage_route", pa.string()),
         ("interpretable", pa.bool_()),
         ("verified_omission", pa.bool_()),
         ("local_substitution", pa.bool_()),
@@ -88,28 +85,6 @@ LOCUS_SCHEMA = pa.schema(
         ("alignment_end0", pa.int64()),
         ("representative_start0", pa.int64()),
         ("representative_end0", pa.int64()),
-        ("member_aligned_locus", pa.string()),
-        ("representative_aligned_locus", pa.string()),
-        ("exact_representative_starts0", pa.list_(pa.int64())),
-        ("left_anchor", pa.bool_()),
-        ("right_anchor", pa.bool_()),
-    ]
-)
-ALTERNATIVE_SCHEMA = pa.schema(
-    [
-        ("norm", pa.string()),
-        ("reference_id", pa.string()),
-        ("sequence", pa.string()),
-        ("start0", pa.int64()),
-        ("end0", pa.int64()),
-        ("protein_nterm", pa.bool_()),
-        ("locus_id", pa.string()),
-        ("pair_id", pa.string()),
-        ("classification", pa.string()),
-        ("distinguishing_member_positions0", pa.list_(pa.int64())),
-        ("distinguishing_member_boundaries0", pa.list_(pa.int64())),
-        ("distinguishing_reference_boundaries0", pa.list_(pa.int64())),
-        ("cut_mapping_json", pa.string()),
     ]
 )
 
@@ -185,15 +160,6 @@ def _align(member: str, representative: str, aligner: PairwiseAligner, max_cells
     return result
 
 
-def _exact_starts(sequence: str, query: str) -> list[int]:
-    starts = []
-    start = sequence.find(query)
-    while start >= 0:
-        starts.append(start)
-        start = sequence.find(query, start + 1)
-    return starts
-
-
 def _exact_flank_anchor(indices: np.ndarray, member: str, representative: str, left: int, right: int) -> bool:
     return (
         left >= 0
@@ -224,9 +190,7 @@ def assess_locus(
         Peptide positions and comparison results; more than one result flag can apply.
     """
     result = dict.fromkeys(LOCUS_SCHEMA.names)
-    result.update(
-        {name: hit[name] for name in ("norm", "protein_id", "record_index", "start0", "end0", "matched_sequence")}
-    )
+    result.update({name: hit[name] for name in ("norm", "protein_id", "start0", "end0")})
     result.update(
         {
             "representative_id": representative_id,
@@ -239,9 +203,6 @@ def assess_locus(
             "local_substitution": False,
             "local_indel": False,
             "terminal_missing": False,
-            "exact_representative_starts0": [],
-            "left_anchor": False,
-            "right_anchor": False,
         }
     )
     if not pair:
@@ -249,8 +210,6 @@ def assess_locus(
     member = normalize_peptide_sequence(pair["member_sequence"])
     representative = normalize_peptide_sequence(pair["representative_sequence"])
     start, end = int(hit["start0"]), int(hit["end0"])
-    exact_starts = _exact_starts(representative, hit["norm"])
-    result["exact_representative_starts0"] = exact_starts
     indices = pair["indices"]
     if indices is not None:
         columns = np.flatnonzero((indices[0] >= start) & (indices[0] < end))
@@ -263,11 +222,9 @@ def assess_locus(
                 "alignment_end0": hi,
                 "representative_start0": int(rep_residues[0]) if len(rep_residues) else None,
                 "representative_end0": int(rep_residues[-1]) + 1 if len(rep_residues) else None,
-                "member_aligned_locus": pair["member_alignment"][lo:hi],
-                "representative_aligned_locus": pair["representative_alignment"][lo:hi],
             }
         )
-    if exact_starts:
+    if hit["norm"] in representative:
         result.update(
             classification="exact_retained", reason="exact_peptide_in_searched_representative_requires_reconciliation"
         )
@@ -288,7 +245,6 @@ def assess_locus(
         _exact_flank_anchor(indices, member, representative, lo - anchor, lo),
         _exact_flank_anchor(indices, member, representative, hi, hi + anchor),
     )
-    result.update(left_anchor=left_anchor, right_anchor=right_anchor)
     occupied = np.flatnonzero(indices[1] >= 0)
     missing_left = lo < int(occupied[0])
     missing_right = hi > int(occupied[-1]) + 1
@@ -320,51 +276,12 @@ def assess_locus(
     return result
 
 
-def _alternative(locus: dict, pair: dict) -> dict:
-    member = normalize_peptide_sequence(pair["member_sequence"])
-    representative = normalize_peptide_sequence(pair["representative_sequence"])
-    positions, boundaries = [], set()
-    next_member = int(locus["start0"])
-    for a, b in pair["indices"][:, locus["alignment_start0"] : locus["alignment_end0"]].T:
-        if a >= 0:
-            next_member = int(a) + 1
-            if b < 0 or member[a] != representative[b]:
-                positions.append(int(a) - int(locus["start0"]))
-        else:
-            boundaries.add(next_member - int(locus["start0"]))
-    start, end = locus["representative_start0"], locus["representative_end0"]
-    source_cuts = boundaries | {cut for position in positions for cut in (position, position + 1)}
-    source_cuts = {cut for cut in source_cuts if 0 < cut < len(locus["norm"])}
-    cut_mapping = {cut: set() for cut in sorted(source_cuts)}
-    member_consumed, representative_consumed = 0, 0
-    for a, b in pair["indices"][:, locus["alignment_start0"] : locus["alignment_end0"]].T:
-        member_consumed += int(a >= 0)
-        representative_consumed += int(b >= 0)
-        if member_consumed in source_cuts and 0 < representative_consumed < end - start:
-            cut_mapping[member_consumed].add(representative_consumed)
-    return {
-        "norm": locus["norm"],
-        "reference_id": locus["representative_id"],
-        "sequence": pair["representative_sequence"][start:end],
-        "start0": start,
-        "end0": end,
-        "protein_nterm": start == 0,
-        "locus_id": locus["locus_id"],
-        "pair_id": locus["pair_id"],
-        "classification": locus["classification"],
-        "distinguishing_member_positions0": positions,
-        "distinguishing_member_boundaries0": sorted(boundaries),
-        "distinguishing_reference_boundaries0": sorted({cut for cuts in cut_mapping.values() for cut in cuts}),
-        "cut_mapping_json": json.dumps({cut: sorted(cuts) for cut, cuts in cut_mapping.items()}, sort_keys=True),
-    }
-
-
 @lru_cache(maxsize=1)
 def _aligner() -> PairwiseAligner:
     return PairwiseAligner(**ALIGNER)
 
 
-def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
+def _compare_task(task: dict) -> tuple[dict | None, list[dict]]:
     protein_id, representative_id = task["protein_id"], task["representative_id"]
     direct_assignment = protein_id in task["original_member_ids"]
     route = "direct_member_assignment" if direct_assignment else "via_uhgp100_original_member"
@@ -382,10 +299,10 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
             direct_member_assignment=direct_assignment,
             linkage_route=route,
         )
-    loci, alternatives = [], []
+    loci = []
     for hit in task["witnesses"]:
         locus = assess_locus(hit, pair, representative_id, pair_id, task["reason"])
-        locus.update(direct_member_assignment=direct_assignment, linkage_route=route)
+        locus["direct_member_assignment"] = direct_assignment
         if not direct_assignment:
             locus.update(valid_link=False, verified_omission=False)
         if (
@@ -410,10 +327,8 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict], list[dict]]:
             ],
             separators=(",", ":"),
         )
-        if locus["interpretable"] and locus["representative_start0"] is not None:
-            alternatives.append(_alternative(locus, pair))
         loci.append(locus)
-    return pair_row, loci, alternatives
+    return pair_row, loci
 
 
 def _unalignable_reason(protein_id: str, representative_id: str | None, lookups: dict) -> str | None:
@@ -488,7 +403,7 @@ def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dic
     return tasks
 
 
-def _summary(eligible: set[str], hits: pd.DataFrame, pairs: list, loci: list, alternatives: list) -> dict:
+def _summary(eligible: set[str], hits: pd.DataFrame, pairs: list, loci: list) -> dict:
     table = pd.DataFrame(loci, columns=["norm", "classification", "reason", "valid_link", "interpretable"])
     return {
         "eligible_peptides": len(eligible),
@@ -497,7 +412,6 @@ def _summary(eligible: set[str], hits: pd.DataFrame, pairs: list, loci: list, al
         "interpretable_peptides": int(table.loc[table.interpretable.astype(bool), "norm"].nunique()),
         "pairs": len(pairs),
         "locus_link_assessments": len(loci),
-        "mapped_representative_alternatives": len(alternatives),
         "peptide_class_counts_overlapping": {
             key: int(value) for key, value in table.groupby("classification")["norm"].nunique().items()
         },
@@ -535,16 +449,11 @@ def run(root: Path, *, workers: int, max_alignment_cells: int) -> None:
     logger.info("Aligning {} member/representative tasks for {} loci", len(tasks), len(hits))
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         results = list(pool.map(_compare_task, tasks, chunksize=8))
-    pairs = [pair for pair, _, _ in results if pair is not None]
-    loci = [locus for _, task_loci, _ in results for locus in task_loci]
-    alternatives = [alternative for _, _, task_alternatives in results for alternative in task_alternatives]
-    for rows, schema, name in (
-        (pairs, PAIR_SCHEMA, "pairs"),
-        (loci, LOCUS_SCHEMA, "loci"),
-        (alternatives, ALTERNATIVE_SCHEMA, "alternatives"),
-    ):
+    pairs = [pair for pair, _ in results if pair is not None]
+    loci = [locus for _, task_loci in results for locus in task_loci]
+    for rows, schema, name in ((pairs, PAIR_SCHEMA, "pairs"), (loci, LOCUS_SCHEMA, "loci")):
         pq.write_table(pa.Table.from_pylist(rows, schema=schema), destination / f"{name}.parquet", compression="zstd")
-    summary = _summary(eligible, hits, pairs, loci, alternatives)
+    summary = _summary(eligible, hits, pairs, loci)
     write_json(destination / "summary.json", summary)
     if summary["exact_retained_contradiction_peptides"]:
         raise ValueError("Eligible peptides occur exactly in searched representatives; see alignments/summary.json")

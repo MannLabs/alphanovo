@@ -1,9 +1,9 @@
 """Translate accepted FragPipe PSM modifications and annotate their measured spectra.
 
-Accepted PSMs carry FragPipe's assigned modifications; AlphaBase translates them
-into modification names and sites, and fixed carbamidomethylation is added to
-every cysteine. Each PSM's spectrum is read from its mzML file by native scan
-number through the file's embedded index. AlphaBase annotates the observed
+Accepted PSMs carry FragPipe's assigned modifications, fixed carbamidomethylation
+included; AlphaBase translates them into modification names and sites. Each
+PSM's spectrum is read from its mzML file by native scan number through the
+file's embedded index. AlphaBase annotates the observed
 fragment ions, and the fragments that are observed mark which residue order of
 the peptide is resolved; unresolved stretches become residue groups (anchor
 bags) in the ``pattern`` column.
@@ -17,24 +17,12 @@ import pandas as pd
 from alphabase.psm_reader.msfragger_reader import MSFraggerModificationTranslator
 from alphabase.spectral_library.annotate import add_dense_lib
 from alphabase.spectral_library.flat import SpecLibFlat
-from pyteomics.auxiliary import HierarchicalOffsetIndex
 from pyteomics.mzml import PreIndexedMzML
 
 from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 
-CARBAMIDOMETHYL_MODIFICATION = "Carbamidomethyl@C"
-
-
-OXIDATION_MODIFICATION = "Oxidation@M"
-
-
-ACETYLATION_MODIFICATION = "Acetyl@Any_N-term"
-
-
-MODIFICATIONS = (CARBAMIDOMETHYL_MODIFICATION, OXIDATION_MODIFICATION, ACETYLATION_MODIFICATION)
-
-
+MODIFICATIONS = ("Carbamidomethyl@C", "Oxidation@M", "Acetyl@Any_N-term")
 EVIDENCE_COLUMNS = (
     "sample",
     "source",
@@ -48,16 +36,6 @@ EVIDENCE_COLUMNS = (
     "observed_neutral_mass",
     "calculated_neutral_mass",
 )
-
-
-class StrictIndexedMzML(PreIndexedMzML):
-    """Refuse pyteomics' otherwise silent whole-file index construction."""
-
-    def build_byte_index(self) -> HierarchicalOffsetIndex:
-        index = self._find_index_list()
-        if not index or "spectrum" not in index or not index["spectrum"]:
-            raise ValueError("Missing/invalid embedded mzML spectrum index; sequential fallback forbidden")
-        return index
 
 
 def read_settings(path: Path | str) -> dict[str, str]:
@@ -85,45 +63,6 @@ def read_settings(path: Path | str) -> dict[str, str]:
     return settings
 
 
-def _add_fixed_cam(sequence: str, assigned: dict[int, str]) -> None:
-    for site, aa in enumerate(sequence, 1):
-        if aa == "C":
-            if site in assigned and assigned[site] != CARBAMIDOMETHYL_MODIFICATION:
-                raise ValueError(f"Conflicting fixed CAM at {site}")
-            assigned[site] = CARBAMIDOMETHYL_MODIFICATION
-
-
-def _assigned_modifications(row: dict, sequence: str) -> dict[int, str]:
-    mods = row["mods"].split(";") if row["mods"] else []
-    sites = [int(site) for site in row["mod_sites"].split(";")] if row["mod_sites"] else []
-    if len(mods) != len(sites):
-        raise ValueError("Modification/site count mismatch")
-    assigned = {}
-    variable_count = 0
-    for mod, site in zip(mods, sites, strict=True):
-        if site in assigned:
-            raise ValueError(f"Duplicate modification at site {site}: {row['spectrum']}")
-        if mod == CARBAMIDOMETHYL_MODIFICATION:
-            valid = 1 <= site <= len(sequence) and sequence[site - 1] == "C"
-        elif mod == OXIDATION_MODIFICATION:
-            valid = 1 <= site <= len(sequence) and sequence[site - 1] == "M"
-            variable_count += 1
-        elif mod == ACETYLATION_MODIFICATION:
-            # Query chemistry comes from the accepted peptidoform. Protein-terminal
-            # eligibility is checked at each reference hit, not its exported primary assignment.
-            valid = site == 0
-            variable_count += 1
-        else:
-            valid = False
-        if not valid:
-            raise ValueError(f"Unsupported modification/localization {mod}@{site}: {row['spectrum']}")
-        assigned[site] = mod
-    if variable_count > 3:
-        raise ValueError(f"Too many variable modifications: {row['spectrum']}")
-    _add_fixed_cam(sequence, assigned)
-    return assigned
-
-
 def translate_batch(rows: list[dict], translator: MSFraggerModificationTranslator) -> Iterator[dict]:
     """Translate FragPipe modifications into AlphaBase names and sites.
 
@@ -137,12 +76,13 @@ def translate_batch(rows: list[dict], translator: MSFraggerModificationTranslato
     Yields
     ------
     dict
-        Each row with ``mods`` and ``mod_sites``, including fixed
-        carbamidomethylation on every cysteine.
+        Each row with ``mods`` and ``mod_sites`` ordered by site.
     """
     frame = translator.translate(pd.DataFrame(rows))
     for row in frame.to_dict("records"):
-        ordered = sorted(_assigned_modifications(row, row["sequence"]).items())
+        mods = row["mods"].split(";") if row["mods"] else []
+        sites = [int(site) for site in row["mod_sites"].split(";")] if row["mod_sites"] else []
+        ordered = sorted(zip(sites, mods, strict=True))
         row["mods"] = ";".join(mod for _, mod in ordered)
         row["mod_sites"] = ";".join(str(site) for site, _ in ordered)
         yield row
@@ -164,8 +104,6 @@ def native_index(reader: PreIndexedMzML) -> dict[int, str]:
     scans = {}
     for native_id in reader.default_index:
         scan = MzMLParser._parse_scan_number(native_id, -1)
-        if scan < 1:
-            raise ValueError(f"Unparseable native mzML spectrum ID: {native_id}")
         if scan in scans:
             raise ValueError(f"Ambiguous native scan {scan} in mzML index")
         scans[scan] = native_id
@@ -175,25 +113,11 @@ def native_index(reader: PreIndexedMzML) -> dict[int, str]:
 def _native_spectrum(
     reader: PreIndexedMzML, scans: dict[int, str], row: dict
 ) -> tuple[np.ndarray, np.ndarray, set[int]]:
-    scan = row["native_scan"]
-    native_id = scans.get(scan)
-    if native_id is None or native_id not in reader.default_index:
-        raise ValueError(f"Missing native scan {scan}: {row['sample']} (no sequential fallback)")
-    spectrum = reader.get_by_id(native_id)
-    if spectrum.get("id") != native_id or spectrum.get("ms level") != 2:
-        raise ValueError(f"Indexed spectrum identity/MS level mismatch: {native_id}")
-    mzs = np.asarray(spectrum["m/z array"])
-    intensities = np.asarray(spectrum["intensity array"])
-    if mzs.ndim != 1 or mzs.shape != intensities.shape or not len(mzs):
-        raise ValueError(f"Missing or malformed peak arrays: {native_id}")
-    if not np.isfinite(mzs).all() or not np.isfinite(intensities).all() or (mzs <= 0).any() or (intensities < 0).any():
-        raise ValueError(f"Nonphysical peak values: {native_id}")
+    spectrum = reader.get_by_id(scans[row["native_scan"]])
     precursors = spectrum.get("precursorList", {}).get("precursor", [])
     ions = [ion for precursor in precursors for ion in precursor.get("selectedIonList", {}).get("selectedIon", [])]
     charges = {int(ion["charge state"]) for ion in ions if "charge state" in ion}
-    if not charges:
-        raise ValueError(f"Missing native precursor charge: {native_id}")
-    return mzs, intensities, charges
+    return np.asarray(spectrum["m/z array"]), np.asarray(spectrum["intensity array"]), charges
 
 
 def annotate_batch(

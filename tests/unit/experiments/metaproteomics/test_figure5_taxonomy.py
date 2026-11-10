@@ -35,7 +35,7 @@ def test_retired_taxids_resolve_through_merges_and_deletions_stay_unplaced(ncbi)
     assert ncbi.source_group(11) == "microbial"
 
 
-def test_annotation_keeps_each_peptidoform_of_one_scan_and_adds_fixed_cam():
+def test_annotation_keeps_each_peptidoform_of_one_scan_and_orders_modifications_by_site():
     sequences = ["PEPTIDEK", "MACKRKR"]
     psms = [
         {
@@ -46,13 +46,13 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_adds_fixed_cam():
             "sequence": sequence,
             "norm": sequence,
             "charge": 2,
-            "_tmp_mods": "",
+            "_tmp_mods": assigned,
             "observed_neutral_mass": 1000.0,
             "calculated_neutral_mass": 1000.0,
             "precursor_mz": 501.007276,
             "rt": 1.0,
         }
-        for sequence in sequences
+        for sequence, assigned in zip(sequences, ["", "3C(57.0214), 1M(15.9949)"], strict=True)
     ]
     translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     translated = list(evidence.translate_batch(psms, translator))
@@ -78,7 +78,10 @@ def test_annotation_keeps_each_peptidoform_of_one_scan_and_adds_fixed_cam():
     by_sequence = {row["sequence"]: row for row in records}
     assert reads == 1
     assert {row["pattern"] for row in records} == set(sequences)
-    assert (by_sequence["MACKRKR"]["mods"], by_sequence["MACKRKR"]["mod_sites"]) == ("Carbamidomethyl@C", "3")
+    assert (by_sequence["MACKRKR"]["mods"], by_sequence["MACKRKR"]["mod_sites"]) == (
+        "Oxidation@M;Carbamidomethyl@C",
+        "1;3",
+    )
 
 
 def test_queries_keep_shared_variants_per_peptide_and_cam_variants_per_modified_form():

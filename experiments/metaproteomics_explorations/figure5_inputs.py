@@ -370,31 +370,22 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
 
         workflow = destination / f"{name}.workflow"
         search_config = _search_config(config, database, workflow, manifest, name)
-        settings = dda_search.prepare_fragpipe_workflow(search_config, database, workflow)
+        dda_search.prepare_fragpipe_workflow(search_config, database, workflow)
         config_path = destination / f"{name}.yaml"
         OmegaConf.save(search_config, config_path, resolve=True)
 
         prepared_rows.append(
             {
                 **population,
-                "runs": len(population["run_stems"]),
-                "rescoring_population": population["run_stems"],
                 "config": str(config_path),
                 "database": str(database),
-                "parameters": str(root / "searches" / name / "fragger.params"),
-                "settings": settings,
-                "prepared": {"workflow": str(workflow), "manifest": str(manifest)},
                 "inputs": {key: str(path) for key, path in dda_search._input_paths(search_config).items()},
-                "candidate_population": None if scope is None else candidates[scope],
             }
         )
 
-    common_reference = str(destination / "reference_targets.faa")
-    write_json(destination / "COMPLETE.json", {"searches": prepared_rows, "common_reference": common_reference})
-
     record = {
         "raw_inputs": str(root / "inputs" / "COMPLETE.json"),
-        "common_reference": common_reference,
+        "common_reference": str(destination / "reference_targets.faa"),
         "searches": prepared_rows,
         "candidate_populations": candidates,
         "selection": config["selection"],

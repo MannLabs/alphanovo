@@ -90,7 +90,7 @@ def annotate_fragments(peptidoform: dict, peak_mz: np.ndarray, fragment_types: l
 
 
 def _spectrum(mzml: Path, scan: int) -> dict:
-    with evidence.StrictIndexedMzML(str(mzml), use_index=True, read_schema=False) as reader:
+    with evidence.PreIndexedMzML(str(mzml), use_index=True, read_schema=False) as reader:
         spectrum = reader.get_by_id(evidence.native_index(reader)[scan])
     return {
         "precursor_mz": MzMLParser._extract_precursor_info(spectrum, 0)["precursor_mz"],
