@@ -57,3 +57,32 @@ Experiment code can prepare specialized candidate FASTAs and search populations,
 `paths.output_dir` has no default; dataset profiles or an explicit override set it, so two runs never share prediction CSVs or `extended.fasta`.
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
 Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.
+
+## Pseudo-FDR filtering
+
+`uv run python -m alphanovo.cli.pseudo_fdr --config /path/to/pseudo_fdr.yaml` filters AlphaNovo predictions with a score cutoff calibrated on reference-search labels. Example configuration:
+
+```yaml
+paths:
+  output_dir: /path/to/pseudo_fdr
+acquisitions:
+  sample.a: /path/to/sample.a_predictions.csv
+  sample.b: /path/to/sample.b_predictions.csv
+psm_reports: [/path/to/psm.tsv]
+groups: {condition_a: [sample.a], condition_b: [sample.b]}
+```
+
+Acquisition keys are the basenames in FragPipe's `Spectrum` column, each with its own prediction CSV. Labels are PSMs from reference-only `psm.tsv` reports with `Probability >= 0.99` and a target protein. Set `search` to a prepared DDA YAML to run the reference search first, and omit `psm_reports`.
+
+The cutoff is the lowest score with at least `1 - fdr` agreement between top predictions and labels (default `fdr: 0.05`). Residue order inside a prediction's anchor bags is not compared with the label. `filtering: pooled`, the default, applies one cutoff, and `filtering: group` applies each group's own. Predictions at or above the cutoff go to `accepted_predictions.csv`, except those that contradict their label. `thresholds.csv` reports cutoffs and counts.
+
+To append the accepted peptides to a reference FASTA, add:
+
+```yaml
+extend_fasta:
+  reference_fastas: [/path/to/reference.fasta]
+  options: {}
+  workers: 1
+```
+
+FASTA extension uses the already-filtered predictions and applies no additional score cutoff. It writes `extended.fasta` under `paths.output_dir`, and `options` accepts the existing `FilterOptions` settings.

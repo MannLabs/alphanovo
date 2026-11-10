@@ -94,10 +94,12 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
     search = tmp_path / "search" / "dda"
     search.mkdir(parents=True)
     fields = ("Peptide", "Probability", "Protein", "Mapped Proteins")
+    mapped_proteins = ",".join(f"reference_{index}" for index in range(10000))
     matches = [
-        ("PEPTIDEIK", "0.99", "reference", ""),
+        ("PEPTIDEIK", "0.99", "reference", mapped_proteins),
         ("PEPTIDELK", "0.999", "a|alphanovo_1", ""),
         ("PEPTIDELK", "0.99", "reference", "a|alphanovo_1"),
+        ("PEPTIDELK", "0.99", "rev_reference", "reference"),
         ("DECOYPEPTIDEK", "1", "rev_reference", ""),
         ("LOWERPEPTIDEK", "0.989", "a|alphanovo_2", ""),
     ]
@@ -108,7 +110,7 @@ def test_report_counts_accepted_target_psms_and_alphanovo_only_assignments(tmp_p
     destination = tmp_path / "dda_search_report.txt"
     dda_search.analyze_dda_reports(search.parent, destination)
     report = destination.read_text()
-    assert "Accepted target PSMs (reported probability >= 0.99): 3" in report
+    assert "Accepted target PSMs (reported probability >= 0.99): 4" in report
     assert "Distinct peptide sequences (I/L equivalent): 1" in report
     assert "AlphaNovo-only PSMs (every target protein appended): 1" in report
     assert "Distinct AlphaNovo-only peptide sequences (I/L equivalent): 1" in report
