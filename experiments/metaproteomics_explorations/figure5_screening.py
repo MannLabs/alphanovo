@@ -3,7 +3,8 @@
 Prediction CSVs supply peptide sequences, modifications and ambiguity bags: an
 unresolved interval with known residue counts but unknown order. The shared
 ``extend_fasta`` filters check exact I/L-equivalent sequences, bags and configured
-mass-equivalent replacements. A match from any discovery prediction excludes the
+mass-equivalent replacements. Predictions arrive already filtered at the pseudo-FDR
+score cutoff of their acquisition. A match from any discovery prediction excludes the
 peptide. Held-out predictions do not affect discovery selection.
 
 Outputs are the retained peptide FASTAs, retention tables and filter counts."""

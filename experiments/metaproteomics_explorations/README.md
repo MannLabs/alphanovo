@@ -19,7 +19,9 @@ SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
 ```bash
 config=experiments/metaproteomics_explorations/figure5.yaml
 figure5() { uv run python -m experiments.metaproteomics_explorations.figure5_workflow "$@" --config "$config"; }
-inputs=$(figure5 submit --stage inputs)
+reference=$(figure5 submit --stage reference-prepare)
+labels=$(figure5 submit --stage reference-search --array-parallelism 4 --after "$reference")
+inputs=$(figure5 submit --stage inputs --after "$labels")
 candidates=$(figure5 submit --stage candidates --array-parallelism 2 --after "$inputs")
 prepare=$(figure5 submit --stage prepare --after "$candidates")
 search=$(figure5 submit --stage search --array-parallelism 4 --after "$prepare")
@@ -29,8 +31,12 @@ validation=$(figure5 submit --stage validation --after "$report")
 figure5 submit --stage render --after "$taxonomy" --after "$validation"
 ```
 
-Candidates run one array task per discovery set and searches one per search. Rendering requires
-the Arimo font.
+The reference-only searches run first because their accepted matches label the spectra on which
+the prediction score cutoffs are calibrated: `inputs` keeps the predictions of each acquisition
+at a 5% pseudo-FDR (`selection.fdr`) through the
+[pseudo-FDR filter](../../docs/dda_search_workflow.md#pseudo-fdr-filtering). Candidates run one
+array task per discovery set and each search stage one per search. Rendering requires the Arimo
+font.
 
 ## Terms
 

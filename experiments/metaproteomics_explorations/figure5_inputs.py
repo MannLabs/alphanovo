@@ -2,7 +2,6 @@
 
 import csv
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -12,7 +11,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import find_root
 
-from alphanovo.cli import dda_search
+from alphanovo.cli import dda_search, pseudo_fdr
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -173,58 +172,66 @@ def search_populations(rows: list[dict], folds: dict[str, list[int]]) -> list[di
     return searches
 
 
-def extract_observations(row: dict, selection: dict, fold: str = "physical") -> pd.DataFrame:
-    """Select eligible predictions and retain each prediction's spectrum identifier.
-
-    Each saved prediction must pass the score, length and resolved-position
-    thresholds. Repeated predictions are kept; I and L are treated as equivalent.
+def select_searches(populations: list[dict], *, expanded: bool) -> list[dict]:
+    """Keep the searches of the expanded reference, or the reference-only ones.
 
     Parameters
     ----------
-    row : dict
-        Acquisition record with ``prediction``, ``run`` and ``mzml``.
+    populations : list of dict
+        Searches from :func:`search_populations`.
+    expanded : bool
+        Whether to keep searches with appended candidates or those without.
+
+    Returns
+    -------
+    list of dict
+        The selected searches in their original order.
+    """
+    return [population for population in populations if (population["candidates"] is not None) == expanded]
+
+
+def extract_observations(predictions: pd.DataFrame, selection: dict) -> pd.DataFrame:
+    """Select accepted predictions long and resolved enough to become candidates.
+
+    Repeated predictions are kept; I and L are treated as equivalent.
+
+    Parameters
+    ----------
+    predictions : pandas.DataFrame
+        Predictions of one acquisition that passed its pseudo-FDR score cutoff.
     selection : dict
-        ``min_score``, ``min_length`` and ``min_resolved`` thresholds.
-    fold : str, optional
-        Label stored in ``fold`` and in each ``observation_id``.
+        ``min_length`` and ``min_resolved`` thresholds.
 
     Returns
     -------
     pandas.DataFrame
-        Eligible predictions with sequence, normalized sequence, resolved-position
-        count, spectrum and acquisition columns.
+        Eligible predictions with ``sequence``, ``normalized_sequence`` and ``candidate_id``.
     """
-    frame = pd.read_csv(Path(row["prediction"]))
-    frame["prediction_row"] = frame.index
-    normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).map(normalize_peptide_sequence)
+    normalized = predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).map(normalize_peptide_sequence)
     resolved = (
-        frame[PREDICTION_COLUMN_BAGS].astype("string").str.replace(r"\[[^\]]*\]", "", regex=True).str.count(r"[A-Z]")
+        predictions[PREDICTION_COLUMN_BAGS]
+        .astype("string")
+        .str.replace(r"\[[^\]]*\]", "", regex=True)
+        .str.count(r"[A-Z]")
     )
-    eligible = (
-        frame[[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE, PREDICTION_COLUMN_BAGS]]
-        .notna()
-        .all(axis=1)
-    )
+    eligible = predictions[[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]].notna().all(axis=1)
     eligible &= normalized.str.fullmatch(r"[A-Z]+", na=False) & normalized.str.len().ge(selection["min_length"])
-    eligible &= resolved.ge(selection["min_resolved"]) & frame[PREDICTION_COLUMN_SCORE].ge(selection["min_score"])
+    eligible &= resolved.ge(selection["min_resolved"])
 
-    frame = frame.loc[eligible].copy()
+    frame = predictions.loc[eligible].copy()
     frame["sequence"] = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
     frame["normalized_sequence"] = normalized.loc[eligible]
-    frame["modified_sequence"] = frame[PREDICTION_COLUMN_PEPTIDE_MODIFIED]
-    frame["resolved_positions"] = frame[PREDICTION_COLUMN_BAGS].map(
-        lambda value: len(re.findall(r"[A-Z]", re.sub(r"\[[^\]]*\]", "", value)))
-    )
-    frame["run"], frame["fold"] = row["run"], fold
-    frame["observation_id"] = [f"{fold}:{row['run']}:{index}" for index in frame["prediction_row"]]
     frame["candidate_id"] = frame["normalized_sequence"]
-    frame["mzml_path"] = row["mzml"]
-    frame["precursor_mz"], frame["charge"] = frame["prec_mz"], frame["prec_charge"]
     return frame
 
 
 def prepare_inputs(config: dict) -> Path:
-    """Save eligible predictions with their acquisition and prediction file paths.
+    """Filter predictions at the configured pseudo-FDR and save the eligible ones per acquisition.
+
+    Labels are the accepted matches of the pooled reference-only search. Each acquisition gets its
+    own score cutoff from its own labelled spectra, so every discovery set is the union of its
+    acquisitions and a held-out acquisition never informs the cutoff of a discovery one. A
+    prediction agrees with its label under the reference matching rule of ``discovery``.
 
     Parameters
     ----------
@@ -236,7 +243,8 @@ def prepare_inputs(config: dict) -> Path:
     Path
         ``inputs/COMPLETE.json`` listing acquisitions, folds, settings and searches.
     """
-    destination = Path(config["output_root"]) / "inputs"
+    root = Path(config["output_root"])
+    destination = root / "inputs"
     rows = read_cohort(Path(config["cohort"]))
     sources = {"cohort": config["cohort"], "configuration": config["configuration"]}
     for group in ("references", "taxonomy", "linkage"):
@@ -246,15 +254,37 @@ def prepare_inputs(config: dict) -> Path:
 
     destination.mkdir(parents=True, exist_ok=False)
     (destination / "observations").mkdir()
-
     for row in rows:
         row["prediction"] = row.pop("prediction_csv")
-        frame = extract_observations(row, config["selection"])
+
+    filtering = destination / "pseudo_fdr.yaml"
+    filtered = destination / "pseudo_fdr"
+    OmegaConf.save(
+        OmegaConf.create(
+            {
+                "paths": {"output_dir": str(filtered)},
+                "acquisitions": {row["sample"]: row["prediction"] for row in rows},
+                "psm_reports": [
+                    str(path) for path in dda_search.find_psm_reports(root / "searches" / "pooled_standard")
+                ],
+                "groups": {row["sample"]: [row["sample"]] for row in rows},
+                "filtering": "group",
+                "fdr": config["selection"]["fdr"],
+                "mass_equiv_max_substitutions": config["discovery"]["mass_equiv_max_substitutions"],
+            }
+        ),
+        filtering,
+    )
+    pseudo_fdr.main(filtering)
+    accepted = pd.read_csv(filtered / "accepted_predictions.csv")
+
+    for row in rows:
+        frame = extract_observations(accepted[accepted["raw_name"] == row["sample"]], config["selection"])
         target = destination / "observations" / (row["sample"] + ".parquet")
         frame.to_parquet(target, index=False)
         row["observations"] = str(target)
         row["eligible_observations"] = len(frame)
-        logger.info("Prepared {}: {} eligible physical observations", row["sample"], len(frame))
+        logger.info("Prepared {}: {} eligible predictions", row["sample"], len(frame))
 
     pd.DataFrame([{key: row[key] for key in ("sample", "group", "injection")} for row in rows]).to_csv(
         destination / "cohort.csv", index=False
@@ -306,35 +336,76 @@ def _concatenate(paths: list[Path], destination: Path) -> None:
             output.write(b"\n")
 
 
-def _prepared_databases(config: dict, candidates: dict, stage: Path) -> dict[str, Path]:
-    if set(candidates) != set(CANDIDATE_SCOPES):
-        raise ValueError("Candidate construction must cover pooled, A, B, C and all12 independently")
+def _search_config_path(config: dict, name: str) -> Path:
+    return Path(config["output_root"]) / "search_inputs" / f"{name}.yaml"
 
-    targets = stage / "reference_targets.faa"
+
+def _prepare_search(config: dict, population: dict, runs: list[dict], database: Path) -> dict:
+    destination = Path(config["output_root"]) / "search_inputs"
+    name = population["name"]
+    mzml = {run["sample"]: run["mzml"] for run in runs}
+    manifest = destination / f"{name}.fp-manifest"
+    with manifest.open("x") as handle:
+        for sample in population["run_stems"]:
+            handle.write(f"{mzml[sample]}\t{config['search']['experiment']}\t\tDDA\n")
+
+    workflow = destination / f"{name}.workflow"
+    search_config = _search_config(config, database, workflow, manifest, name)
+    dda_search.prepare_fragpipe_workflow(search_config, database, workflow)
+    config_path = _search_config_path(config, name)
+    OmegaConf.save(search_config, config_path, resolve=True)
+    return {
+        **population,
+        "config": str(config_path),
+        "database": str(database),
+        "inputs": {key: str(path) for key, path in dda_search.input_paths(search_config).items()},
+    }
+
+
+def prepare_reference_searches(config: dict) -> Path:
+    """Build the reference target/decoy FASTA and configurations of the reference-only searches.
+
+    These searches need no candidates, and their accepted matches label the spectra on which the
+    prediction score cutoffs are calibrated, so they are prepared and run first.
+
+    Parameters
+    ----------
+    config : dict
+        Resolved configuration from :func:`load_config`.
+
+    Returns
+    -------
+    Path
+        ``REFERENCE.json`` listing the reference FASTAs and the prepared reference-only searches.
+    """
+    root = Path(config["output_root"])
+    destination = root / "search_inputs"
+    destination.mkdir(parents=True, exist_ok=False)
+    rows = read_cohort(Path(config["cohort"]))
+
+    targets = destination / "reference_targets.faa"
     _concatenate([Path(config["references"][name]) for name in ("microbial", "human", "contaminant")], targets)
     with targets.open("rb") as handle:
         for line in handle:
             if line.startswith((b">rev_", b">a|alphanovo")):
                 raise ValueError("Reference inputs must contain reference targets without AN entries or decoys")
-
-    standard = stage / "standard.faa"
+    standard = destination / "standard.faa"
     dda_search.prepare_target_decoys(targets, standard)
-    databases = {"standard": standard}
 
-    for scope in CANDIDATE_SCOPES:
-        additions = stage / f"{scope}_additions.faa"
-        dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
-
-        database = stage / f"{scope}.faa"
-        _concatenate([standard, additions], database)
-        additions.unlink()
-        databases[scope] = database
-
-    return databases
+    record = {
+        "common_reference": str(targets),
+        "database": str(standard),
+        "searches": [
+            _prepare_search(config, population, rows, standard)
+            for population in select_searches(search_populations(rows, config["folds"]), expanded=False)
+        ],
+    }
+    write_json(root / "REFERENCE.json", record)
+    return root / "REFERENCE.json"
 
 
 def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
-    """Build target/decoy FASTAs and configurations for the eleven MSFragger searches.
+    """Build target/decoy FASTAs and configurations for the expanded MSFragger searches.
 
     Parameters
     ----------
@@ -347,46 +418,32 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
     Returns
     -------
     Path
-        ``PREPARED.json`` listing FASTAs, settings and paths used by searches and reports.
+        ``PREPARED.json`` listing FASTAs, settings and paths of all eleven searches.
     """
+    if set(candidates) != set(CANDIDATE_SCOPES):
+        raise ValueError("Candidate construction must cover pooled, A, B, C and all12 independently")
     root = Path(config["output_root"])
-    if (root / "PREPARED.json").exists() or (root / "search_inputs").exists():
-        raise FileExistsError("Prepared searches already exist; choose a fresh output generation")
-    raw = {row["sample"]: row for row in inputs["runs"]}
     destination = root / "search_inputs"
-    destination.mkdir(parents=True, exist_ok=False)
-    databases = _prepared_databases(config, candidates, destination)
+    reference = read_json(root / "REFERENCE.json")
 
-    prepared_rows = []
-    for population in inputs["searches"]:
-        name = population["name"]
-        scope = population["candidates"]
-        database = databases["standard" if scope is None else scope]
-
-        manifest = destination / f"{name}.fp-manifest"
-        with manifest.open("x") as handle:
-            for sample in population["run_stems"]:
-                handle.write(f"{raw[sample]['mzml']}\t{config['search']['experiment']}\t\tDDA\n")
-
-        workflow = destination / f"{name}.workflow"
-        search_config = _search_config(config, database, workflow, manifest, name)
-        dda_search.prepare_fragpipe_workflow(search_config, database, workflow)
-        config_path = destination / f"{name}.yaml"
-        OmegaConf.save(search_config, config_path, resolve=True)
-
-        prepared_rows.append(
-            {
-                **population,
-                "config": str(config_path),
-                "database": str(database),
-                "inputs": {key: str(path) for key, path in dda_search.input_paths(search_config).items()},
-            }
-        )
+    databases = {}
+    for scope in CANDIDATE_SCOPES:
+        additions = destination / f"{scope}_additions.faa"
+        dda_search.prepare_target_decoys(Path(candidates[scope]["targets"]), additions)
+        databases[scope] = destination / f"{scope}.faa"
+        _concatenate([Path(reference["database"]), additions], databases[scope])
+        additions.unlink()
 
     record = {
         "raw_inputs": str(root / "inputs" / "COMPLETE.json"),
-        "common_reference": str(destination / "reference_targets.faa"),
-        "searches": prepared_rows,
+        "common_reference": reference["common_reference"],
+        "searches": [
+            *reference["searches"],
+            *(
+                _prepare_search(config, population, inputs["runs"], databases[population["candidates"]])
+                for population in select_searches(inputs["searches"], expanded=True)
+            ),
+        ],
         "candidate_populations": candidates,
         "selection": config["selection"],
     }
@@ -403,7 +460,7 @@ def search_one(config: dict, name: str) -> Path:
     config : dict
         Resolved configuration from :func:`load_config`.
     name : str
-        Search listed in ``PREPARED.json``.
+        Search prepared under ``search_inputs``.
 
     Returns
     -------
@@ -411,13 +468,6 @@ def search_one(config: dict, name: str) -> Path:
         The search's ``COMPLETE.json``.
     """
     root = Path(config["output_root"])
-    preparation = root / "PREPARED.json"
-    prepared = read_json(preparation)
-    matches = [row for row in prepared["searches"] if row["name"] == name]
-    if len(matches) != 1:
-        raise ValueError(f"Unknown or repeated search population: {name}")
-
-    row = matches[0]
-    search_config = OmegaConf.load(row["config"])
+    search_config = OmegaConf.load(_search_config_path(config, name))
     dda_search.run_dda_search(search_config, scratch_root=Path(config["scratch_root"]))
     return root / "searches" / name / "COMPLETE.json"

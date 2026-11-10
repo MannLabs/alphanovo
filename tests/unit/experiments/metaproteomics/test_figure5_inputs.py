@@ -52,24 +52,19 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
     assert {row["name"]: (row["run_stems"], row["candidates"]) for row in searches} == expected
 
 
-def test_eligibility_preserves_saved_owners_and_score_length_bag_boundaries(tmp_path: Path, figure5_config: dict):
+def test_eligibility_keeps_repeated_predictions_at_length_and_bag_boundaries(figure5_config: dict):
     original = {
         inputs.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: "PEPTIDELK",
         inputs.PREDICTION_COLUMN_PEPTIDE_MODIFIED: "PEPTIDELK",
         inputs.PREDICTION_COLUMN_BAGS: "PEPTIDELK",
-        inputs.PREDICTION_COLUMN_SCORE: 0.9,
-        "prec_mz": 500.123,
-        "prec_charge": 2,
-        "spec_idx": 10,
-        "beam_rank": 9,
+        inputs.PREDICTION_COLUMN_SCORE: 0.95,
+        "raw_name": "sample",
     }
     rows = [
         original,
         dict(original),
-        {**original, inputs.PREDICTION_COLUMN_SCORE: 0.899},
         {**original, inputs.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: "PEPTIDEK"},
         {**original, inputs.PREDICTION_COLUMN_BAGS: "PEPTIDE[L]K"},
-        {**original, inputs.PREDICTION_COLUMN_SCORE: 0.99, "beam_rank": 1},
         {**original, inputs.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: None},
         {**original, inputs.PREDICTION_COLUMN_BAGS: None},
         {
@@ -79,16 +74,73 @@ def test_eligibility_preserves_saved_owners_and_score_length_bag_boundaries(tmp_
             inputs.PREDICTION_COLUMN_BAGS: "PEPTIDE[L]KK",
         },
     ]
-    path = tmp_path / "predictions.csv"
-    pd.DataFrame(rows).to_csv(path, index=False)
-    actual = inputs.extract_observations(
-        {"run": "sample", "prediction": str(path), "mzml": "sample.mzML"}, figure5_config["selection"]
-    )
-    assert actual.prediction_row.tolist() == [0, 1, 5, 8]
-    assert actual.beam_rank.tolist() == [9, 9, 1, 9]
-    assert actual.observation_id.tolist() == [f"physical:sample:{index}" for index in (0, 1, 5, 8)]
-    assert actual.normalized_sequence.tolist() == ["PEPTIDEIK"] * 3 + ["PEPTIDEIKK"]
-    assert actual.sequence.tolist() == ["PEPTIDELK"] * 3 + ["PEPTIDELKK"]
-    assert actual.resolved_positions.tolist() == [9] * 4
-    assert actual.precursor_mz.tolist() == [500.123] * 4
-    assert actual.charge.tolist() == [2] * 4
+    actual = inputs.extract_observations(pd.DataFrame(rows), figure5_config["selection"])
+    assert actual.index.tolist() == [0, 1, 6]
+    assert actual.normalized_sequence.tolist() == ["PEPTIDEIK"] * 2 + ["PEPTIDEIKK"]
+    assert actual.candidate_id.tolist() == actual.normalized_sequence.tolist()
+    assert actual.sequence.tolist() == ["PEPTIDELK"] * 2 + ["PEPTIDELKK"]
+
+
+def test_inputs_filter_each_acquisition_at_its_own_pseudo_fdr_cutoff(tmp_path, figure5_config):
+    predictions = {
+        "Technical_1": [(1, 0.6, "EPPTIDELK"), (2, 0.8, "ACDEFGHIK")],
+        "Inter_1": [(1, 0.9, "PEPTIDELK"), (2, 0.7, "AAAAAAAAK"), (3, 0.8, "ACDEFGHIK")],
+    }
+    labelled = {"Technical_1": [1], "Inter_1": [1, 2]}
+    cohort = []
+    for sample, rows in predictions.items():
+        frame = pd.DataFrame(rows, columns=["spec_idx", inputs.PREDICTION_COLUMN_SCORE, "sequence"])
+        frame["prec_mz"] = 500.0 + frame.spec_idx
+        frame["beam_rank"] = 0
+        for column in inputs.PREDICTION_COLUMNS - {inputs.PREDICTION_COLUMN_SCORE}:
+            frame[column] = frame.sequence
+        path = tmp_path / f"{sample}.csv"
+        frame.drop(columns="sequence").to_csv(path, index=False)
+        group = sample.split("_")[0]
+        cohort.append(
+            {
+                "sample": sample,
+                "group": group,
+                "injection": "1" if group == "Technical" else "",
+                "prediction_csv": str(path),
+                "mzml": f"{sample}.mzML",
+            }
+        )
+    pd.DataFrame(cohort).to_csv(tmp_path / "cohort.csv", index=False)
+    report = tmp_path / "output" / "searches" / "pooled_standard" / "figure5" / "psm.tsv"
+    report.parent.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            (f"{sample}.{scan}.{scan}.2", "PEPTIDELK", "", 500.0 + scan, 0.99, "ref", "")
+            for sample, scans in labelled.items()
+            for scan in scans
+        ],
+        columns=[
+            "Spectrum",
+            "Peptide",
+            "Assigned Modifications",
+            "Observed M/Z",
+            "Probability",
+            "Protein",
+            "Mapped Proteins",
+        ],
+    ).to_csv(report, sep="\t", index=False)
+    config = {
+        **figure5_config,
+        "cohort": str(tmp_path / "cohort.csv"),
+        "configuration": "figure5.yaml",
+        "output_root": str(tmp_path / "output"),
+        "references": {},
+        "taxonomy": {},
+        "linkage": {},
+        "food_catalogue": "food.json",
+        "search": {"workflow": "Default.workflow"},
+    }
+    complete = inputs.read_json(inputs.prepare_inputs(config))
+    thresholds = pd.read_csv(tmp_path / "output" / "inputs" / "pseudo_fdr" / "thresholds.csv", index_col="group")
+    assert thresholds.threshold[list(predictions)].tolist() == [0.6, 0.9]
+    observations = {run["sample"]: pd.read_parquet(run["observations"]) for run in complete["runs"]}
+    assert {sample: frame.normalized_sequence.tolist() for sample, frame in observations.items()} == {
+        "Inter_1": ["PEPTIDEIK"],
+        "Technical_1": ["EPPTIDEIK", "ACDEFGHIK"],
+    }

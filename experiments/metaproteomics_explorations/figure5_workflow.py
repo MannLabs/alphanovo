@@ -1,7 +1,8 @@
 """Build Figure 5 from saved predictions, measured spectra and protein references.
 
-The configured steps select discovery peptides, run reference-only and expanded
-searches, count accepted matches, assign taxonomy, check held-out recovery and
+The configured steps run the reference-only searches, filter predictions at a
+pseudo-FDR calibrated on their accepted matches, select discovery peptides, run the
+expanded searches, count accepted matches, assign taxonomy, check held-out recovery and
 UHGP-90 clustering omissions, then draw the main figure and supplement. Large steps
 run inside SLURM jobs; the same configuration supplies their paths and resources.
 
@@ -39,6 +40,8 @@ class Stage(StrEnum):
     """Processing steps that can run in separate SLURM jobs."""
 
     ALL = "all"
+    REFERENCE_PREPARE = "reference-prepare"
+    REFERENCE_SEARCH = "reference-search"
     INPUTS = "inputs"
     CANDIDATES = "candidates"
     PREPARE = "prepare"
@@ -47,6 +50,9 @@ class Stage(StrEnum):
     TAXONOMY = "taxonomy"
     VALIDATION = "validation"
     RENDER = "render"
+
+
+SEARCH_STAGES = (Stage.REFERENCE_SEARCH, Stage.SEARCH)
 
 
 def _raw(config: dict) -> dict:
@@ -75,12 +81,16 @@ def _prepare(config: dict) -> None:
     inputs.prepare_searches(config, raw, populations)
 
 
-def _search(config: dict, name: str | None = None) -> None:
-    prepared = inputs.read_json(Path(config["output_root"]) / "PREPARED.json")
-    names = [row["name"] for row in prepared["searches"]]
+def _search_names(config: dict, stage: Stage) -> list[str]:
+    populations = inputs.search_populations(inputs.read_cohort(Path(config["cohort"])), config["folds"])
+    return [population["name"] for population in inputs.select_searches(populations, expanded=stage == Stage.SEARCH)]
+
+
+def _search(config: dict, stage: Stage, name: str | None = None) -> None:
+    names = _search_names(config, stage)
     if name is not None:
         if name not in names:
-            raise ValueError(f"Unknown search population: {name}")
+            raise ValueError(f"Unknown search population for stage {stage}: {name}")
         names = [name]
     for selected in names:
         logger.info("Native search: {}", selected)
@@ -116,15 +126,17 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
     stage : Stage
         Step to run, or ``Stage.ALL`` for every step in order.
     search_name : str or None, optional
-        Single search for ``Stage.SEARCH``.
+        Single search for ``Stage.REFERENCE_SEARCH`` or ``Stage.SEARCH``.
     scope : str or None, optional
         Single discovery set for ``Stage.CANDIDATES``.
     """
     functions = {
+        Stage.REFERENCE_PREPARE: inputs.prepare_reference_searches,
+        Stage.REFERENCE_SEARCH: lambda config: _search(config, Stage.REFERENCE_SEARCH, search_name),
         Stage.INPUTS: inputs.prepare_inputs,
-        Stage.CANDIDATES: _candidates,
+        Stage.CANDIDATES: lambda config: _candidates(config, scope),
         Stage.PREPARE: _prepare,
-        Stage.SEARCH: _search,
+        Stage.SEARCH: lambda config: _search(config, Stage.SEARCH, search_name),
         Stage.REPORT: _report,
         Stage.TAXONOMY: lambda config: taxonomy.run(Path(config["output_root"]), config),
         Stage.VALIDATION: _validate,
@@ -137,12 +149,7 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
         configuration = {**config, "scratch_root": temporary}
         for selected in stages:
             logger.info("Figure 5 stage: {}", selected)
-            if selected == Stage.SEARCH:
-                _search(configuration, search_name)
-            elif selected == Stage.CANDIDATES:
-                _candidates(configuration, scope)
-            else:
-                functions[selected](configuration)
+            functions[selected](configuration)
 
 
 @app.command("run")
@@ -150,7 +157,7 @@ def run_cli(  # noqa: PLR0913
     config: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
     stage: Annotated[Stage, typer.Option()] = Stage.ALL,
     search_name: Annotated[str | None, typer.Option()] = None,
-    search_index: Annotated[int | None, typer.Option(min=0, max=10, hidden=True)] = None,
+    search_index: Annotated[int | None, typer.Option(min=0, hidden=True)] = None,
     scope: Annotated[str | None, typer.Option()] = None,
     scope_index: Annotated[int | None, typer.Option(min=0, hidden=True)] = None,
 ) -> None:
@@ -161,10 +168,9 @@ def run_cli(  # noqa: PLR0913
             raise ValueError("An array scope index requires stage candidates without --scope")
         scope = list(screening.discovery_scopes(_raw(configuration)))[scope_index]
     if search_index is not None:
-        if stage != Stage.SEARCH or search_name is not None:
-            raise ValueError("An array search index requires stage search without --search-name")
-        prepared = inputs.read_json(Path(configuration["output_root"]) / "PREPARED.json")
-        search_name = prepared["searches"][search_index]["name"]
+        if stage not in SEARCH_STAGES or search_name is not None:
+            raise ValueError("An array search index requires a search stage without --search-name")
+        search_name = _search_names(configuration, stage)[search_index]
     execute(configuration, stage, search_name=search_name, scope=scope)
 
 
@@ -178,11 +184,11 @@ def submit_cli(
 ) -> None:
     """Submit the selected processing steps as a CPU SLURM job and print its job ID."""
     configuration = inputs.load_config(config)
-    if search_name is not None and stage != Stage.SEARCH:
-        raise ValueError("--search-name is valid only for --stage search")
-    array = stage == Stage.CANDIDATES or (stage == Stage.SEARCH and search_name is None)
+    if search_name is not None and stage not in SEARCH_STAGES:
+        raise ValueError("--search-name is valid only for a search stage")
+    array = stage == Stage.CANDIDATES or (stage in SEARCH_STAGES and search_name is None)
     if array_parallelism != 1 and not array:
-        raise ValueError("--array-parallelism requires stage candidates, or stage search without --search-name")
+        raise ValueError("--array-parallelism requires stage candidates, or a search stage without --search-name")
     resources = configuration["resources"]
     logs = Path(configuration["output_root"]) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -232,11 +238,11 @@ def submit_cli(
         arguments.append(f"--dependency=afterok:{':'.join(after)}")
     wrapped = shlex.join(command)
     if array:
-        rows = inputs.read_cohort(Path(configuration["cohort"]))
-        if stage == Stage.SEARCH:
-            tasks = len(inputs.search_populations(rows, configuration["folds"]))
+        if stage in SEARCH_STAGES:
+            tasks = len(_search_names(configuration, stage))
             wrapped += ' --search-index "$SLURM_ARRAY_TASK_ID"'
         else:
+            rows = inputs.read_cohort(Path(configuration["cohort"]))
             raw = {"runs": rows, "folds": inputs.cohort_folds(rows, configuration["folds"])}
             tasks = len(screening.discovery_scopes(raw))
             wrapped += ' --scope-index "$SLURM_ARRAY_TASK_ID"'
