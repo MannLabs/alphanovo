@@ -12,10 +12,8 @@ from experiments.entrapment.dda import load_accepted, sweep_rows
 from experiments.metaproteomics_explorations.entrapment_controls import (
     _group_patterns,
     _matching_patterns,
-    _unshufflable,
     prediction_universe,
     prepare_controls,
-    validate_pairs,
     write_interleaved_database,
 )
 
@@ -74,20 +72,8 @@ def test_shuffle_redraw_is_deterministic_and_keeps_all_targets():
     assert not dropped
     assert iterations[0]["rejected_count"] >= 1
     assert control not in dict(pairs).values()
-    validate_pairs(set(targets), pairs)
+    assert {parent for parent, _ in pairs} == set(targets)
     assert all(Counter(parent) == Counter(shuffle) and parent[-1] == shuffle[-1] for parent, shuffle in pairs)
-
-
-def test_missing_partner_cannot_shrink_frozen_candidates():
-    with pytest.raises(ValueError, match="Every frozen candidate"):
-        validate_pairs({"ACDEFGHIK", "PEPTAGIDEK"}, [("ACDEFGHIK", "GFEDCAHIK")])
-
-
-@pytest.mark.parametrize("pattern", ["[ACDEFGHIK]", "[ACDEFGHI]K"])
-def test_fully_unresolved_proposal_prevents_false_control(pattern):
-    patterns = _group_patterns({pattern})
-    assert _unshufflable({"ACDEFGHIK", "PEPTAGIDEK"}, patterns) == {"ACDEFGHIK"}
-    assert not _unshufflable({"ACDEFGHIK"}, _group_patterns({"ACDE[FG]HIK"}))
 
 
 @pytest.fixture
@@ -114,7 +100,6 @@ def control_inputs(tmp_path):
         "source_root": str(source),
         "paths": {"output_dir": str(output)},
         "scratch_root": str(scratch),
-        "excluded_targets": ["ESDNFPFFER", "INAEHSNIHK"],
         "workflow": {"stages": {"prepare": {"cpus_per_task": 1}}},
     }
     prepared = {
@@ -125,56 +110,56 @@ def control_inputs(tmp_path):
     return config, prepared
 
 
-def test_only_explicit_exclusions_change_candidates_and_all_predictions_still_exclude(control_inputs):
+def test_candidates_without_a_control_are_dropped_and_all_predictions_still_exclude(control_inputs):
     config, prepared = control_inputs
     source = Path(prepared["candidate_populations"]["pooled"]["targets"])
     original = source.read_bytes()
     receipt = prepare_controls(config, prepared)
     assert receipt["T_A"] == ["ACDEFGHIK"]
     assert receipt["n_source_target"] == 3
-    assert receipt["excluded_targets"] == ["ESDNFPFFER", "INAEHSNIHK"]
+    assert receipt["n_target"] == receipt["n_entrap"] == 1
+    assert receipt["dropped_unshufflable_targets"] == ["ESDNFPFFER", "INAEHSNIHK"]
     assert receipt["prediction_universe_sequences"] == receipt["prediction_universe_bag_patterns"] == 3
     assert list(fasta.read(receipt["inputs"]["targets"])) == [("a|alphanovo_1", "ACDEFGHIK")]
     assert source.read_bytes() == original
-    validate_pairs({"ACDEFGHIK"}, receipt["pairs"])
 
 
-def test_retries_screen_only_new_controls_and_save_accepted_pairs(tmp_path):
+def test_retries_screen_only_new_controls():
     checked = set()
-    checkpoint = tmp_path / "accepted_pairs.json"
+    passes = []
 
     def screen(candidates):
         sequences = {sequence for _, sequence in candidates}
         assert not sequences & checked
         checked.update(sequences)
-        return {sequence for target, sequence in candidates if target == "ACDEFGHIK" or checkpoint.exists()}, {}
+        passes.append(len(candidates))
+        return {sequence for target, sequence in candidates if target == "ACDEFGHIK" or len(passes) > 1}, {}
 
     targets = {"ACDEFGHIK", "PEPTAGIDEK"}
-    pairs, _, missing = build_shuffled_pairs(sorted(targets), targets, screen, checkpoint)
+    pairs, _, missing = build_shuffled_pairs(sorted(targets), targets, screen)
     assert not missing
-    saved = json.loads(checkpoint.read_text())
-    assert dict(saved["pairs"]) == dict(pairs)
-    assert saved["unpaired_targets"] == []
+    assert {target for target, _ in pairs} == targets
+    assert len(passes) == 2
 
 
-def test_short_parent_exhaustion_finds_control_missed_by_random_draws(monkeypatch):
-    monkeypatch.setattr(build.random.Random, "sample", lambda self, sequence, size: list(sequence))
-    parent, control = "ACDEFGHIK", "GFEDCAHIK"
-    pairs, _, missing = build_shuffled_pairs([parent], {parent}, lambda candidates: ({control}, {}))
-    assert pairs == [(parent, control)]
-    assert missing == []
+def test_target_is_dropped_after_the_rejection_limit():
+    passes = []
 
+    def reject(candidates):
+        passes.append(candidates)
+        return set(), {}
 
-def test_mass_equivalence_excludes_original_predictions_without_excluding_prior_trials(monkeypatch):
-    parent, first, second = "ACDEFGHIK", "GFEDCAHIK", "FGEDCAHIK"
-    draws = iter([first, second])
-    monkeypatch.setattr(build.random.Random, "sample", lambda self, sequence, size: list(next(draws, parent)[:-1]))
-    # Reject the first trial. It is mass-equivalent to the second, but was never a prediction.
-    pairs, _, missing = build_shuffled_pairs([parent], {parent}, lambda candidates: ({second}, {}))
-    assert pairs == [(parent, second)]
-    assert missing == []
-    pairs, _, _ = build_shuffled_pairs([parent], {parent, first}, lambda candidates: ({second}, {}))
+    pairs, iterations, dropped = build_shuffled_pairs(["ACDEFGHIK"], {"ACDEFGHIK"}, reject)
     assert pairs == []
+    assert dropped == ["ACDEFGHIK"]
+    assert len(passes) == len(iterations) == build.MAX_SHUFFLE_FILTER_ATTEMPTS
+    assert len({control for candidates in passes for _, control in candidates}) == len(passes)
+
+
+def test_target_without_a_permitted_shuffle_is_dropped_before_screening():
+    pairs, _, dropped = build_shuffled_pairs(["AAAAK"], {"AAAAK"}, lambda candidates: pytest.fail("screened"))
+    assert pairs == []
+    assert dropped == ["AAAAK"]
 
 
 @pytest.mark.parametrize("control", ["GFEDCAHIK", "IHGFEDCAK"])

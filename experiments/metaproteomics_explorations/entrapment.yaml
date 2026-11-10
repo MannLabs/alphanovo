@@ -2,7 +2,6 @@ source_root: /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/figure5_20261
 paths:
   output_dir: /fs/pool/pool-mann-projects/Lebedev/entrapment/figure5_20261104/shuffled
 scratch_root: ${paths.output_dir}/scratch
-excluded_targets: [ESDNFPFFER, INAEHSNIHK, QQQQQQQQQQII, QQQQQQQQQQQII, EQEEEERGR, IFDNDIYTK]
 workflow:
   executor:
     cluster: slurm

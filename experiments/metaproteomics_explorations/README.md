@@ -43,27 +43,18 @@ the Arimo font.
 
 ## Pooled shuffled entrapment
 
-The entrapment experiment adds one shuffled control for every retained pooled
-candidate, including candidates with unresolved residue order. The explicit
-`excluded_targets` list removes `ESDNFPFFER` and `INAEHSNIHK`, whose possible
-shuffles are all covered by other proposed bags, and `QQQQQQQQQQII`,
-`QQQQQQQQQQQII`, `EQEEEERGR` and `IFDNDIYTK`, whose alternatives all match the
-reference or other predictions.
-Their predictions remain in
-the control exclusion checks. Controls preserve
+The entrapment experiment pairs pooled candidates, including candidates with
+unresolved residue order, with one shuffled control each. Controls preserve
 composition, length and the C-terminal residue. They exclude reference matches,
 all proposed sequences and mass-equivalent alternatives, and all proposed
-ambiguity patterns at every score and beam. A control compatible with its parent
-or any other prediction is redrawn. Preparation stops if it cannot retain every
-remaining candidate with a valid control. The pairing receipt records both the
-original candidate count and the explicit exclusions.
+ambiguity patterns at every score and beam.
 
-Controls that already passed the fixed prediction and reference exclusions stay
-accepted during retries. Only newly drawn controls are screened again. Each
-screening pass saves accepted pairs and the remaining parents in scratch storage.
-After random retries, short parents receive exhaustive permutation checks.
-Preparation constructs the full pairing from the original inputs without a
-separate recovery job or prepared-controls file.
+Controls come from `experiments.entrapment.build.build_shuffled_pairs`, the
+routine of the cross-species entrapment panels: every pass draws one random
+shuffle for each candidate still without a control and screens the new draws.
+A candidate is dropped from the entrapment search after 20 rejected shuffles.
+Its predictions remain in the control exclusion checks. The pairing receipt records the original candidate count and the
+dropped candidates.
 
 ```bash
 ssh -F /dev/null hpcl11
@@ -85,6 +76,6 @@ the shared lower, combined and paired estimates, before and after requiring PSM
 probability ≥0.99. Counts use distinct complete I/L-equivalent candidate/control
 sequences of 9–30 residues. The denominator excludes reference-shared assignments
 and shorter digestion products. Per-acquisition summaries use the pooled filters.
-The output directory holds the pairing receipt, construction exclusions, pooled
+The output directory holds the pairing receipt, pooled
 and per-acquisition sweep CSVs, the 1% summary and editable PDF/PNG calibration
 plots. Temporary files and caches also stay in that directory.

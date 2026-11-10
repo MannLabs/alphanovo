@@ -51,16 +51,6 @@ def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
     }
 
 
-def _unshufflable(targets: set[str], patterns: dict) -> set[str]:
-    return {
-        target
-        for target in targets
-        for elements in patterns.get("".join(sorted(target)), ())
-        if (len(elements) == 1 and isinstance(elements[0], Counter))
-        or (len(elements) == 2 and isinstance(elements[0], Counter) and elements[1] == target[-1])
-    }
-
-
 def prediction_universe(runs: list[dict], targets: set[str]) -> tuple[set[str], set[str], dict[str, float]]:
     """Read all scores and beams, without the candidate selection filters.
 
@@ -80,7 +70,7 @@ def prediction_universe(runs: list[dict], targets: set[str]) -> tuple[set[str], 
     patterns: set[str] = set()
     scores: dict[str, float] = {}
     columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_SCORE]
-    for frame in build._prediction_frames([Path(run["prediction"]) for run in runs], columns):
+    for frame in build.prediction_frames([Path(run["prediction"]) for run in runs], columns):
         normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
         sequences.update(normalized.dropna())
         bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
@@ -95,37 +85,13 @@ def prediction_universe(runs: list[dict], targets: set[str]) -> tuple[set[str], 
     return sequences, patterns, scores
 
 
-def validate_pairs(targets: set[str], pairs: list[tuple[str, str]]) -> None:
-    """Require a distinct, composition-matched control for every original candidate.
-
-    Parameters
-    ----------
-    targets : set of str
-        Frozen candidate population.
-    pairs : list of tuple
-        Proposed candidate/control pairs.
-
-    Raises
-    ------
-    ValueError
-        If pairing changes the candidates or violates shuffle constraints.
-    """
-    parents, controls = zip(*pairs, strict=True) if pairs else ((), ())
-    if len(pairs) != len(targets) or set(parents) != targets or len(set(controls)) != len(controls):
-        raise ValueError("Every frozen candidate must have exactly one distinct shuffled control")
-    if targets & set(controls):
-        raise ValueError("A shuffled control is an original candidate")
-    if any(parent[-1] != control[-1] or Counter(parent) != Counter(control) for parent, control in pairs):
-        raise ValueError("A shuffle changed its parent's composition or C terminus")
-
-
 def prepare_controls(config: dict, prepared: dict) -> dict:
-    """Construct controls after applying only the explicitly configured exclusions.
+    """Construct controls and keep the candidates that received one.
 
     Parameters
     ----------
     config : dict
-        Source, output, scratch, explicit exclusions and preparation resources.
+        Source, output, scratch and preparation resources.
     prepared : dict
         Existing pooled search preparation record.
 
@@ -141,32 +107,10 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     source_targets = {normalize_peptide_sequence(sequence) for _, sequence in records}
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
-    excluded = {normalize_peptide_sequence(sequence) for sequence in config["excluded_targets"]}
-    if excluded - source_targets:
-        raise ValueError(
-            f"Configured exclusions are absent from the original candidates: {sorted(excluded - source_targets)}"
-        )
-    targets = source_targets - excluded
-    target_path = root / "inputs" / "targets.faa"
-    with target_path.open("x") as handle:
-        fasta.write(
-            ((header, sequence) for header, sequence in records if normalize_peptide_sequence(sequence) in targets),
-            output=handle,
-        )
     runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
-    universe, patterns, scores = prediction_universe(runs, targets)
+    universe, patterns, scores = prediction_universe(runs, source_targets)
     ambiguity = _group_patterns(patterns)
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
-    blocked = _unshufflable(targets, ambiguity)
-    if blocked:
-        write_json(
-            root / "shuffle_construction.json",
-            {
-                "unpaired_targets": sorted(blocked),
-                "reason": "A proposed ambiguity pattern permits every composition- and C-terminus-preserving shuffle",
-            },
-        )
-        raise ValueError(f"{len(blocked)} frozen candidates cannot have a control outside all proposed bags")
     reference = extend_fasta.load_reference_fasta([Path(prepared["common_reference"])])
 
     def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict]:
@@ -175,33 +119,36 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         record = {"ambiguity_rejected": len(rejected)}
         if not remaining:
             return set(), record
-        result = build._filter_candidates(
+        result = build.filter_candidates(
             [sequence for _, sequence in remaining],
             [scores[target] for target, _ in remaining],
             reference,
             Path(config["scratch_root"]) / "shuffle_candidates.csv",
             workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
         )
-        return set(result.novel_peptides), {**record, **build._result_receipt(result)}
+        return set(result.novel_peptides), {**record, **build.result_receipt(result)}
 
-    pairs, iterations, dropped = build.build_shuffled_pairs(
-        sorted(targets), universe, screen, Path(config["scratch_root"]) / "accepted_pairs.json"
-    )
-    write_json(root / "shuffle_construction.json", {"iterations": iterations, "unpaired_targets": dropped})
-    validate_pairs(targets, pairs)
+    pairs, iterations, dropped = build.build_shuffled_pairs(sorted(source_targets), universe, screen)
+    targets = {parent for parent, _ in pairs}
+    target_path = root / "inputs" / "targets.faa"
+    with target_path.open("x") as handle:
+        fasta.write(
+            ((header, sequence) for header, sequence in records if normalize_peptide_sequence(sequence) in targets),
+            output=handle,
+        )
     receipt = {
         "target": "pooled",
         "entrap": "shuffled",
         "r": len(pairs) / len(targets),
         "n_target": len(targets),
         "n_source_target": len(source_targets),
-        "excluded_targets": sorted(excluded),
+        "dropped_unshufflable_targets": dropped,
         "n_entrap": len(pairs),
         "T_A": [parent for parent, _ in pairs],
         "E_A": [control for _, control in pairs],
         "pairs": pairs,
         "shuffle_seed": build.SHUFFLED_SEED,
-        "target_universe_screen": build._universe_screen_receipt(),
+        "target_universe_screen": build.universe_screen_receipt(),
         "inputs": {
             "targets": str(target_path),
             "source_targets": original["targets"],

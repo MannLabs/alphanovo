@@ -3,10 +3,9 @@
 import json
 import random
 import tempfile
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict
-from itertools import permutations
-from math import factorial
 from pathlib import Path
 
 import pandas as pd
@@ -111,7 +110,7 @@ def _universe_paths(
     return matches
 
 
-def _prediction_frames(paths: list[Path], columns: list[str]) -> Iterator[pd.DataFrame]:
+def prediction_frames(paths: list[Path], columns: list[str]) -> Iterator[pd.DataFrame]:
     """Read prediction chunks with normalized sequences and no score or beam selection."""
     for path in paths:
         for frame in pd.read_csv(path, usecols=columns, chunksize=100_000):
@@ -130,7 +129,7 @@ def _peptide_universe(paths: list[Path]) -> set[str]:
     """I/L-normalized peptides appearing anywhere in the given prediction CSVs."""
     return {
         sequence
-        for frame in _prediction_frames(paths, [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED])
+        for frame in prediction_frames(paths, [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED])
         for sequence in frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna()
     }
 
@@ -237,7 +236,7 @@ def _filter_options() -> FilterOptions:
 
 def _best_score_map(prediction_csv: Path) -> dict[str, float]:
     scores = {}
-    for frame in _prediction_frames([prediction_csv], [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]):
+    for frame in prediction_frames([prediction_csv], [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE]):
         for peptide, score in (
             frame.dropna().groupby(PREDICTION_COLUMN_PEPTIDE_UNMODIFIED)[PREDICTION_COLUMN_SCORE].max().items()
         ):
@@ -290,7 +289,19 @@ def _score_match(
     return chosen[:requested]
 
 
-def _result_receipt(result: FilterResult) -> dict[str, object]:
+def result_receipt(result: FilterResult) -> dict[str, object]:
+    """Summarise a reference screen for the build record.
+
+    Parameters
+    ----------
+    result : FilterResult
+        Outcome of the FASTA-extension reference filters.
+
+    Returns
+    -------
+    dict
+        Filter counts, the options used and the summary entries.
+    """
     return {
         "stats": asdict(result.stats),
         "options": asdict(result.options),
@@ -298,7 +309,14 @@ def _result_receipt(result: FilterResult) -> dict[str, object]:
     }
 
 
-def _universe_screen_receipt() -> dict[str, object]:
+def universe_screen_receipt() -> dict[str, object]:
+    """Describe how shuffles are screened against the predictions.
+
+    Returns
+    -------
+    dict
+        Match direction and maximum number of mass-equivalent substitutions.
+    """
     return {
         "direction": UNIVERSE_MATCH_DIRECTION,
         "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -435,9 +453,9 @@ def build_foreign_panel(  # noqa: PLR0913
         "n_entrap": len(entrapment_peptides),
         "T_A": target_peptides,
         "E_A": sorted(entrapment_peptides),
-        "target_filter": _result_receipt(target_result),
-        "entrap_filter": _result_receipt(entrap_result),
-        "target_universe_screen": _universe_screen_receipt(),
+        "target_filter": result_receipt(target_result),
+        "entrap_filter": result_receipt(entrap_result),
+        "target_universe_screen": universe_screen_receipt(),
         "removed_target_predicted": len(target_predicted),
         "removed_target_predicted_exact": len(all_entrapment_candidates & target_prediction_universe),
         "score_match_seed": FOREIGN_SEED,
@@ -485,20 +503,35 @@ def foreign(  # noqa: PLR0913
     )
 
 
-def _shuffle_candidates(peptide: str, rng: random.Random, forbidden: set[str], limit: int | None) -> Iterator[str]:
-    """Draw distinct C-terminal-preserving trials, or exhaust a short prefix."""
-    if limit is None:
-        draws = ("".join(head) + peptide[-1] for head in permutations(peptide[:-1]))
-    else:
-        draws = ("".join(rng.sample(peptide[:-1], len(peptide) - 1)) + peptide[-1] for _ in range(100 * limit))
-    seen = set()
-    for candidate in draws:
-        if candidate not in forbidden and candidate not in seen:
-            seen.add(candidate)
-            yield candidate
+def _shuffle(
+    peptide: str,
+    rng: random.Random,
+    forbidden: set[str],
+    universe_lookup_table: dict[str, tuple[str, ...]],
+    max_tries: int = 100,
+) -> str | None:
+    """Draw a shuffle of one peptide that the target never proposed.
+
+    The C-terminal residue stays put so the shuffle remains a tryptic peptide. A draw is rejected
+    when the target predicted it, either exactly or up to an equal-mass substitution, for the same
+    reason a foreign candidate is: the target's own evidence would support the "false" discovery.
+    """
+    if len(peptide) < 3:
+        return None
+    head = list(peptide[:-1])
+    tail = peptide[-1]
+    for _ in range(max_tries):
+        rng.shuffle(head)
+        candidate = "".join(head) + tail
+        if candidate == peptide or candidate in forbidden:
+            continue
+        if _candidate_is_explained_by_universe(candidate, forbidden, universe_lookup_table):
+            continue
+        return candidate
+    return None
 
 
-def _filter_candidates(
+def filter_candidates(
     peptides: Sequence[str],
     scores: Sequence[float],
     filter_reference: dict[str, str],
@@ -536,13 +569,13 @@ def _build_filtered_shuffles(
         directory = Path(temp_dir)
 
         def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict[str, object]]:
-            result = _filter_candidates(
+            result = filter_candidates(
                 [sequence for _, sequence in candidates],
                 [target_scores[target] for target, _ in candidates],
                 filter_reference,
                 directory / "shuffle_candidates.csv",
             )
-            return set(result.novel_peptides), _result_receipt(result)
+            return set(result.novel_peptides), result_receipt(result)
 
         return build_shuffled_pairs(target_peptides, all_target_predictions, screen)
 
@@ -551,90 +584,74 @@ def build_shuffled_pairs(
     target_peptides: list[str],
     all_target_predictions: set[str],
     screen: Callable[[list[tuple[str, str]]], tuple[set[str], dict[str, object]]],
-    checkpoint: Path | None = None,
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
     """Pair targets with screened, C-terminus-preserving shuffled controls.
+
+    Every pass draws one shuffle for each target still without a control and
+    screens the new draws. A target is dropped when no permitted shuffle can be
+    drawn or after ``MAX_SHUFFLE_FILTER_ATTEMPTS`` screened shuffles are rejected.
+    A drawn shuffle is never proposed again, and later draws may not be
+    mass-equivalent to it.
 
     Parameters
     ----------
     target_peptides : list of str
         Distinct I/L-normalized candidates.
     all_target_predictions : set of str
-        Original predictions excluded exactly and by mass-equivalent alternatives.
+        Predictions excluded exactly and by mass-equivalent alternatives.
     screen : callable
-        Screen newly drawn (parent, control) pairs and return accepted control
-        sequences and a screening record. Previously accepted pairs stay fixed.
-    checkpoint : pathlib.Path, optional
-        Save accepted pairs and unpaired parents after each screening pass.
+        Screen newly drawn (target, control) pairs and return the accepted
+        control sequences and a screening record.
 
     Returns
     -------
     tuple
-        Sorted pairs, screening records and targets without a valid control.
-        Callers requiring an unchanged population must reject unpaired targets.
+        Sorted pairs, one record per pass and the sorted dropped targets.
     """
     rng = random.Random(SHUFFLED_SEED)  # noqa: S311 - deterministic entrapment shuffling
-    lookup = _invert_swap_table(build_swap_table())
-    predictions = set(target_peptides) | all_target_predictions
-    forbidden = set(target_peptides)
+    universe_lookup_table = _invert_swap_table(build_swap_table())
+    forbidden = set(target_peptides) | all_target_predictions
     pairs: dict[str, str] = {}
-    pending = set(target_peptides)
-    iterations = []
-    iteration = 0
-    while pending and iteration < MAX_SHUFFLE_FILTER_ATTEMPTS:
-        candidates = []
-        exhaustive = set()
-        for target in sorted(pending):
-            limit = 1 if iteration == 0 else 128
-            if iteration >= 2 and factorial(len(target) - 1) <= 100_000:
-                limit = None
-                exhaustive.add(target)
-            drawn = 0
-            for candidate in _shuffle_candidates(target, rng, forbidden, limit):
-                if _candidate_is_explained_by_universe(candidate, predictions, lookup):
-                    forbidden.add(candidate)
-                    continue
-                candidates.append((target, candidate))
-                drawn += 1
-                if limit is not None and drawn >= limit:
-                    break
-        accepted, record = screen(candidates) if candidates else (set(), {})
-        forbidden.update(sequence for _, sequence in candidates if sequence not in accepted)
-        for target, candidate in candidates:
-            if target not in pairs and candidate in accepted and candidate not in forbidden:
-                pairs[target] = candidate
-                forbidden.add(candidate)
-        pending.difference_update(pairs)
+    active_targets = set(target_peptides)
+    rejection_counts: defaultdict[str, int] = defaultdict(int)
+    dropped_targets: set[str] = set()
+    iterations: list[dict[str, object]] = []
+    for iteration in range(100):
+        drawn = []
+        for target in sorted(active_targets):
+            if target in pairs:
+                continue
+            candidate = _shuffle(target, rng, forbidden, universe_lookup_table)
+            if candidate is None:
+                active_targets.remove(target)
+                dropped_targets.add(target)
+                continue
+            drawn.append((target, candidate))
+            forbidden.add(candidate)
+        accepted, record = screen(drawn) if drawn else (set(), {})
+        rejected_targets = {target for target, candidate in drawn if candidate not in accepted}
+        pairs.update((target, candidate) for target, candidate in drawn if candidate in accepted)
+        for target in rejected_targets:
+            rejection_counts[target] += 1
+        exhausted_targets = {
+            target for target in rejected_targets if rejection_counts[target] >= MAX_SHUFFLE_FILTER_ATTEMPTS
+        }
         iterations.append(
             {
                 "iteration": iteration + 1,
-                "candidate_count": len(candidates),
+                "candidate_count": len(pairs) + len(rejected_targets),
                 "accepted_count": len(pairs),
-                "rejected_count": len(pending),
-                "exhausted_targets": sorted(pending & exhaustive),
+                "rejected_count": len(rejected_targets),
+                "rejected_targets": sorted(rejected_targets),
+                "exhausted_targets": sorted(exhausted_targets),
                 "filter": record,
             }
         )
-        logger.info(
-            "Shuffle pass {}: {} paired, {} unpaired",
-            iteration + 1,
-            len(pairs),
-            len(set(target_peptides) - pairs.keys()),
-        )
-        if checkpoint is not None:
-            temporary = checkpoint.with_suffix(".json.tmp")
-            temporary.write_text(
-                json.dumps(
-                    {
-                        "pairs": sorted(pairs.items()),
-                        "unpaired_targets": sorted(set(target_peptides) - pairs.keys()),
-                    }
-                )
-            )
-            temporary.replace(checkpoint)
-        pending.difference_update(exhaustive)
-        iteration += 1
-    return sorted(pairs.items()), iterations, sorted(set(target_peptides) - pairs.keys())
+        active_targets.difference_update(exhausted_targets)
+        dropped_targets.update(exhausted_targets)
+        if not (rejected_targets - exhausted_targets):
+            return sorted(pairs.items()), iterations, sorted(dropped_targets)
+    raise RuntimeError("Shuffled entrapment filtering did not converge after 100 iterations")
 
 
 def build_shuffled_panel(  # noqa: PLR0913
@@ -703,8 +720,8 @@ def build_shuffled_panel(  # noqa: PLR0913
         "E_A": entrapment_peptides,
         "pairs": pairs,
         "dropped_unshufflable_targets": dropped_targets,
-        "target_filter": _result_receipt(target_result),
-        "target_universe_screen": _universe_screen_receipt(),
+        "target_filter": result_receipt(target_result),
+        "target_universe_screen": universe_screen_receipt(),
         "shuffle_filter_iterations": shuffle_iterations,
         "shuffle_seed": SHUFFLED_SEED,
         "inputs": {
