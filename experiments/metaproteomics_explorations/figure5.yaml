@@ -56,7 +56,7 @@ validation:
 resources:
   cpus: 128
   memory_gb: 800
-  workers: 32
+  workers: 64
   ram_gb: 400
   timeout_minutes: 1440
   native_threads: 1

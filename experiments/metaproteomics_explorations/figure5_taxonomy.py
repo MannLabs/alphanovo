@@ -124,7 +124,7 @@ def accepted_psms(run_root: Path) -> pd.DataFrame:
 def _annotate_run(mzml: str, psms: pd.DataFrame, batch_size: int) -> pd.DataFrame:
     translator = evidence.MSFraggerModificationTranslator(list(evidence.MODIFICATIONS), 0.0001, {})
     records = []
-    with evidence.StrictIndexedMzML(mzml, use_index=True, read_schema=False, iterative=True) as reader:
+    with evidence.PreIndexedMzML(mzml, use_index=True, read_schema=False, iterative=True) as reader:
         scans = evidence.native_index(reader)
         for batch in batched(psms.to_dict("records"), batch_size, strict=False):
             translated = list(evidence.translate_batch(list(batch), translator))
@@ -582,7 +582,7 @@ def run(run_root: Path, config: dict) -> None:
     workers = config["resources"]["workers"]
     prepare(run_root, output, workers)
     references = {name: config["references"][key.split(".")[1]] for name, key in REFERENCES.items()}
-    hits = reference_scan.scan(output / "queries.parquet", references, output / "scan", workers, 64 * 1024**2)
+    hits = reference_scan.scan(output / "queries.parquet", references, output / "scan", workers)
     files = config["taxonomy"]
     taxonomy = load_taxonomy(*(Path(files[name]) for name in ("nodes", "names", "merged", "deleted")))
     table = figure_table(peptide_taxonomy(output, hits, taxonomy), taxonomy)

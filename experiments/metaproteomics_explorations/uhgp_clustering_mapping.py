@@ -1,8 +1,8 @@
 """Find every exact peptide occurrence in the baseline and UHGP100 protein FASTAs.
 
 Reads the peptides credited only to appended AlphaNovo entries from
-``population/peptides.parquet``. Worker processes scan fixed-size partitions of
-both FASTAs with one shared peptide index (see ``forkserver_scan``), keeping
+``population/peptides.parquet``. Forked worker processes scan fixed-size partitions
+of both FASTAs with one shared peptide automaton (see ``fasta_partitions``), keeping
 repeated protein records, overlapping matches and their positions. Isoleucine
 and leucine match each other.
 
@@ -12,14 +12,20 @@ found in UHGP100 but absent from the searched baseline.
 
 from pathlib import Path
 
+import ahocorasick
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from loguru import logger
 
-from experiments.metaproteomics_explorations import forkserver_scan
-from experiments.metaproteomics_explorations.prepared_sequence_mapping import PreparedSequenceIndex
+from alphanovo.utils.fasta_mapping import scan_protein_slices
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations.fasta_partitions import (
+    PARTITION_BYTES,
+    partition_count,
+    read_fasta_partition,
+)
 
 SOURCES = ("baseline", "uhgp100")
 HIT_SCHEMA = pa.schema(
@@ -35,52 +41,20 @@ HIT_SCHEMA = pa.schema(
 )
 
 
-def build_index(settings: dict) -> PreparedSequenceIndex:
-    """Index the peptides listed in the scan settings by their list position.
-
-    Parameters
-    ----------
-    settings : dict
-        Scan settings with the I/L-normalized peptides under ``norms``.
-
-    Returns
-    -------
-    PreparedSequenceIndex
-        Index whose query IDs are positions in ``settings["norms"]``.
-    """
-    return PreparedSequenceIndex.build(enumerate(settings["norms"]))
-
-
-def scan_partition(task: list, settings: dict) -> dict:
-    """Write every peptide occurrence in one FASTA partition.
-
-    Parameters
-    ----------
-    task : list
-        Source name (``baseline`` or ``uhgp100``) and partition index.
-    settings : dict
-        Scan settings: ``references``, ``norms``, ``parts`` and ``partition_bytes``.
-
-    Returns
-    -------
-    dict
-        Match file, matched-protein FASTA and number of protein records of the partition.
-    """
-    source, partition = task
-    index = forkserver_scan.shared_index()
-    norms = settings["norms"]
+def _scan_partition(
+    task: tuple[str, Path, int], partition_bytes: int, parts: Path, norms: list[str], automaton: ahocorasick.Automaton
+) -> dict:
+    source, fasta, partition = task
     rows, members = [], []
-    records = forkserver_scan.read_fasta_partition(
-        Path(settings["references"][source]), partition, settings["partition_bytes"]
-    )
     record = -1
-    for record, (header, sequence) in enumerate(records):
-        occurrences = list(index.occurrences(sequence))
-        for query_id, start, end in occurrences:
-            rows.append((norms[query_id], header.split()[0], record, start, end, sequence[start:end], source))
+    for record, (header, sequence) in enumerate(read_fasta_partition(fasta, partition, partition_bytes)):
+        occurrences = list(automaton.iter(normalize_peptide_sequence(sequence))) if norms else []
+        for last, position in occurrences:
+            norm = norms[position]
+            start, end = last + 1 - len(norm), last + 1
+            rows.append((norm, header.split()[0], record, start, end, sequence[start:end], source))
         if occurrences and source == "uhgp100":
             members.append(f">{header}\n{sequence}\n")
-    parts = Path(settings["parts"])
     output = parts / f"{source}_{partition}.parquet"
     pq.write_table(
         pa.Table.from_pylist([dict(zip(HIT_SCHEMA.names, row, strict=True)) for row in rows], schema=HIT_SCHEMA), output
@@ -105,9 +79,7 @@ def _merge(source: str, output: Path, parts: list[dict]) -> set[str]:
     return set(pc.unique(hits["norm"]).to_pylist())
 
 
-def run(
-    *, root: Path, baseline: Path, uhgp100: Path, workers: int, partition_bytes: int = forkserver_scan.PARTITION_BYTES
-) -> None:
+def run(*, root: Path, baseline: Path, uhgp100: Path, workers: int, partition_bytes: int = PARTITION_BYTES) -> None:
     """Find the accepted appended-entry peptides in both protein FASTAs.
 
     Parameters
@@ -119,7 +91,7 @@ def run(
     uhgp100 : Path
         UHGP-100 FASTA.
     workers : int
-        Processes scanning FASTA partitions with one shared peptide index.
+        Processes scanning FASTA partitions with one shared peptide automaton.
     partition_bytes : int
         FASTA bytes per partition.
     """
@@ -129,28 +101,24 @@ def run(
     output = root / "mapping"
     (output / "parts").mkdir(parents=True)
     logger.info("Scanning {} accepted appended peptides against the baseline and UHGP100", len(norms))
-    references = {"baseline": baseline, "uhgp100": uhgp100}
+    automaton = ahocorasick.Automaton(ahocorasick.STORE_INTS)
+    for position, norm in enumerate(norms):
+        automaton.add_word(norm, position)
+    if norms:
+        automaton.make_automaton()
     tasks = [
-        [source, partition]
-        for source in SOURCES
-        for partition in range(forkserver_scan.partition_count(references[source], partition_bytes))
+        (source, fasta, partition)
+        for source, fasta in zip(SOURCES, (baseline, uhgp100), strict=True)
+        for partition in range(partition_count(fasta, partition_bytes))
     ]
-    results = forkserver_scan.run(
-        output / "execution",
-        index="experiments.metaproteomics_explorations.uhgp_clustering_mapping:build_index",
-        task="experiments.metaproteomics_explorations.uhgp_clustering_mapping:scan_partition",
-        settings={
-            "references": {source: str(path) for source, path in references.items()},
-            "norms": norms,
-            "parts": str(output / "parts"),
-            "partition_bytes": partition_bytes,
-        },
-        tasks=tasks,
-        workers=workers,
-    )
+
+    def scan_tasks(selected: list[tuple[str, Path, int]]) -> list[dict]:
+        return [_scan_partition(task, partition_bytes, output / "parts", norms, automaton) for task in selected]
+
+    results = [result for part in scan_protein_slices(scan_tasks, tasks, workers) for result in part]
     found = {
         source: _merge(
-            source, output, [result for (name, _), result in zip(tasks, results, strict=True) if name == source]
+            source, output, [result for (name, _, _), result in zip(tasks, results, strict=True) if name == source]
         )
         for source in SOURCES
     }

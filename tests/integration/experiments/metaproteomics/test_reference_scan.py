@@ -23,7 +23,7 @@ def test_scan_finds_sequence_and_bag_queries_in_every_reference(tmp_path):
     for name, text in fastas.items():
         references[name] = tmp_path / f"{name}.fasta"
         references[name].write_text(text)
-    hits = reference_scan.scan(tmp_path / "queries.parquet", references, tmp_path / "scan", workers=2, chunk_residues=8)
+    hits = reference_scan.scan(tmp_path / "queries.parquet", references, tmp_path / "scan", workers=2)
     uniref = pd.concat(map(pd.read_parquet, hits["uniref100"])).sort_values("query_id", ignore_index=True)
     assert uniref.to_numpy().tolist() == [[1, 11, True], [2, 12, False], [3, 12, False]]
     assert pd.concat(map(pd.read_parquet, hits["uhgp90"]))["query_id"].tolist() == [1]
