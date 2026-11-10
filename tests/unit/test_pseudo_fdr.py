@@ -301,6 +301,37 @@ def test_residue_order_inside_bags_is_not_compared(pseudo_fdr_config, assigned, 
     assert summary.threshold["b"] == threshold
 
 
+@pytest.mark.parametrize(
+    ("prediction", "substitutions", "threshold"),
+    [
+        ("EPPTIDEM", 0, float("inf")),
+        ("EPPTIDEM", 1, 0.8),
+        ("EPPITDEM", 1, float("inf")),
+        ("EPPITDEM", 2, 0.8),
+        ("EPPTIDE[Oxidation@M]", 1, 0.8),
+        ("PEPTIDE[Oxidation@M]", 2, float("inf")),
+        ("AAAAAAAA", 2, float("inf")),
+    ],
+)
+def test_isobaric_substitutions_agree_with_the_label(pseudo_fdr_config, prediction, substitutions, threshold):
+    """Agree with a label reached by isobaric substitutions, not with its sequence under other modifications."""
+    config, path = pseudo_fdr_config
+    config.mass_equiv_max_substitutions = substitutions
+    unmodified = prediction.replace("[Oxidation@M]", "M")
+    predictions = pd.read_csv(config.acquisitions["run.b"])
+    predictions.assign(
+        peptide_prediction_detokenized=prediction,
+        peptide_prediction_detokenized_unmodified=unmodified,
+        sequence_with_bags=unmodified,
+    ).to_csv(config.acquisitions["run.b"], index=False)
+    OmegaConf.save(config, path)
+    pseudo_fdr.main(path)
+    summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
+    assert summary.threshold["b"] == threshold
+    accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
+    assert "label_sequence" not in accepted.columns
+
+
 def test_no_valid_cutoff_keeps_reference_fasta(pseudo_fdr_fasta_config):
     """Labels that never agree accept no predictions and leave the reference FASTA unchanged."""
     config, path = pseudo_fdr_fasta_config

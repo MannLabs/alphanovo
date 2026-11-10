@@ -108,8 +108,8 @@ class FilterOptions:
 
     Parameters
     ----------
-    score_min : float
-        Minimum prediction score threshold.
+    score_min : float or None
+        Minimum prediction score. None applies no cutoff, for predictions already filtered by score.
     use_anchor_bags : bool
         Search partial sequence anchor bags against the reference FASTA.
     use_mass_equiv : bool
@@ -125,7 +125,7 @@ class FilterOptions:
         Remove the negative precursor-mass penalty before score filtering.
     """
 
-    score_min: float
+    score_min: float | None = None
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
@@ -155,7 +155,8 @@ def _load_filtered_peptides(
     rows_total = len(df)
     if options.remove_precursor_penalty:
         scores = scores.where(scores >= 0, scores + 1)
-    df = df[scores >= options.score_min]
+    if options.score_min is not None:
+        df = df[scores >= options.score_min]
     rows_passed_score = len(df)
 
     if options.require_full_coverage:

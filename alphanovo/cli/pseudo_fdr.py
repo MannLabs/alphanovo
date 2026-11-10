@@ -30,7 +30,9 @@ from alphanovo.utils.data import (
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.entrapment import iter_accepted_psms
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.metrics import MassRecallAtFDR
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 PRECURSOR_MZ_TOLERANCE = 0.01
 BAG_PATTERN = re.compile(r"\[([A-Z]+)\]|[A-Z]")
@@ -91,7 +93,8 @@ def _read_labels(reports: Iterable[str | Path], alphabet: Alphabet) -> pd.DataFr
     labels["raw_name"] = spectrum.str[0]
     labels["spec_idx"] = spectrum.str[1].astype(int)
     labels["observed_mz"] = labels["Observed M/Z"].astype(float)
-    labels = labels[["raw_name", "spec_idx", "target", "observed_mz"]].drop_duplicates(
+    labels["label_sequence"] = labels.Peptide.map(normalize_peptide_sequence)
+    labels = labels[["raw_name", "spec_idx", "target", "label_sequence", "observed_mz"]].drop_duplicates(
         ["raw_name", "spec_idx", "target"]
     )
     conflicts = labels[labels.duplicated(["raw_name", "spec_idx"], keep=False)]
@@ -165,8 +168,29 @@ def _join_labels(predictions: pd.DataFrame, labels: pd.DataFrame, acquisitions: 
     return predictions.drop(columns="observed_mz")
 
 
+def _isobaric_agreement(predictions: pd.DataFrame, max_substitutions: int) -> np.ndarray:
+    """Compare unmodified sequences as candidates are screened against a reference.
+
+    A prediction agrees when it reaches its label through the isobaric substitutions of the swap
+    table, with I and L treated as equivalent.
+    """
+    swap_table = build_swap_table()
+    pairs = list(
+        zip(
+            predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].map(normalize_peptide_sequence),
+            predictions.label_sequence,
+            strict=True,
+        )
+    )
+    agreement = {
+        (prediction, label): label in generate_variants(prediction, swap_table, max_substitutions)
+        for prediction, label in set(pairs)
+    }
+    return np.array([agreement[pair] for pair in pairs], dtype=bool)
+
+
 def _calibrate(
-    predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictConfig
+    predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictConfig, max_substitutions: int
 ) -> tuple[pd.DataFrame, np.ndarray]:
     """Match labelled spectra once, then calculate pooled and group cutoffs and counts."""
     scores = predictions.score.to_numpy()
@@ -181,6 +205,9 @@ def _calibrate(
                 targets[index], encoded[index], bags.iloc[index], metric.alphabet
             )
         matches[labelled] = metric.get_peptide_matches(coerce_token_sequences(targets), coerce_token_sequences(encoded))
+        if max_substitutions:
+            disagreeing = labelled & ~matches
+            matches[disagreeing] = _isobaric_agreement(predictions[disagreeing], max_substitutions)
     group_indices = predictions.groupby("group", sort=False).indices
     rows = []
     for group in ["pooled", *groups]:
@@ -242,12 +269,12 @@ def _run_pseudo_fdr(config: DictConfig) -> None:
     predictions = _join_labels(predictions, labels, config.acquisitions)
     group_names = {name: group for group, acquisitions in config.groups.items() for name in acquisitions}
     predictions["group"] = predictions.raw_name.map(group_names)
-    summary, matches = _calibrate(predictions, metric, config.groups)
+    summary, matches = _calibrate(predictions, metric, config.groups, config.mass_equiv_max_substitutions)
     thresholds = (
         predictions.group.map(summary.threshold) if config.filtering == "group" else summary.threshold["pooled"]
     )
     contradicted = predictions.target.notna().to_numpy() & ~matches
-    accepted = predictions[(predictions.score >= thresholds) & ~contradicted].drop(columns="target")
+    accepted = predictions[(predictions.score >= thresholds) & ~contradicted].drop(columns=["target", "label_sequence"])
     accepted.to_csv(output / "accepted_predictions.csv", index=False)
     summary.to_csv(output / "thresholds.csv")
     OmegaConf.save(config, output / "pseudo_fdr.yaml", resolve=True)
@@ -258,7 +285,7 @@ def _run_pseudo_fdr(config: DictConfig) -> None:
             [str(output / "accepted_predictions.csv")],
             [Path(path) for path in extension.reference_fastas],
             output / "extended.fasta",
-            FilterOptions(score_min=float("-inf"), **extension.options),
+            FilterOptions(**extension.options),
             workers=extension.workers,
         )
         logger.info("Appended {} peptides to {}", result.stats.appended, output / "extended.fasta")
@@ -272,7 +299,7 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
     config : pathlib.Path
         YAML specifying acquisitions, PSM reports, groups and output directory.
     """
-    defaults = {"fdr": 0.05, "filtering": "pooled", "groups": {}, "search": None}
+    defaults = {"fdr": 0.05, "filtering": "pooled", "groups": {}, "search": None, "mass_equiv_max_substitutions": 0}
     configuration = OmegaConf.merge(defaults, OmegaConf.load(config))
     if configuration.search is not None:
         configuration.search = OmegaConf.to_container(OmegaConf.load(configuration.search), resolve=True)
