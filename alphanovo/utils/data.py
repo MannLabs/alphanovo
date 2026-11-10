@@ -26,25 +26,24 @@ def canonicalize_predictions(
     df: pd.DataFrame,
     *,
     beam_zero_only: bool = True,
-    spectrum_columns: tuple[str, ...] = ("spec_idx",),
 ) -> pd.DataFrame:
     """Sort and deduplicate a predictions DataFrame.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Prediction table with spectrum identifiers and a ``score`` column.
+        Prediction table with ``spec_idx`` and ``score`` columns.
     beam_zero_only : bool, optional
-        Keep only beam rank zero by default; otherwise retain distinct beams.
-    spectrum_columns : tuple of str, optional
-        Columns identifying a spectrum, including its acquisition when pooling acquisitions.
+        If ``True`` (default), filter to ``beam_rank == 0`` and deduplicate on
+        ``spec_idx``.  If ``False``, keep all beams and deduplicate on
+        ``(spec_idx, beam_rank)``.
 
     Returns
     -------
     pd.DataFrame
         Sorted and deduplicated prediction table.
     """
-    missing = {*spectrum_columns, PREDICTION_COLUMN_SCORE} - set(df.columns)
+    missing = {"spec_idx", PREDICTION_COLUMN_SCORE} - set(df.columns)
     if missing:
         raise ValueError(f"Predictions DataFrame missing required columns: {sorted(missing)}")
 
@@ -54,9 +53,9 @@ def canonicalize_predictions(
     if beam_zero_only and "beam_rank" in df.columns:
         df = df[df["beam_rank"] == 0]
 
-    sort_by = list(spectrum_columns)
-    ascending = [True] * len(spectrum_columns)
-    dedup_subset = list(spectrum_columns)
+    sort_by = ["spec_idx"]
+    ascending = [True]
+    dedup_subset = ["spec_idx"]
 
     if not beam_zero_only:
         if "beam_rank" not in df.columns:

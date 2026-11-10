@@ -2,6 +2,7 @@
 Apply the resulting cutoffs to all predictions and optionally extend a FASTA.
 """
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated
@@ -32,13 +33,12 @@ from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.metrics import MassRecallAtFDR
 
 PRECURSOR_MZ_TOLERANCE = 0.01
+BAG_PATTERN = re.compile(r"\[([A-Z]+)\]|[A-Z]")
 PREDICTION_COLUMNS = [
-    "source_file",
     "spec_idx",
     PREDICTION_COLUMN_SCORE,
     "beam_rank",
     "prec_mz",
-    "peptide_prediction",
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_BAGS,
@@ -102,24 +102,58 @@ def _read_labels(reports: Iterable[str | Path], alphabet: Alphabet) -> pd.DataFr
 
 
 def _read_predictions(acquisitions: DictConfig) -> pd.DataFrame:
-    """Read each CSV once and keep its top prediction per acquisition and scan."""
-    sources = pd.DataFrame.from_dict(OmegaConf.to_container(acquisitions), orient="index")
-    sources = sources.reset_index(names="raw_name")
+    """Read each acquisition's CSV and keep its top prediction per scan."""
     frames = []
-    for path, acquisition_sources in sources.groupby("predictions", sort=False):
+    for raw_name, path in acquisitions.items():
         predictions = pd.read_csv(path, usecols=PREDICTION_COLUMNS, engine="pyarrow")
-        source_files = acquisition_sources[["source_file", "raw_name"]]
-        predictions = predictions.merge(source_files, on="source_file", validate="many_to_one")
-        frames.append(canonicalize_predictions(predictions, spectrum_columns=("raw_name", "spec_idx")))
+        frames.append(canonicalize_predictions(predictions).assign(raw_name=raw_name))
     return pd.concat(frames, ignore_index=True)
 
 
+def _encode_predictions(sequences: pd.Series, alphabet: Alphabet) -> list[list[int]]:
+    """Encode detokenized predictions with the current alphabet.
+
+    Token IDs stored at inference follow the alphabet of that time, so the token names are read instead.
+    """
+    token_pattern = re.compile("|".join(map(re.escape, sorted(alphabet.tok_to_idx, key=len, reverse=True))))
+    encoded = {}
+    for sequence in sequences.unique():
+        tokens = token_pattern.findall(sequence)
+        if sum(map(len, tokens)) != len(sequence):
+            raise ValueError(f"Prediction contains tokens outside the alphabet: {sequence}")
+        encoded[sequence] = [alphabet.tok_to_idx[token] for token in tokens]
+    return [encoded[sequence] for sequence in sequences]
+
+
+def _sort_bag_tokens(
+    label: list[int], prediction: list[int], sequence_with_bags: str, alphabet: Alphabet
+) -> tuple[list[int], list[int]]:
+    """Order label and prediction tokens by mass inside each anchor bag of the prediction.
+
+    Residue order inside a bag is unresolved, so it is not compared with the label. Bags are located
+    after a leading N-terminal modification token. Tokens stay as they are when the bag string cannot
+    be placed on the prediction tokens.
+    """
+    lengths = [len(bag) or 1 for bag in BAG_PATTERN.findall(sequence_with_bags)]
+    start = len(prediction) - sum(lengths)
+    if start not in (0, 1) or (start and "N-term" not in alphabet.idx_to_tok[prediction[0]]):
+        return label, prediction
+    label, prediction = list(label), list(prediction)
+    for length in lengths:
+        if length > 1:
+            for tokens in (label, prediction):
+                tokens[start : start + length] = sorted(
+                    tokens[start : start + length], key=alphabet.idx_to_mass.__getitem__
+                )
+        start += length
+    return label, prediction
+
+
 def _join_labels(predictions: pd.DataFrame, labels: pd.DataFrame, acquisitions: Iterable[str]) -> pd.DataFrame:
-    """Attach labels to predictions and require every acquisition to be present with matching precursors."""
-    for name, found in (("predictions", predictions.raw_name), ("accepted labels", labels.raw_name)):
-        missing = sorted(set(acquisitions) - set(found))
-        if missing:
-            raise ValueError(f"No {name} for configured acquisitions: {missing}")
+    """Attach labels to predictions and require every acquisition to have labels with matching precursors."""
+    missing = sorted(set(acquisitions) - set(labels.raw_name))
+    if missing:
+        raise ValueError(f"No accepted labels for configured acquisitions: {missing}")
     predictions = predictions.merge(labels, on=["raw_name", "spec_idx"], how="left")
     offset = (predictions.prec_mz - predictions.observed_mz).abs() > PRECURSOR_MZ_TOLERANCE
     if offset.any():
@@ -139,10 +173,14 @@ def _calibrate(
     labelled = predictions.target.notna().to_numpy()
     matches = np.zeros(len(predictions), dtype=bool)
     if labelled.any():
-        matches[labelled] = metric.get_peptide_matches(
-            coerce_token_sequences(predictions.target[labelled]),
-            coerce_token_sequences(predictions.peptide_prediction[labelled]),
-        )
+        targets = predictions.target[labelled].tolist()
+        encoded = _encode_predictions(predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED][labelled], metric.alphabet)
+        bags = predictions[PREDICTION_COLUMN_BAGS][labelled]
+        for index in np.flatnonzero(bags.str.contains("[", regex=False, na=False)):
+            targets[index], encoded[index] = _sort_bag_tokens(
+                targets[index], encoded[index], bags.iloc[index], metric.alphabet
+            )
+        matches[labelled] = metric.get_peptide_matches(coerce_token_sequences(targets), coerce_token_sequences(encoded))
     group_indices = predictions.groupby("group", sort=False).indices
     rows = []
     for group in ["pooled", *groups]:

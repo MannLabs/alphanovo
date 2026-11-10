@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import Mock, create_autospec
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -40,21 +40,21 @@ def test_empty_population_has_no_cutoff(alphabet):
 
 
 @pytest.fixture
-def pseudo_fdr_config(tmp_path, alphabet):
-    """Share one CSV across acquisitions, with modified, wrong and missing labels."""
-    predictions, report = tmp_path / "predictions.csv", tmp_path / "psm.tsv"
-    frames = []
+def pseudo_fdr_config(tmp_path):
+    """Write one prediction CSV per acquisition, with modified, wrong and missing labels."""
+    report = tmp_path / "psm.tsv"
+    acquisitions = {}
     for name, scores in {"run.a": [0.9] * 19 + [0.8], "run.b": [0.8, 1.0], "run.c": [1.0]}.items():
         frame = pd.DataFrame({"spec_idx": range(1, len(scores) + 1), "score": scores})
-        frame["source_file"] = f"{name}.hdf"
         frame["prec_mz"] = 500.0 + frame.spec_idx
         frame["beam_rank"] = 0
-        frame["peptide_prediction"] = [alphabet.encode("PEPTIDEM", "Oxidation@M", "8")] * len(scores)
         frame["peptide_prediction_detokenized_unmodified"] = "PEPTIDEM"
-        frame["peptide_prediction_detokenized"] = "PEPTIDEM[Oxidation@M]"
+        frame["peptide_prediction_detokenized"] = "PEPTIDE[Oxidation@M]"
         frame["sequence_with_bags"] = "PEPTIDEM"
-        frames.append(frame)
-    pd.concat([*frames, frames[0].iloc[[0]].assign(beam_rank=1, score=1)]).to_csv(predictions, index=False)
+        if name == "run.a":
+            frame = pd.concat([frame, frame.iloc[[0]].assign(beam_rank=1, score=1)])
+        acquisitions[name] = str(tmp_path / f"{name}.csv")
+        frame.to_csv(acquisitions[name], index=False)
     rows = [("run.a", scan, "8M(15.9949)", 0.99, "rev_ref") for scan in range(1, 20)]
     rows += [rows[0], ("run.a", 20, "", 0.98, "ref"), ("run.b", 1, "", 0.99, "ref"), ("run.c", 1, "", 1, "rev_ref")]
     rows += [("run.c", 1, "8M(15.9949)", 0.99, "ref")]
@@ -85,10 +85,7 @@ def pseudo_fdr_config(tmp_path, alphabet):
         {
             "paths": {"output_dir": str(tmp_path / "output")},
             "psm_reports": [str(report)],
-            "acquisitions": {
-                name: {"predictions": str(predictions), "source_file": f"{name}.hdf"}
-                for name in ("run.a", "run.b", "run.c")
-            },
+            "acquisitions": acquisitions,
             "groups": {"a": ["run.a"], "b": ["run.b"], "c": ["run.c"]},
         }
     )
@@ -103,58 +100,47 @@ def test_labels_exclude_decoy_only_proteins(pseudo_fdr_config, alphabet):
 
 
 @pytest.fixture
-def pseudo_fdr_fasta_config(pseudo_fdr_config, alphabet):
+def pseudo_fdr_fasta_config(pseudo_fdr_config):
     """Add unlabelled peptides spanning cutoffs and the existing FASTA filters."""
     config, path = pseudo_fdr_config
     reference = path.with_name("reference.fasta")
     reference.write_text(">sp|REF|REFERENCE\nPEPTLDEMPPPPPPPPKACDEFGQK\n")
     candidates = pd.DataFrame(
         [
-            ("run.a.hdf", 21, 0.9, "ACDEFGHIK"),
-            ("run.a.hdf", 22, 0.9, "ACDEFGHLK"),
-            ("run.a.hdf", 23, 0.1, "GGGGGGGGK"),
-            ("run.a.hdf", 24, 0.9, "PPPPPPPPK"),
-            ("run.a.hdf", 25, 0.9, "ACDEFGAGK"),
-            ("run.a.hdf", 26, 0.8, "VVVVVVVVK"),
-            ("run.a.hdf", 27, 0.9, "KLMNPQRST"),
-            ("run.b.hdf", 3, 0.9, "FFFFFFFFK"),
-            ("run.c.hdf", 2, 1.0, "TTTTTTTTK"),
+            ("run.a", 21, 0.9, "ACDEFGHIK"),
+            ("run.a", 22, 0.9, "ACDEFGHLK"),
+            ("run.a", 23, 0.1, "GGGGGGGGK"),
+            ("run.a", 24, 0.9, "PPPPPPPPK"),
+            ("run.a", 25, 0.9, "ACDEFGAGK"),
+            ("run.a", 26, 0.8, "VVVVVVVVK"),
+            ("run.a", 27, 0.9, "KLMNPQRST"),
+            ("run.b", 3, 0.9, "FFFFFFFFK"),
+            ("run.c", 2, 1.0, "TTTTTTTTK"),
         ],
-        columns=["source_file", "spec_idx", "score", "peptide_prediction_detokenized_unmodified"],
+        columns=["raw_name", "spec_idx", "score", "peptide_prediction_detokenized_unmodified"],
     )
     sequences = candidates.peptide_prediction_detokenized_unmodified
-    candidates["peptide_prediction"] = [alphabet.encode(sequence, "", "") for sequence in sequences]
     candidates["peptide_prediction_detokenized"] = sequences
     candidates["sequence_with_bags"] = sequences.replace({"KLMNPQRST": "KLMN[PQ]RST"})
     candidates["beam_rank"] = 0
     candidates["prec_mz"] = 400.0
-    predictions = config.acquisitions["run.a"].predictions
-    pd.concat([pd.read_csv(predictions), candidates], ignore_index=True).to_csv(predictions, index=False)
+    for name, rows in candidates.groupby("raw_name"):
+        predictions = config.acquisitions[name]
+        pd.concat([pd.read_csv(predictions), rows.drop(columns="raw_name")]).to_csv(predictions, index=False)
     config.extend_fasta = {"reference_fastas": [str(reference)], "options": {}, "workers": 1}
     return config, path
 
 
 @pytest.mark.parametrize(("filtering", "count"), [("pooled", 22), ("group", 20)])
 @pytest.mark.parametrize("search", [False, True])
-@pytest.mark.parametrize("shared_file", [False, True])
-def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering, count, search, shared_file):
-    """Reuse file reads and peptide matches while applying pooled or group cutoffs."""
+def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering, count, search):
+    """Apply pooled or group cutoffs, with or without a preceding search."""
     config, path = pseudo_fdr_config
     config.filtering = filtering
     report = config.psm_reports[0]
-    if not shared_file:
-        predictions = pd.read_csv(config.acquisitions["run.a"].predictions)
-        for name, source in config.acquisitions.items():
-            destination = path.with_name(f"{name}.csv")
-            predictions[predictions.source_file == source.source_file].to_csv(destination, index=False)
-            source.predictions = str(destination)
     submit, worker = Mock(), Mock()
     monkeypatch.setattr(pseudo_fdr, "submit_stages", submit)
     monkeypatch.setattr(pseudo_fdr, "run_dda_search", worker)
-    reader = Mock(wraps=pd.read_csv)
-    matcher = create_autospec(MassRecallAtFDR.get_peptide_matches, side_effect=MassRecallAtFDR.get_peptide_matches)
-    monkeypatch.setattr(pd, "read_csv", reader)
-    monkeypatch.setattr(MassRecallAtFDR, "get_peptide_matches", matcher)
     if search:
         search_path = path.with_name("search.yaml")
         OmegaConf.save(
@@ -176,9 +162,6 @@ def test_pseudo_fdr_groups_and_search(pseudo_fdr_config, monkeypatch, filtering,
     else:
         submit.assert_not_called()
         worker.assert_not_called()
-    assert reader.call_count == len({source.predictions for source in config.acquisitions.values()}) + 1
-    matcher.assert_called_once()
-    assert len(matcher.call_args.args[1]) == 21
     accepted = pd.read_csv(f"{config.paths.output_dir}/accepted_predictions.csv")
     summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
     assert len(accepted) == count
@@ -208,8 +191,7 @@ def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, f
     config.filtering = filtering
     config.fdr = fdr
     config.extend_fasta.options.require_full_coverage = full_coverage
-    if score_offset:
-        prediction_path = config.acquisitions["run.a"].predictions
+    for prediction_path in config.acquisitions.values():
         predictions = pd.read_csv(prediction_path)
         predictions["score"] += score_offset
         predictions.to_csv(prediction_path, index=False)
@@ -232,17 +214,20 @@ def test_pseudo_fdr_extends_one_fasta(pseudo_fdr_fasta_config, filtering, fdr, f
         ("same_site", "Several modifications on one residue"),
         ("group", "partition"),
         ("unknown_residue", "Unsupported peptide label"),
-        ("source_file", "No predictions for configured acquisitions: \\['run.b'\\]"),
+        ("unknown_token", "tokens outside the alphabet: PEPTIDE\\[Unknown@M\\]"),
         ("rejected_report", "No accepted labels for configured acquisitions"),
     ],
 )
 def test_invalid_labels_and_groups_fail(pseudo_fdr_config, invalid_input, message):
-    """Reject ambiguous or unsupported labels, overlapping groups and unmatched acquisitions."""
+    """Reject ambiguous or unsupported labels, unknown prediction tokens and inconsistent groups."""
     config, path = pseudo_fdr_config
     if invalid_input == "group":
         config.groups.b.append("run.a")
-    elif invalid_input == "source_file":
-        config.acquisitions["run.b"].source_file = "typo.hdf"
+    elif invalid_input == "unknown_token":
+        predictions = pd.read_csv(config.acquisitions["run.b"])
+        predictions.assign(peptide_prediction_detokenized="PEPTIDE[Unknown@M]").to_csv(
+            config.acquisitions["run.b"], index=False
+        )
     elif invalid_input in ("appended", "precursor", "same_site"):
         labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
         row = labels.Spectrum == "run.b.1.1.2"
@@ -289,6 +274,31 @@ def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, 
     with pytest.raises(ValueError, match=message):
         pseudo_fdr.main(path)
     submit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("assigned", "prediction", "bags", "threshold"),
+    [
+        ("", "EPPTIDEM", "[EP]PTIDEM", 0.8),
+        ("", "EPPTIDEM", "EPPTIDEM", float("inf")),
+        ("", "PEPTDIEM", "[EP]PTDIEM", float("inf")),
+        ("N-term(42.0106)", "[Acetyl@Any_N-term]EPPTIDEM", "[EP]PTIDEM", 0.8),
+    ],
+)
+def test_residue_order_inside_bags_is_not_compared(pseudo_fdr_config, assigned, prediction, bags, threshold):
+    """Agree with a label when the prediction differs from it only by residue order inside its own bags."""
+    config, path = pseudo_fdr_config
+    labels = pd.read_csv(config.psm_reports[0], sep="\t", keep_default_na=False)
+    labels.loc[labels.Spectrum == "run.b.1.1.2", "Assigned Modifications"] = assigned
+    labels.to_csv(config.psm_reports[0], sep="\t", index=False)
+    predictions = pd.read_csv(config.acquisitions["run.b"])
+    predictions.assign(peptide_prediction_detokenized=prediction, sequence_with_bags=bags).to_csv(
+        config.acquisitions["run.b"], index=False
+    )
+    OmegaConf.save(config, path)
+    pseudo_fdr.main(path)
+    summary = pd.read_csv(f"{config.paths.output_dir}/thresholds.csv", index_col="group")
+    assert summary.threshold["b"] == threshold
 
 
 def test_no_valid_cutoff_keeps_reference_fasta(pseudo_fdr_fasta_config):
