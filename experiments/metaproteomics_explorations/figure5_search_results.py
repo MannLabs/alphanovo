@@ -104,14 +104,6 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     psms = psms.loc[psms["probability"] >= ACCEPT_PROBABILITY]
     report = _read_report(peptide_path, ["Peptide"])
     report = report.loc[report["Peptide"].isin(set(psms["sequence"]))]
-    output.mkdir(parents=True)
-    pd.DataFrame(
-        {
-            "sequence": report["Peptide"],
-            "normalized_sequence": report["Peptide"].map(peptides.normalize_peptide_sequence),
-            **_credit(report["targets"]),
-        }
-    ).to_parquet(output / "peptide_report.parquet", index=False)
     if not search_name.startswith("pooled_"):
         ions = _read_report(ion_path, ["Peptide Sequence", "Modified Sequence", "Charge"])
         ion_keys = set(
@@ -131,6 +123,15 @@ def prepare_search(run_root: Path, search_name: str, output: Path) -> None:
     psms = psms.assign(run=spectrum.str[0], scan=spectrum.str[1].astype("int64"))
     best = psms.sort_values("probability", ascending=False, kind="stable").drop_duplicates(["run", "scan"])
     best = best.sort_index()
+    output.mkdir(parents=True)
+    report = report.loc[report["Peptide"].isin(set(best["sequence"]))]
+    pd.DataFrame(
+        {
+            "sequence": report["Peptide"],
+            "normalized_sequence": report["Peptide"].map(peptides.normalize_peptide_sequence),
+            **_credit(report["targets"]),
+        }
+    ).to_parquet(output / "peptide_report.parquet", index=False)
     accepted = pd.DataFrame(
         {
             "observation_id": search_name + ":" + best["run"] + ":" + best["scan"].astype(str),

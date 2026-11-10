@@ -141,7 +141,9 @@ def test_each_scan_keeps_its_highest_probability_charge(search_report, probabili
         _psm("PEPTIDEK", 1, charge=4, protein="rev_reference") | {"Probability": "1"},
         _psm("ACDEFGK", 2),
     ]
-    accepted, _ = search_report("pooled_augmented", psms)
+    peptides = [_peptide("PEPTIDEK"), _peptide("PEPTLDEK", AN), _peptide("ACDEFGK")]
+    accepted, report = search_report("pooled_augmented", psms, peptides)
+    assert set(report.sequence) == set(accepted.sequence)
     accepted = accepted.set_index("scan")
     assert accepted.charge.to_dict() == {1: kept_charge, 2: 2}
     assert accepted.loc[1, "observation_id"] == "pooled_augmented:run:1"
