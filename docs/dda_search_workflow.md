@@ -58,35 +58,25 @@ Experiment code can prepare specialized candidate FASTAs and search populations,
 The output directory contains `predictions/`, `extended.fasta`, prepared search files under `search_inputs/`, MSFragger and confidence reports under `search/`, and the summary `dda_search_report.txt`.
 Permanent outputs use normal directory permissions, allowing the parent's default ACLs or the process umask to govern sharing. Temporary working directories remain private.
 
-FragPipe outputs remain unchanged. Source classification uses complete protein assignments, which are retained in the analysis records.
-
 ## Pseudo-FDR filtering
 
-`uv run python -m alphanovo.cli.pseudo_fdr --config /path/to/pseudo_fdr.yaml` filters existing AlphaNovo predictions using reference-search labels. Each prediction CSV is read once, and pooled and group calculations reuse the same peptide matches. Example configuration:
+`uv run python -m alphanovo.cli.pseudo_fdr --config /path/to/pseudo_fdr.yaml` filters AlphaNovo predictions with a score cutoff calibrated on reference-search labels. Example configuration:
 
 ```yaml
 paths:
   output_dir: /path/to/pseudo_fdr
 acquisitions:
-  sample.a:
-    predictions: /path/to/predictions.csv
-    source_file: /path/to/sample.a.hdf
-  sample.b:
-    predictions: /path/to/predictions.csv
-    source_file: /path/to/sample.b.hdf
+  sample.a: /path/to/sample.a_predictions.csv
+  sample.b: /path/to/sample.b_predictions.csv
 psm_reports: [/path/to/psm.tsv]
 groups: {condition_a: [sample.a], condition_b: [sample.b]}
 ```
 
-Acquisition keys are the basenames in FragPipe's `Spectrum` column, including any dots. `source_file` must equal the prediction CSV value, and `spec_idx` must be the acquisition's actual scan number. Each labelled scan's FragPipe `Observed M/Z` must lie within 0.01 m/z of the prediction's `prec_mz`, so a scan-numbering offset stops the run. Predictions use the current `Alphabet` token IDs in `peptide_prediction`, with `score` and `beam_rank`; only rank zero contributes, once per acquisition and scan. Labels retain modifications through AlphaBase's MSFragger translator and use the existing mass-based peptide matching, including I/L equivalence. Conflicting labels for one scan raise an error naming the scans, as do a configured acquisition without predictions or accepted labels, and two modifications on one residue.
+Acquisition keys are the basenames in FragPipe's `Spectrum` column, each with its own prediction CSV. Labels are PSMs from reference-only `psm.tsv` reports with `Probability >= 0.99` and a target protein. Set `search` to a prepared DDA YAML to run the reference search first, and omit `psm_reports`.
 
-Supply reference-only Philosopher `psm.tsv` reports after the existing 1% filters. Labels must pass `Probability >= 0.99` and have at least one protein in `Protein` or `Mapped Proteins` without the `rev_` decoy prefix, the rule used by the DDA search report. A label on an appended `a|` protein raises an error, because it would let AlphaNovo agree with itself. To run a search first, set `search` to a prepared DDA YAML with explicit reference target/decoy FASTA, FragPipe workflow and manifest paths. Its digestion and modification settings are used unchanged. The existing Submitit search stage runs the DDA worker followed by filtering. Its output directory must differ from the pseudo-FDR output directory. Labels are read from every `psm.tsv` under its output directory, so omit `psm_reports`.
+The cutoff is the lowest score with at least `1 - fdr` agreement between top predictions and labels (default `fdr: 0.05`). Residue order inside a prediction's anchor bags is not compared with the label. `filtering: pooled`, the default, applies one cutoff, and `filtering: group` applies each group's own. Predictions at or above the cutoff go to `accepted_predictions.csv`, except those that contradict their label. `thresholds.csv` reports cutoffs and counts.
 
-The cutoff is the lowest score giving at least `1 - fdr` agreement on labelled spectra, accepting tied scores together with `score >= threshold`. Defaults are `fdr: 0.05` and `filtering: pooled`. The pooled calculation always runs; configured groups must partition acquisitions and are calculated separately. Set `filtering: group` to apply each group's own cutoff. Groups without a valid cutoff accept nothing, with no pooled substitution. Omit `groups` for a pooled-only calculation. Pseudo-FDR filtering reads DDA labels only.
-
-Predictions at or above the cutoff are accepted, except labelled spectra whose prediction disagrees with the reference label. `accepted_predictions.csv` keeps `source_file`, `spec_idx`, `score`, `beam_rank`, `prec_mz`, `peptide_prediction`, the two detokenized sequences and `sequence_with_bags`, and adds acquisition (`raw_name`) and group. `thresholds.csv` reports each cutoff (infinite when none is valid), population size, labelled count, accepted and accepted labelled counts, and agreement. Pooled counts include all groups; group rows partition that population. Their accepted counts describe each row's own cutoff and, like `accepted_predictions.csv`, leave out predictions that disagree with their reference label, so the rows of the selected filtering add up to the written predictions. Accepted labelled counts and agreement include those disagreeing predictions, because they measure the cutoff. The resolved configuration (`pseudo_fdr.yaml`) and log (`pseudo_fdr.log`) are saved alongside these outputs. This surrogate FDR transfers labelled-subset agreement to unlabelled spectra; it does not separately estimate errors among novel peptides.
-
-To append accepted peptides to one combined reference FASTA, add:
+To append the accepted peptides to a reference FASTA, add:
 
 ```yaml
 extend_fasta:
@@ -95,6 +85,4 @@ extend_fasta:
   workers: 1
 ```
 
-Pseudo-FDR filtering passes `accepted_predictions.csv` to the existing `alphanovo.cli.extend_fasta.extend_fasta` function and writes `extended.fasta` under `paths.output_dir`. Selection uses `score >= threshold`, including ties, with each prediction's pooled or group cutoff, and excludes predictions that contradict their reference label. The extension applies no additional score cutoff. Its existing I/L deduplication, exact reference matching, anchor-bag matching and mass-equivalent reference matching determine which sequences are appended. With no accepted predictions, the output contains the references alone.
-
-Prediction CSVs must contain every column listed above for `accepted_predictions.csv`; FASTA extension uses `peptide_prediction_detokenized_unmodified`, `peptide_prediction_detokenized` for modification-aware matching, and `sequence_with_bags` for anchor-bag or full-coverage filtering. `options` accepts the existing `FilterOptions` settings, such as `require_full_coverage: true` or `use_mass_equiv: false`; leave it empty to use their defaults. The pseudo-FDR cutoff supplies `score_min`. Omit `extend_fasta` to produce the calibrated predictions without extending a reference.
+FASTA extension uses the already-filtered predictions and applies no additional score cutoff. It writes `extended.fasta` under `paths.output_dir`, and `options` accepts the existing `FilterOptions` settings.
