@@ -39,7 +39,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.constants.search import ACCEPT_PROBABILITY
+from alphanovo.constants.search import ACCEPT_PROBABILITY, DECOY_PREFIX
 from alphanovo.utils.entrapment import passes_percolator_probability, target_proteins
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
@@ -61,7 +61,8 @@ from experiments.entrapment.workflow import REPOSITORY_ROOT
 
 FRAGPIPE_ROOT = PATHS["fragpipe_root"]
 FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
-PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / "Philosopher" / "philosopher-v5.1.1"
+PHILOSOPHER_TOOL = Path("Philosopher") / "philosopher-v5.1.1"
+PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / PHILOSOPHER_TOOL
 WORKFLOW_TEMPLATE = FRAGPIPE_ROOT / "workflows" / "Default.workflow"
 VARIABLE_MODS = (
     "15.9949,M,true,3; 42.0106,[^,false,1; 79.96633,STY,false,3; -17.0265,nQnC,false,1; -18.0106,nE,false,1; "
@@ -76,7 +77,6 @@ CPUS = 32
 JOB_MEM_GB = 64
 HEAP_GB = 48
 TIME_LIMIT = "04:00:00"
-DECOY_PREFIX = "rev_"
 EXPERIMENT_NAME = "dda"
 DDA_OUTPUT_ROOT = PATHS["dda_output_root"]
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
@@ -157,7 +157,7 @@ def _target_decoy_fasta(run_dir: Path) -> Path:
     return Path(db_path)
 
 
-def _filter_level(
+def filter_level(
     run_dir: Path,
     target_decoy_fasta: Path,
     level: float,
@@ -202,10 +202,10 @@ def search(run_dir: Path = typer.Option(..., help="A directory written by intact
         raise RuntimeError(f"FragPipe wrote no psm.tsv in {run_dir / EXPERIMENT_NAME}")
     target_decoy_fasta = _target_decoy_fasta(run_dir)
     for level in FDR_LEVELS:
-        _filter_level(run_dir, target_decoy_fasta, level)
+        filter_level(run_dir, target_decoy_fasta, level)
 
 
-def _sweep_psm(run_dir: Path, level: float) -> Path:
+def sweep_psm(run_dir: Path, level: float) -> Path:
     return run_dir / "sweep" / f"fdr_{level:g}" / "psm.tsv"
 
 
@@ -285,14 +285,14 @@ def analyze(
     configure_logging()
     rows = []
     for run_dir in sorted(output_root.glob(f"*/dda_{panel_prefix}_*")):
-        if not all(_sweep_psm(run_dir, level).is_file() for level in FDR_LEVELS):
+        if not all(sweep_psm(run_dir, level).is_file() for level in FDR_LEVELS):
             logger.warning("{}: sweep incomplete, skipped", run_dir)
             continue
         receipt = json.loads((run_dir / "entrapment_sets.json").read_text(encoding="utf-8"))
         rows.extend(
             sweep_rows(
                 receipt,
-                {level: load_accepted(_sweep_psm(run_dir, level)) for level in FDR_LEVELS},
+                {level: load_accepted(sweep_psm(run_dir, level)) for level in FDR_LEVELS},
                 SEARCHABLE_MAX_LENGTH,
             )
         )

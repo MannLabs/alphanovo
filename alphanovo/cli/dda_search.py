@@ -44,7 +44,24 @@ TOOL_PATHS = ("fragpipe", "tools_folder", "java_home")
 PERCOLATOR_MAX_THREADS = 128
 
 
-def _workflow_fields(contents: str) -> dict[str, str]:
+def workflow_fields(contents: str) -> dict[str, str]:
+    """Parse the ``key=value`` settings of a FragPipe workflow.
+
+    Parameters
+    ----------
+    contents : str
+        Text of a FragPipe workflow file.
+
+    Returns
+    -------
+    dict of str to str
+        Settings in file order, without comments and blank lines.
+
+    Raises
+    ------
+    ValueError
+        If a line has no ``=`` or repeats a key.
+    """
     fields = {}
     for line in contents.splitlines():
         stripped = line.strip()
@@ -64,11 +81,21 @@ def _check_workflow_fields(fields: dict[str, str]) -> None:
         raise ValueError("FragPipe workflow must set msfragger.run-msfragger=true")
 
 
-def _read_workflow(path: Path) -> str:
+def read_workflow(path: Path) -> str:
+    """Read a FragPipe workflow, keeping its line endings.
+
+    Parameters
+    ----------
+    path : Path
+        FragPipe workflow file.
+
+    Returns
+    -------
+    str
+        Unmodified file contents.
+    """
     with path.open(newline="", encoding="utf-8") as handle:
-        contents = handle.read()
-    _check_workflow_fields(_workflow_fields(contents))
-    return contents
+        return handle.read()
 
 
 def _search_resources(config: DictConfig) -> tuple[int, int]:
@@ -97,13 +124,25 @@ def validate_dda_search_inputs(config: DictConfig) -> DictConfig:
         resolved.paths[name] = str(Path(resolved.paths[name]).expanduser().resolve())
     for name in TOOL_PATHS:
         resolved.tools[name] = str(Path(resolved.tools[name]).expanduser().resolve())
-    search.require_files(("DDA search input", path) for path in _input_paths(resolved).values())
+    search.require_files(("DDA search input", path) for path in input_paths(resolved).values())
     _search_resources(resolved)
-    _read_workflow(Path(resolved.paths.fragpipe_workflow))
+    _check_workflow_fields(workflow_fields(read_workflow(Path(resolved.paths.fragpipe_workflow))))
     return resolved
 
 
-def _input_paths(config: DictConfig) -> dict[str, Path]:
+def input_paths(config: DictConfig) -> dict[str, Path]:
+    """List the files a prepared DDA search reads.
+
+    Parameters
+    ----------
+    config : DictConfig
+        Prepared search configuration with ``paths`` and ``tools``.
+
+    Returns
+    -------
+    dict of str to Path
+        Configured inputs, the FragPipe and Java executables and every acquisition of the manifest.
+    """
     paths = {name: Path(config.paths[name]) for name in INPUT_PATHS}
     paths.update(fragpipe=Path(config.tools.fragpipe), java=Path(config.tools.java_home) / "bin" / "java")
     paths.update(
@@ -133,7 +172,7 @@ def _search_logging(stage: Path) -> Iterator[None]:
 
 
 def _search_workflow(config: DictConfig, stage: Path) -> Path:
-    contents = _read_workflow(Path(config.paths.fragpipe_workflow))
+    contents = read_workflow(Path(config.paths.fragpipe_workflow))
     # MSFragger writes its peptide index next to the database, so every search reads a private link.
     database = stage / "database" / Path(config.paths.target_decoy_fasta).name
     database.parent.mkdir()
@@ -180,7 +219,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             subprocess.run(command, cwd=stage, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
         completed = {
             "status": "complete",
-            "inputs": {name: str(path) for name, path in _input_paths(config).items()},
+            "inputs": {name: str(path) for name, path in input_paths(config).items()},
             "execution_inputs": execution_inputs,
             "execution_inputs_retained": scratch_root is None,
             "outputs": {
@@ -226,22 +265,6 @@ class DDASearchStep(StrEnum):
 
 DDA_SEARCH_STEPS = tuple(DDASearchStep)
 SEARCH_STAGE_DIRECTORIES = ("search_inputs", "search")
-
-
-def select_steps(config: DictConfig) -> tuple[DDASearchStep, ...]:
-    """Select one stage or all stages from the configured starting point.
-
-    Parameters
-    ----------
-    config : DictConfig
-        Workflow selectors ``from_stage`` and ``only_stage``.
-
-    Returns
-    -------
-    tuple of DDASearchStep
-        Selected stages in execution order.
-    """
-    return search.select_steps(config, DDA_SEARCH_STEPS)
 
 
 def read_dda_files(config: DictConfig) -> list[Path]:
@@ -374,7 +397,7 @@ def fragpipe_workflow_settings(config: DictConfig, database: Path) -> dict[str, 
     dict of str to str
         Workflow fields in template order, overridden fields replaced.
     """
-    settings = _workflow_fields(Path(config.msfragger.workflow_template).read_text(encoding="utf-8"))
+    settings = workflow_fields(Path(config.msfragger.workflow_template).read_text(encoding="utf-8"))
     settings.update({key: str(value) for key, value in config.msfragger.workflow_overrides.items()})
     settings.update(
         {"database.db-path": str(database), "msfragger.misc.slice-db": str(config.msfragger.database_slices)}
@@ -400,7 +423,6 @@ def prepare_fragpipe_workflow(config: DictConfig, database: Path, workflow: Path
         Scientific and reporting settings written to the workflow.
     """
     settings = fragpipe_workflow_settings(config, database)
-    _check_workflow_fields(settings)
     workflow.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
     return settings
 
@@ -517,7 +539,7 @@ def submit_dda_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     dict of str to str
         Submitted stage names and SLURM job identifiers.
     """
-    steps = select_steps(config)
+    steps = search.select_steps(config, DDA_SEARCH_STEPS)
     hdf_files, acquisitions = validate_selected_steps(config, steps)
     stage_calls = {
         DDASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),

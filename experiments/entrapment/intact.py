@@ -28,6 +28,7 @@ from loguru import logger
 from pyteomics import fasta
 
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
+from alphanovo.constants.search import APPENDED_PREFIX, DECOY_PREFIX
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.io import read_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -35,7 +36,6 @@ from experiments.entrapment.build import INTACT_PANEL_PREFIX, MIN_SCORE, PATHS, 
 from experiments.entrapment.dda import (
     CLUSTERS,
     DDA_OUTPUT_ROOT,
-    DECOY_PREFIX,
     EXPERIMENT_NAME,
     _sbatch_script,
     _write_workflow,
@@ -230,7 +230,7 @@ def _prune_fasta(path: Path, removed: set[str]) -> None:
         [
             (header, sequence)
             for header, sequence in records
-            if not (header.startswith("a|") and normalize_peptide_sequence(sequence) in removed)
+            if not (header.startswith(APPENDED_PREFIX) and normalize_peptide_sequence(sequence) in removed)
         ],
     )
 
@@ -336,9 +336,11 @@ def protein_decoys(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
         reference decoys first.
     """
     reference = [
-        (f"{DECOY_PREFIX}{header}", sequence[::-1]) for header, sequence in records if not header.startswith("a|")
+        (f"{DECOY_PREFIX}{header}", sequence[::-1])
+        for header, sequence in records
+        if not header.startswith(APPENDED_PREFIX)
     ]
-    appended = [(header, sequence) for header, sequence in records if header.startswith("a|")]
+    appended = [(header, sequence) for header, sequence in records if header.startswith(APPENDED_PREFIX)]
     targets = {sequence for _, sequence in appended}
     decoys = [(f"{DECOY_PREFIX}{header}", fasta.reverse(sequence, keep_cterm=True)) for header, sequence in appended]
     return reference + [(header, sequence) for header, sequence in decoys if sequence not in targets]

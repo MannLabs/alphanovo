@@ -807,9 +807,6 @@ def anchor_bag_search(  # noqa: PLR0913 -- separate matching options from the re
         Unmatched patterns, pattern-to-protein matches and protein-to-pattern
         matches, preserving the same matching rules across reference chunks.
     """
-    if type(max_reference_residues) is not int or max_reference_residues < 1:
-        raise ValueError("max_reference_residues must be a positive integer")
-
     patterns_list = list(patterns)
     if not patterns_list:
         return set(), {}, {}

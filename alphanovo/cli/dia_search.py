@@ -52,22 +52,6 @@ class DIASearchStep(StrEnum):
 DIA_SEARCH_STEPS = tuple(DIASearchStep)
 
 
-def select_steps(config: DictConfig) -> tuple[DIASearchStep, ...]:
-    """Select stages from the fixed DIA search pipeline.
-
-    Parameters
-    ----------
-    config : omegaconf.DictConfig
-        Configuration containing the workflow selectors.
-
-    Returns
-    -------
-    tuple[DIASearchStep, ...]
-        Ordered selected stages.
-    """
-    return search.select_steps(config, DIA_SEARCH_STEPS)
-
-
 def diann_environment(config: DictConfig, environ: dict[str, str] | None = None) -> dict[str, str]:
     """Build the DIA-NN process environment.
 
@@ -346,22 +330,6 @@ def validate_dotnet_runtime(config: DictConfig) -> Path:
     return executable
 
 
-def read_dia_files(config: DictConfig) -> list[Path]:
-    """Read DIA paths from a direct list or the configured CSV file.
-
-    Parameters
-    ----------
-    config : omegaconf.DictConfig
-        Configuration containing direct DIA paths or a CSV input manifest.
-
-    Returns
-    -------
-    list[pathlib.Path]
-        DIA input paths in file-list order.
-    """
-    return search.read_acquisition_files(config.paths.dia_files)
-
-
 def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
     inputs = []
     if config.speclib.binding_model is not None:
@@ -389,7 +357,7 @@ def _static_inputs(
         if manifest is not None:
             static_paths.append(("DIA file list", manifest))
         static_paths.append(("DIA-NN executable", Path(config.tools.diann_exe)))
-        raw_files = read_dia_files(config)
+        raw_files = search.read_acquisition_files(config.paths.dia_files)
         duplicates = sorted(
             name for name, count in Counter(raw_file.name for raw_file in raw_files).items() if count > 1
         )
@@ -577,7 +545,7 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
     dict[str, str]
         Selected stage names mapped to their SLURM job IDs.
     """
-    steps = select_steps(config)
+    steps = search.select_steps(config, DIA_SEARCH_STEPS)
     hdf_files, raw_files = validate_selected_steps(config, steps)
     stage_calls = {
         DIASearchStep.INFERENCE: (search.run_inference_job, (repository_root, hdf_files)),

@@ -18,9 +18,8 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(tmp_pa
     membership100, membership90 = tmp_path / "uhgp100.tsv", tmp_path / "uhgp90.tsv"
     membership100.write_text("u1\tu1\nu1\ta\nu1\ta\nu2\tu2\nu2\tb\nu3\tc\nu3\tc\n")
     membership90.write_text("r1\tu1\nr2\ta\nr3\ta\nr3\ta\nr4\tu2\nr5\tc\n")
-    fasta90, mapped_members = tmp_path / "uhgp90.fasta", tmp_path / "mapped_members.fasta"
+    fasta90 = tmp_path / "uhgp90.fasta"
     fasta90.write_text("".join(f">r{number}\nPEPTIDEK\n" for number in range(1, 6)))
-    mapped_members.write_text("".join(f">u{number}\nPEPTIDEK\n" for number in range(1, 5)))
     output = tmp_path / "extracted"
     links.extract_links(
         membership90=membership90,
@@ -28,7 +27,6 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(tmp_pa
         eligible=eligible,
         hits=hits,
         fasta90=fasta90,
-        mapped_members=mapped_members,
         output=output,
     )
     assert len(pd.read_parquet(output / "queries.parquet")) == 4
@@ -43,7 +41,6 @@ def test_release_membership_join_retains_distinct_originals_and_conflicts(tmp_pa
     assert conflicts.to_dict("records") == [{"original_member_id": "a", "representative_count": 2}]
     assert len(pd.read_parquet(output / "links.parquet")) == 5
     assert (output / "representatives.fasta").read_text() == fasta90.read_text()
-    assert (output / "members.fasta").read_text() == mapped_members.read_text()
 
 
 def test_empty_membership_queries_export_typed_empty_tables(tmp_path: Path) -> None:

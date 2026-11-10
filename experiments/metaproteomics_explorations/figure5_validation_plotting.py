@@ -17,7 +17,7 @@ from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.units import MM_PER_INCH
+from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
 from experiments.metaproteomics_explorations import figure5_plotting as plotting
 
 TEXT_PT = plot_settings.font_sizes["medium"]
@@ -39,7 +39,7 @@ ATTRIBUTION_GROUPS = (
     ("incomplete_evidence", "unresolved order or taxon"),
 )
 MAPPING_STATES = (("mapped", "match"), ("unmapped", "no match"), ("incomplete_search", "unresolved residue order"))
-MAPPING_DEFINITIONS = {"any_reference": "UHGP-90, human, cRAP or UniRef100", "uniref100": "UniRef100"}
+MAPPING_REFERENCES = "UHGP-90, human, cRAP or UniRef100"
 POPULATION = "peptides in the expanded search"
 CLUSTERING_STAGES = {
     "eligible": "Exact full-baseline absence (eligible)",
@@ -446,9 +446,7 @@ def render(  # noqa: PLR0913
     axes["spectrum"].set_title(f"measured spectrum of {example['source_sequence']}")
     _draw_window(axes["window"], peaks, window, differing_residues(alignment, window))
     _draw_omissions(axes["clustering"], clustering)
-    _draw_census(
-        axes["mapping"], mapping, (("Peptides", BLUE),), denominator, f"match to {MAPPING_DEFINITIONS['any_reference']}"
-    )
+    _draw_census(axes["mapping"], mapping, (("Peptides", BLUE),), denominator, f"match to {MAPPING_REFERENCES}")
     _draw_census(axes["attribution"], attribution, ATTRIBUTION_ASSIGNMENTS, denominator, "taxonomic source")
     attribution_key = plotting.key(
         axes["attribution"], [(ATTRIBUTION_KEYS[name], color) for name, color in ATTRIBUTION_ASSIGNMENTS], ncols=1
@@ -473,7 +471,7 @@ def render(  # noqa: PLR0913
     layout.settle_layout(fig, place)
     _, letters = _layout(fig, axes, settings, row_counts, window_width)
     start, cell = _alignment_grid()
-    if start + len(alignment["member_sequence"]) * cell > axes["alignment"].bbox.width * 72 / fig.dpi:
+    if start + len(alignment["member_sequence"]) * cell > axes["alignment"].bbox.width * PT_PER_INCH / fig.dpi:
         raise ValueError("The Figure 5 supplement alignment does not fit its column")
     for row, reference in settings["letter_rows"]:
         baseline = layout.title_baseline_pt(axes[reference])

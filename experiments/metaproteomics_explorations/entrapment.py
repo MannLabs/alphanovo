@@ -59,7 +59,7 @@ def _prepare(config: DictConfig) -> None:
     workflow = inputs / "pooled_shuffled.workflow"
     manifest = inputs / "pooled_shuffled.fp-manifest"
     shutil.copyfile(search_config.paths.fragpipe_manifest, manifest)
-    contents = dda_search._read_workflow(Path(search_config.paths.fragpipe_workflow))
+    contents = dda_search.read_workflow(Path(search_config.paths.fragpipe_workflow))
     contents, replacements = dda_search.DATABASE_LINE.subn(lambda match: match[1] + str(database), contents)
     if replacements != 1:
         raise ValueError("The saved workflow must have exactly one database path")
@@ -88,20 +88,20 @@ def _analyze(config: DictConfig) -> None:
     root = Path(config.paths.output_dir)
     prepared = read_json(root / "PREPARED.json")
     search_config = OmegaConf.load(prepared["config"])
-    settings = dda_search._workflow_fields(Path(search_config.paths.fragpipe_workflow).read_text())
+    settings = dda_search.workflow_fields(Path(search_config.paths.fragpipe_workflow).read_text())
     max_length = int(settings["msfragger.digest_max_length"])
     receipt = read_json(root / "entrapment_sets.json")
-    executable = Path(search_config.tools.tools_folder) / "Philosopher" / "philosopher-v5.1.1"
+    executable = Path(search_config.tools.tools_folder) / dda.PHILOSOPHER_TOOL
     pooled, by_run = [], []
     for level in dda.FDR_LEVELS:
-        dda._filter_level(
+        dda.filter_level(
             root / "search",
             Path(search_config.paths.target_decoy_fasta),
             level,
             search_config.msfragger.experiment,
             executable,
         )
-        hits = dda.load_accepted(dda._sweep_psm(root / "search", level), set(prepared["runs"]))
+        hits = dda.load_accepted(dda.sweep_psm(root / "search", level), set(prepared["runs"]))
         combined = dda.sweep_rows(receipt, {level: hits}, max_length=max_length)
         pooled.extend(combined)
         by_run.extend(dda.sweep_rows(receipt, {level: hits}, max_length=max_length, runs=prepared["runs"]))
@@ -119,7 +119,7 @@ def _analyze(config: DictConfig) -> None:
             "max_length": max_length,
             "working_level": calibration.WORKING_LEVEL,
             "estimates": working,
-            "retained_candidates_fraction": after["N_T"] / before["N_T"] if before["N_T"] else None,
+            "retained_candidates_fraction": after["N_T"] / before["N_T"],
         },
     )
 

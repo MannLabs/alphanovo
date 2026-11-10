@@ -473,11 +473,6 @@ class TestAnchorBagSearch:
         assert peptide_to_protein["PE[GG]TIDE"] == owners
         assert not_found == {"PEPTIDE", "NOTFOUND"}
 
-    @pytest.mark.parametrize("budget", [0, -1, True, 1.5, None])
-    def test_reference_chunk_budget_must_be_a_positive_integer(self, budget):
-        with pytest.raises((TypeError, ValueError)):
-            anchor_bag_search(["PEPTIDE"], {}, max_reference_residues=budget)
-
     def test_reference_chunk_budget_includes_protein_separator(self):
         with pytest.raises(ValueError):
             anchor_bag_search(["PEPTIDE"], {"protein": "PEPTIDE"}, max_reference_residues=7)

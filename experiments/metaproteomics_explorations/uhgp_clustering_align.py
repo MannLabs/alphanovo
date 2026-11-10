@@ -26,6 +26,7 @@ from Bio import SeqIO
 from Bio.Align import PairwiseAligner
 from loguru import logger
 
+from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.figure5_inputs import write_json
@@ -89,11 +90,11 @@ LOCUS_SCHEMA = pa.schema(
 )
 
 
-def _fasta(path: Path, requested_ids: set[str] | None = None) -> tuple[dict[str, str], dict[str, list[str]]]:
+def _fasta(path: Path, requested_ids: set[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
     sequences, conflicts = {}, {}
     with Path(path).open() as handle:
         for record in SeqIO.parse(handle, "fasta"):
-            if requested_ids is not None and record.id not in requested_ids:
+            if record.id not in requested_ids:
                 continue
             sequence = str(record.seq)
             if record.id in sequences and sequences[record.id] != sequence:
@@ -307,10 +308,8 @@ def _compare_task(task: dict) -> tuple[dict | None, list[dict]]:
             locus.update(valid_link=False, verified_omission=False)
         if (
             not pair
-            and task["searched_protein_ids"]
-            and any(
-                hit["norm"] in normalize_peptide_sequence(sequence) for sequence in task["representative_sequences"]
-            )
+            and task["representative"] is not None
+            and hit["norm"] in normalize_peptide_sequence(task["representative"])
         ):
             locus.update(
                 classification="exact_retained",
@@ -336,8 +335,6 @@ def _unalignable_reason(protein_id: str, representative_id: str | None, lookups:
         return "authoritative_link_missing"
     if protein_id in lookups["member_conflicts"]:
         return "conflicting_member_sequences"
-    if representative_id in lookups["representative_conflicts"]:
-        return "conflicting_representative_sequences"
     if representative_id not in lookups["representatives"]:
         return "searched_representative_sequence_missing"
     return None
@@ -355,12 +352,11 @@ def _linkage_caveat(protein_id: str, representative_id: str, lookups: dict) -> s
 def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dict]:
     members, member_conflicts = _fasta(root / "mapping/members.fasta", set(hits["protein_id"]))
     linkage = root / "linkage/extracted"
-    representatives, representative_conflicts = _fasta(linkage / "representatives.fasta")
+    representatives = parse_fasta(linkage / "representatives.fasta")
     links = pd.read_parquet(linkage / "links.parquet")
     coverage = pd.read_parquet(linkage / "coverage.parquet")
     lookups = {
         "member_conflicts": member_conflicts,
-        "representative_conflicts": representative_conflicts,
         "representatives": representatives,
         "member_status": dict(zip(coverage["member_id"], coverage["status"], strict=True)),
         "conflicts": set(pd.read_parquet(linkage / "conflicts.parquet")["original_member_id"]),
@@ -388,11 +384,6 @@ def _tasks(root: Path, hits: pd.DataFrame, max_alignment_cells: int) -> list[dic
                     "witnesses": [hit_records[index] for index in indices],
                     "member": members[protein_id],
                     "representative": representatives.get(representative_id),
-                    "representative_sequences": representative_conflicts.get(
-                        representative_id, [representatives[representative_id]]
-                    )
-                    if representative_id in representatives
-                    else [],
                     "can_align": can_align,
                     "reason": reason,
                     "max_cells": max_alignment_cells,

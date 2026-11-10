@@ -11,14 +11,6 @@ import math
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
 
-REPORTED_PSM_ACCEPTANCE = {
-    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
-    "probability_comparator": ">=",
-    "probability_field": "Probability",
-    "unit": "accepted target PSM before peptide deduplication",
-    "apply_to": "all searches and target assignment classes",
-}
-
 
 def passes_percolator_probability(probability: str | float) -> bool:
     """Require the reported accepted-PSM probability used by DDA searches and entrapment.

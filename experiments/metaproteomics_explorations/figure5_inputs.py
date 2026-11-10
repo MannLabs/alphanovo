@@ -379,7 +379,7 @@ def prepare_searches(config: dict, inputs: dict, candidates: dict) -> Path:
                 **population,
                 "config": str(config_path),
                 "database": str(database),
-                "inputs": {key: str(path) for key, path in dda_search._input_paths(search_config).items()},
+                "inputs": {key: str(path) for key, path in dda_search.input_paths(search_config).items()},
             }
         )
 

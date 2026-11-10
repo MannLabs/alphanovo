@@ -53,29 +53,29 @@ def executors(monkeypatch):
 
 
 def test_select_steps_contract(dia_config) -> None:
-    assert dia_search.select_steps(dia_config) == dia_search.DIA_SEARCH_STEPS
+    assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == dia_search.DIA_SEARCH_STEPS
 
     dia_config.workflow.from_stage = "search"
-    assert dia_search.select_steps(dia_config) == tuple(dia_search.DIASearchStep)[3:]
+    assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == tuple(dia_search.DIASearchStep)[3:]
 
     dia_config.workflow.from_stage = "inference"
     dia_config.workflow.only_stage = "analysis"
-    assert dia_search.select_steps(dia_config) == (dia_search.DIASearchStep.ANALYSIS,)
+    assert search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS) == (dia_search.DIASearchStep.ANALYSIS,)
 
     dia_config.workflow.only_stage = "unknown"
     with pytest.raises(ValueError, match=r"workflow\.only_stage"):
-        dia_search.select_steps(dia_config)
+        search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS)
 
     dia_config.workflow.from_stage = "speclib"
     dia_config.workflow.only_stage = "analysis"
     with pytest.raises(ValueError, match="cannot both select"):
-        dia_search.select_steps(dia_config)
+        search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS)
 
 
 def test_preflight_checks_generated_inputs_before_submission(dia_config, executors) -> None:
     dia_config.workflow.only_stage = "speclib"
     dia_config.speclib.binding_model = None
-    steps = dia_search.select_steps(dia_config)
+    steps = search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS)
 
     assert dia_search.validate_static_inputs(dia_config, steps) == ([], [])
     with pytest.raises(FileNotFoundError, match="extended FASTA"):
@@ -89,7 +89,7 @@ def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
     dia_config.paths.dia_files = ["first.raw", "second.raw"]
     dia_config.paths.dia_name = "direct"
 
-    assert dia_search.read_dia_files(dia_config) == [Path("first.raw"), Path("second.raw")]
+    assert search.read_acquisition_files(dia_config.paths.dia_files) == [Path("first.raw"), Path("second.raw")]
     assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
 
 
@@ -248,7 +248,7 @@ def test_preflight_requires_the_appended_forms_file(cross_species_config, tmp_pa
     config = cross_species_config("workflow.only_stage=speclib", f"speclib.appended_forms={tmp_path / 'absent.tsv'}")
 
     with pytest.raises(FileNotFoundError, match="appended forms"):
-        dia_search.validate_static_inputs(config, dia_search.select_steps(config))
+        dia_search.validate_static_inputs(config, search.select_steps(config, dia_search.DIA_SEARCH_STEPS))
 
 
 def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path) -> None:
@@ -256,7 +256,7 @@ def test_preflight_rejects_appended_forms_in_hla_mode(dia_config, tmp_path: Path
     dia_config.speclib.appended_forms = str(tmp_path / "appended_forms.tsv")
 
     with pytest.raises(ValueError, match="tryptic mode only"):
-        dia_search.validate_static_inputs(dia_config, dia_search.select_steps(dia_config))
+        dia_search.validate_static_inputs(dia_config, search.select_steps(dia_config, dia_search.DIA_SEARCH_STEPS))
 
 
 def test_run_search_job_refuses_existing_search_directory(

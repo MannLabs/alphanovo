@@ -123,10 +123,8 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
   hashes, producer-code fingerprints, inode/timestamp tracking or symlink/hard-link
   alias rejection unless explicitly requested. Keep scientific validation separate
   from file provenance. Use explicit stage dependencies instead of runtime audit
-  files, repeated input scans or producer revalidation. Keep tests focused on
-  scientific calculations and matching behavior.
-  Treat configured paths and generated artifacts as trusted. Do not authenticate
-  them through identity checks or replaying their producer's work.
+  files, repeated input scans or producer revalidation. Treat configured paths
+  and generated artifacts as trusted.
 - Add batching or resource-management parameters only when representative workloads establish a resource constraint.
 - When unifying new output paths, prefer the dependency's existing behavior over changing its shared semantics. A difference introduced within an unmerged PR does not by itself justify changing the dependency's behavior for downstream users.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.

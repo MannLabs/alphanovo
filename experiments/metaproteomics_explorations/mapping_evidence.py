@@ -103,7 +103,7 @@ def native_index(reader: PreIndexedMzML) -> dict[int, str]:
     """
     scans = {}
     for native_id in reader.default_index:
-        scan = MzMLParser._parse_scan_number(native_id, -1)
+        scan = MzMLParser.parse_scan_number(native_id, -1)
         if scan in scans:
             raise ValueError(f"Ambiguous native scan {scan} in mzML index")
         scans[scan] = native_id

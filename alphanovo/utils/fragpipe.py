@@ -11,8 +11,6 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-COPY_CHUNK_BYTES = 8 * 1024 * 1024
-
 
 @dataclass(frozen=True)
 class FragPipeRuntime:
@@ -31,12 +29,6 @@ class FragPipeRuntime:
     java_home: Path
     ram_gb: int
     threads: int
-
-    def __post_init__(self) -> None:
-        if isinstance(self.ram_gb, bool) or not isinstance(self.ram_gb, int) or self.ram_gb < 1:
-            raise ValueError("FragPipe RAM must be positive")
-        if isinstance(self.threads, bool) or not isinstance(self.threads, int) or self.threads < 1:
-            raise ValueError("FragPipe threads must be positive")
 
 
 def fragpipe_command(runtime: FragPipeRuntime, workflow: Path, manifest: Path, stage: Path) -> list[str]:
@@ -90,8 +82,6 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
     dict of str to str
         Process environment for FragPipe.
     """
-    if not stage.is_dir():
-        raise FileNotFoundError(f"Search workspace does not exist: {stage}")
     home = stage / "fragpipe_home"
     temporary = (stage if temporary_root is None else temporary_root) / "tmp"
     home.mkdir(mode=0o700, exist_ok=False)
@@ -143,8 +133,7 @@ def read_fragpipe_manifest(path: Path) -> list[Path]:
 
 def _stage_acquisition(source: Path, destination: Path, *, copy: bool) -> str:
     if copy:
-        with source.open("rb") as input_handle, destination.open("xb") as output_handle:
-            shutil.copyfileobj(input_handle, output_handle, length=COPY_CHUNK_BYTES)
+        shutil.copyfile(source, destination)
     else:
         destination.symlink_to(source.resolve())
     return str(destination)
@@ -181,8 +170,6 @@ def prepare_acquisitions(
         for number, line in enumerate(input_handle):
             raw_path, separator, fields = line.partition("\t")
             source = Path(raw_path)
-            if not separator:
-                raise ValueError("DDA acquisition manifest requires tab-separated fields")
             destination = acquisition_dir / source.name
             copies[f"acquisition_{number}"] = _stage_acquisition(source, destination, copy=copy)
             output_handle.write(str(destination) + separator + fields)

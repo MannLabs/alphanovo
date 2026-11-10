@@ -14,11 +14,12 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
 from alphanovo.cli.dia_search import (
-    select_steps,
+    DIA_SEARCH_STEPS,
     submit_dia_search_pipeline,
     validate_selected_steps,
     validate_static_inputs,
 )
+from alphanovo.cli.search import select_steps
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
@@ -307,7 +308,7 @@ def compose_workflow_configs(  # noqa: PLR0913
     specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled, species=species)
     for target, _, output_dir in specs:
         config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, extra_overrides)
-        validate_selected_steps(config, select_steps(config))
+        validate_selected_steps(config, select_steps(config, DIA_SEARCH_STEPS))
         configs.append((output_dir, config))
     logger.info("Preflight passed for {} DIA-NN workflows.", len(configs))
     return configs
@@ -473,7 +474,7 @@ def run(  # noqa: PLR0913
         if entrap != "shuffled":
             validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
         config = _compose_workflow_config(target, output_dir, dataset, cpu_partition, ())
-        validate_static_inputs(config, select_steps(config))
+        validate_static_inputs(config, select_steps(config, DIA_SEARCH_STEPS))
         configs.append(config)
 
     output_root.mkdir(parents=True, exist_ok=True)

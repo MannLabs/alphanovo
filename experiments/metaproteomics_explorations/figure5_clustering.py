@@ -137,7 +137,6 @@ def run(config: dict, inputs: dict, output: Path | None = None) -> Path:
         membership90=Path(config["linkage"]["uhgp90"]),
         membership100=Path(config["linkage"]["uhgp100"]),
         fasta90=Path(config["references"]["microbial"]),
-        mapped_members=root / "mapping/members.fasta",
         output=root / "linkage/extracted",
     )
     alignment.run(root, workers=workers, max_alignment_cells=25_000_000)

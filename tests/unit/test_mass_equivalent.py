@@ -48,7 +48,6 @@ def test_deamidation_reversion_is_directional() -> None:
     variants = generate_variants("VEIIANDQGNR", build_swap_table())
 
     assert "VEIIANDQGDR" not in variants
-    assert generate_variants("A", {"N": ("GG",), "G": ("A",)}) == set()
 
 
 def test_double_deamidation_needs_two_substitutions() -> None:

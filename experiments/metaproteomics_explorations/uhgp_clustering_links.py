@@ -117,7 +117,6 @@ def join_membership_tables(
     originals = _membership(membership100, "representative_id", queries)
     originals = originals.rename(columns={"representative_id": "member_id"})
     originals = originals.sort_values(["member_id", "original_member_id"], ignore_index=True)
-    _write(originals, output / "originals.parquet", LINK_SCHEMA.remove(1))
     membership90_rows = _membership(membership90, "original_member_id", originals.original_member_id)
     links = originals.merge(membership90_rows, on="original_member_id")
     links = links.drop_duplicates().sort_values(LINK_SCHEMA.names, ignore_index=True)
@@ -137,7 +136,6 @@ def extract_links(  # noqa: PLR0913 -- separate membership tables, FASTAs and pe
     membership90: Path,
     membership100: Path,
     fasta90: Path,
-    mapped_members: Path,
     output: Path,
 ) -> None:
     """Join every original member of each queried UHGP100 cluster to UHGP90 and extract both proteins.
@@ -150,8 +148,6 @@ def extract_links(  # noqa: PLR0913 -- separate membership tables, FASTAs and pe
         Headerless TSVs with representative and original-member columns.
     fasta90 : Path
         Searched UHGP90 FASTA supplying linked representative sequences.
-    mapped_members : Path
-        UHGP100 proteins extracted by exact peptide mapping.
     output : Path
         New directory for membership links and linked protein sequences.
     """
@@ -160,6 +156,4 @@ def extract_links(  # noqa: PLR0913 -- separate membership tables, FASTAs and pe
         membership90=membership90, membership100=membership100, eligible=eligible, hits=hits, output=output
     )
     representatives = set(pd.read_parquet(output / "links.parquet", columns=["representative_id"]).representative_id)
-    members = set(pd.read_parquet(output / "queries.parquet").member_id)
     _extract_fasta(fasta90, representatives, output / "representatives.fasta")
-    _extract_fasta(mapped_members, members, output / "members.fasta")
