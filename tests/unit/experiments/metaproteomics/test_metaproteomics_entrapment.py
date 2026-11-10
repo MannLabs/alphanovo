@@ -45,10 +45,9 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
             "beam_rank": [0, 5, 9],
         }
     ).to_csv(path, index=False)
-    sequences, patterns, scores = prediction_universe([{"prediction": str(path)}], {"ACDEFGHIK"})
+    sequences, patterns = prediction_universe([{"prediction": str(path)}])
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
-    assert scores == {"ACDEFGHIK": 0.99}
     assert _matching_patterns({"PEPTGAIDEK"}, _group_patterns(patterns)) == {"PEPTGAIDEK"}
 
 
@@ -105,7 +104,7 @@ def control_inputs(tmp_path):
     prepared = {
         "candidate_populations": {"pooled": {"targets": str(targets), "retention": str(source / "retention.json")}},
         "common_reference": str(reference),
-        "selection": {"min_score": 0.9},
+        "selection": {"fdr": 0.05},
     }
     return config, prepared
 

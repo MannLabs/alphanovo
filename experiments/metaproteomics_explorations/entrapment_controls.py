@@ -16,7 +16,7 @@ from pyteomics import fasta
 from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.constants.search import DECOY_PREFIX
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
-from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_SCORE
+from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import build
 from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
@@ -51,38 +51,27 @@ def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
     }
 
 
-def prediction_universe(runs: list[dict], targets: set[str]) -> tuple[set[str], set[str], dict[str, float]]:
-    """Read all scores and beams, without the candidate selection filters.
+def prediction_universe(runs: list[dict]) -> tuple[set[str], set[str]]:
+    """Read predictions at every score and beam, without the candidate selection filters.
 
     Parameters
     ----------
     runs : list of dict
         Acquisition records with original ``prediction`` CSV paths.
-    targets : set of str
-        Existing normalized candidate sequences, whose best scores are retained.
 
     Returns
     -------
     tuple
-        Every proposed sequence, every proposed bag pattern, and candidate scores.
+        Every proposed sequence and every proposed bag pattern.
     """
     sequences: set[str] = set()
     patterns: set[str] = set()
-    scores: dict[str, float] = {}
-    columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_SCORE]
+    columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]
     for frame in build.prediction_frames([Path(run["prediction"]) for run in runs], columns):
-        normalized = frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED]
-        sequences.update(normalized.dropna())
+        sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
         bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
         patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
-        selected = frame.loc[normalized.isin(targets)]
-        for sequence, score in (
-            selected.groupby(PREDICTION_COLUMN_PEPTIDE_UNMODIFIED)[PREDICTION_COLUMN_SCORE].max().items()
-        ):
-            scores[sequence] = max(scores.get(sequence, float("-inf")), float(score))
-    if targets - scores.keys():
-        raise ValueError("Frozen candidates lack scores in the original predictions")
-    return sequences, patterns, scores
+    return sequences, patterns
 
 
 def prepare_controls(config: dict, prepared: dict) -> dict:
@@ -108,7 +97,7 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
     if len(source_targets) != len(records):
         raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
     runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
-    universe, patterns, scores = prediction_universe(runs, source_targets)
+    universe, patterns = prediction_universe(runs)
     ambiguity = _group_patterns(patterns)
     logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
     reference = extend_fasta.load_reference_fasta([Path(prepared["common_reference"])])
@@ -121,7 +110,6 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
             return set(), record
         result = build.filter_candidates(
             [sequence for _, sequence in remaining],
-            [scores[target] for target, _ in remaining],
             reference,
             Path(config["scratch_root"]) / "shuffle_candidates.csv",
             workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],

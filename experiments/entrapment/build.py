@@ -5,7 +5,7 @@ import random
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pandas as pd
@@ -218,7 +218,7 @@ def build_filter_reference(target_records: dict[str, str], contaminant_records: 
 
 
 def _filter_options() -> FilterOptions:
-    """Filter settings for both sides of the panel.
+    """Reference screen for both sides of the panel; candidate selection adds ``MIN_SCORE``.
 
     Two composed mass-equivalent substitutions are used rather than one: a prediction that
     reaches a reference peptide by two confusions is a peptidoform of that peptide and is not
@@ -226,7 +226,6 @@ def _filter_options() -> FilterOptions:
     the reference already explains. Doubly deamidated peptidoforms are the common case.
     """
     return FilterOptions(
-        score_min=MIN_SCORE,
         use_anchor_bags=True,
         use_mass_equiv=True,
         mass_equiv_max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -362,7 +361,7 @@ def _base_context(
     target_result = filter_novel_peptides(
         [target_predictions],
         filter_reference,
-        _filter_options(),
+        replace(_filter_options(), score_min=MIN_SCORE),
     )
     return target_proteome, target_predictions, filter_reference, target_result
 
@@ -420,7 +419,7 @@ def build_foreign_panel(  # noqa: PLR0913
     entrap_result = filter_novel_peptides(
         [entrap_predictions],
         filter_reference,
-        _filter_options(),
+        replace(_filter_options(), score_min=MIN_SCORE),
     )
 
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
@@ -533,22 +532,22 @@ def _shuffle(
 
 def filter_candidates(
     peptides: Sequence[str],
-    scores: Sequence[float],
     filter_reference: dict[str, str],
     prediction_path: Path,
     workers: int = 1,
 ) -> FilterResult:
-    """Screen candidate sequences through the production novelty filter.
+    """Screen candidate sequences against the reference through the production novelty filter.
 
     The filter reads prediction CSVs, so sequences that did not come from a decoder are
-    written in that form to be held to exactly the same screens as the de novo sides.
+    written in that form to be held to exactly the same reference screen as the de novo sides.
+    They have no score of their own and pass no score cutoff.
     """
     pd.DataFrame(
         {
             "peptide_prediction_detokenized_unmodified": list(peptides),
             "peptide_prediction_detokenized": list(peptides),
             "sequence_with_bags": list(peptides),
-            "score": list(scores),
+            PREDICTION_COLUMN_SCORE: 1.0,
         }
     ).to_csv(prediction_path, index=False)
     return filter_novel_peptides(
@@ -561,7 +560,6 @@ def filter_candidates(
 
 def _build_filtered_shuffles(
     target_peptides: list[str],
-    target_scores: dict[str, float],
     all_target_predictions: set[str],
     filter_reference: dict[str, str],
 ) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
@@ -571,7 +569,6 @@ def _build_filtered_shuffles(
         def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict[str, object]]:
             result = filter_candidates(
                 [sequence for _, sequence in candidates],
-                [target_scores[target] for target, _ in candidates],
                 filter_reference,
                 directory / "shuffle_candidates.csv",
             )
@@ -689,13 +686,10 @@ def build_shuffled_panel(  # noqa: PLR0913
         contaminant_fastas,
     )
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
-    all_scores = _best_score_map(target_predictions)
-    target_scores = {peptide: all_scores[peptide] for peptide in target_peptides}
     universe_paths = _universe_paths(target, universe_root, prediction_root, universe_subdir)
     target_prediction_universe = _peptide_universe(universe_paths)
     pairs, shuffle_iterations, dropped_targets = _build_filtered_shuffles(
         target_peptides,
-        target_scores,
         target_prediction_universe,
         filter_reference,
     )
