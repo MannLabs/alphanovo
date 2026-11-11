@@ -20,15 +20,14 @@ from alphanovo.cli.dia_search import (
     validate_static_inputs,
 )
 from alphanovo.cli.search import select_steps
+from alphanovo.entrapment.panels import MASS_EQUIV_MAX_SUBSTITUTIONS, validate_foreign_panel_inputs
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
     DEFAULT_PREDICTION_ROOT,
     DEFAULT_PROTEOME_DIR,
-    MASS_EQUIV_MAX_SUBSTITUTIONS,
     build_panel,
-    validate_foreign_panel_inputs,
 )
 from experiments.entrapment.fdp_report import stack
 

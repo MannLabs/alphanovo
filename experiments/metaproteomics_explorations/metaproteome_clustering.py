@@ -22,7 +22,7 @@ from experiments.metaproteomics_explorations import uhgp_clustering_align as ali
 from experiments.metaproteomics_explorations import uhgp_clustering_links as linkage
 from experiments.metaproteomics_explorations import uhgp_clustering_mapping as mapping
 from experiments.metaproteomics_explorations import uhgp_clustering_report as report
-from experiments.metaproteomics_explorations.figure5_inputs import read_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json
 
 SEARCH_LABELS = {"augmented": "AN+", "standard": "AN-"}
 FLAGS = (

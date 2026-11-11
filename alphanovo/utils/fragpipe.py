@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from alphanovo.errors import InputFileError
+
 
 @dataclass(frozen=True)
 class FragPipeRuntime:
@@ -98,7 +100,11 @@ def fragpipe_environment(java_home: Path, stage: Path, *, temporary_root: Path |
 
 
 def read_fragpipe_manifest(path: Path) -> list[Path]:
-    """Validate every acquisition row before running or submitting the search.
+    """Read the acquisitions of a FragPipe manifest and require distinct basenames.
+
+    Acquisitions are staged into one directory under their own names, so two
+    rows with the same basename would silently overwrite each other. FragPipe
+    reports missing files and malformed rows itself.
 
     Parameters
     ----------
@@ -108,26 +114,21 @@ def read_fragpipe_manifest(path: Path) -> list[Path]:
     Returns
     -------
     list of pathlib.Path
-        Absolute existing DDA acquisition paths, in manifest order.
+        Absolute acquisition paths, in manifest order.
+
+    Raises
+    ------
+    InputFileError
+        If the manifest is empty or two acquisitions share a basename.
     """
-    files = []
-    basenames = set()
     with path.open(newline="", encoding="utf-8") as handle:
-        for number, line in enumerate(handle, 1):
-            row = line.rstrip("\r\n").split("\t")
-            if len(row) != 4 or row[3] != "DDA":
-                raise ValueError(f"{path}:{number}: require four manifest columns ending in DDA")
-            raw = Path(row[0])
-            if not raw.is_absolute():
-                raise ValueError(f"{path}:{number}: acquisition path must be absolute")
-            if not raw.is_file():
-                raise FileNotFoundError(f"{path}:{number}: require an existing regular acquisition file: {raw}")
-            if raw.stem in basenames:
-                raise ValueError(f"{path}:{number}: acquisition basenames must be unique: {raw.stem}")
-            basenames.add(raw.stem)
-            files.append(raw.resolve())
+        files = [Path(line.split("\t", maxsplit=1)[0]).resolve() for line in handle if line.strip()]
     if not files:
-        raise ValueError("DDA acquisition manifest is empty")
+        raise InputFileError(f"{path}: DDA acquisition manifest is empty")
+    stems = [file.stem for file in files]
+    repeated = sorted({stem for stem in stems if stems.count(stem) > 1})
+    if repeated:
+        raise InputFileError(f"{path}: acquisition basenames must be unique: {repeated}")
     return files
 
 

@@ -7,6 +7,8 @@ from unittest.mock import Mock
 import pytest
 
 from alphanovo.cli import dda_search, search
+from alphanovo.errors import InputFileError
+from alphanovo.utils.fragpipe import read_fragpipe_manifest
 
 
 @pytest.fixture
@@ -151,6 +153,18 @@ def test_read_dda_files_skips_blank_csv_rows(pipeline_config, tmp_path):
     manifest.write_text(f"sample,path\nfirst,{tmp_path / 'first.mzML'}\n\nsecond,{tmp_path / 'second.mzML'}\n")
     pipeline_config.paths.dda_files = str(manifest)
     assert dda_search.read_dda_files(pipeline_config) == [tmp_path / "first.mzML", tmp_path / "second.mzML"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [([], "manifest is empty"), (["/first/run.mzML", "/second/run.mzML"], r"must be unique: \['run'\]")],
+)
+def test_manifest_requires_distinct_acquisition_basenames(tmp_path, rows, message):
+    """Staged acquisitions share one directory, so repeated basenames would overwrite each other."""
+    manifest = tmp_path / "search.fp-manifest"
+    manifest.write_text("".join(f"{row}\tsample\t\tDDA\n" for row in rows))
+    with pytest.raises(InputFileError, match=message):
+        read_fragpipe_manifest(manifest)
 
 
 @pytest.mark.parametrize(("appended", "decoy_kept"), [("ACDEK", True), ("EDCLK", False), ("EDCIK", False)])

@@ -8,7 +8,6 @@ appended peptides get decoys reversed except for their C-terminal residue.
 Experiments can also call the prepared-search worker directly.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -26,7 +25,7 @@ from pyteomics import fasta
 
 from alphanovo.cli import search
 from alphanovo.constants.search import ACCEPT_PROBABILITY, APPENDED_PREFIX, DECOY_PREFIX
-from alphanovo.utils.entrapment import appended_only, iter_accepted_psms
+from alphanovo.entrapment.accepted_psms import appended_only, iter_accepted_psms
 from alphanovo.utils.fragpipe import (
     FragPipeRuntime,
     fragpipe_command,
@@ -34,13 +33,28 @@ from alphanovo.utils.fragpipe import (
     prepare_acquisitions,
     read_fragpipe_manifest,
 )
+from alphanovo.utils.io import dict2json
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
+# Replaces only the FASTA path of a FragPipe workflow and leaves every other byte of the template as written.
 DATABASE_LINE = re.compile(r"^([ \t]*database\.db-path[ \t]*=)[^\r\n]*", re.MULTILINE)
 INPUT_PATHS = ("target_decoy_fasta", "fragpipe_workflow", "fragpipe_manifest")
 TOOL_PATHS = ("fragpipe", "tools_folder", "java_home")
 # FragPipe passes its thread count to Percolator, which rejects more than 128.
 PERCOLATOR_MAX_THREADS = 128
+
+
+class DDASearchStep(StrEnum):
+    """Stages of the DDA discovery workflow."""
+
+    INFERENCE = "inference"
+    EXTEND_FASTA = "extend_fasta"
+    SEARCH = "search"
+    ANALYSIS = "analysis"
+
+
+DDA_SEARCH_STEPS = tuple(DDASearchStep)
+SEARCH_STAGE_DIRECTORIES = ("search_inputs", "search")
 
 
 def workflow_fields(contents: str) -> dict[str, str]:
@@ -153,10 +167,6 @@ def input_paths(config: DictConfig) -> dict[str, Path]:
     return paths
 
 
-def _write_json(path: Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
-
-
 @contextmanager
 def _search_logging(stage: Path) -> Iterator[None]:
     sinks = [logger.add(sys.stdout), logger.add(stage / "dda_search.log", mode="x")]
@@ -228,7 +238,7 @@ def _execute_search(config: DictConfig, *, scratch_root: Path | None = None) -> 
             },
             "command": command,
         }
-        _write_json(stage / "COMPLETE.json", completed)
+        dict2json(completed, str(stage / "COMPLETE.json"))
         return completed
 
 
@@ -251,19 +261,6 @@ def run_dda_search(config: DictConfig, *, scratch_root: Path | None = None) -> d
     resolved = validate_dda_search_inputs(config)
     scratch_root = None if scratch_root is None else scratch_root.expanduser().resolve()
     return _execute_search(resolved, scratch_root=scratch_root)
-
-
-class DDASearchStep(StrEnum):
-    """Stages of the DDA discovery workflow."""
-
-    INFERENCE = "inference"
-    EXTEND_FASTA = "extend_fasta"
-    SEARCH = "search"
-    ANALYSIS = "analysis"
-
-
-DDA_SEARCH_STEPS = tuple(DDASearchStep)
-SEARCH_STAGE_DIRECTORIES = ("search_inputs", "search")
 
 
 def read_dda_files(config: DictConfig) -> list[Path]:

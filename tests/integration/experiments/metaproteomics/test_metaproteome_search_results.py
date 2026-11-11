@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations import figure5_search_results as results
-from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
+from experiments.metaproteomics_explorations import metaproteome_search_results as results
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
 
 PARENT = "MPEPTIDEKPEPTIDEK"
 AN = "a|alphanovo_1"

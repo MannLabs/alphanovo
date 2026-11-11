@@ -3,8 +3,8 @@
 import pandas as pd
 import pytest
 
-from experiments.metaproteomics_explorations import figure5_validation as validation
-from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
+from experiments.metaproteomics_explorations import metaproteome_validation as validation
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
 
 
 @pytest.fixture

@@ -2,19 +2,17 @@
 
 Run from the repository root::
 
-    uv run python -m scripts.dda_search dda_search/dataset=cross_species
+    uv run python scripts/dda_search.py dda_search/dataset=cross_species
 """
-
-from pathlib import Path
 
 import hydra
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from pyprojroot import find_root
+from pyprojroot import here
 
 from alphanovo.cli.dda_search import submit_dda_search_pipeline
 
-REPOSITORY_ROOT = find_root("pyproject.toml", start=Path(__file__).resolve().parent)
+REPOSITORY_ROOT = here()
 
 
 @hydra.main(version_base="1.3", config_path=str(REPOSITORY_ROOT / "config"), config_name="dda_search")

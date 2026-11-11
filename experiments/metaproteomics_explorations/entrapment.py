@@ -18,17 +18,20 @@ import pandas as pd
 import typer
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
+from pyteomics import fasta
 
-from alphanovo.cli import dda_search
+from alphanovo.cli import dda_search, extend_fasta
 from alphanovo.cli.search import submit_stages
+from alphanovo.entrapment.controls import prediction_universe, shuffled_controls, write_interleaved_database
+from alphanovo.entrapment.panels import SHUFFLED_SEED, universe_screen_receipt
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment import calibration, dda
-from experiments.metaproteomics_explorations.entrapment_controls import prepare_controls, write_interleaved_database
-from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
 
 DEFAULT_CONFIG = Path(__file__).with_suffix(".yaml")
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -41,6 +44,75 @@ class Stage(StrEnum):
     SEARCH = "search"
     ANALYZE = "analyze"
     RENDER = "render"
+
+
+def prepare_controls(config: dict, prepared: dict) -> dict:
+    """Construct controls and keep the candidates that received one.
+
+    Parameters
+    ----------
+    config : dict
+        Source, output, scratch and preparation resources.
+    prepared : dict
+        Existing pooled search preparation record.
+
+    Returns
+    -------
+    dict
+        Complete pairing and screening receipt.
+    """
+    root = Path(config["paths"]["output_dir"])
+    source = Path(config["source_root"])
+    original = prepared["candidate_populations"]["pooled"]
+    records = list(fasta.read(original["targets"]))
+    source_targets = {normalize_peptide_sequence(sequence) for _, sequence in records}
+    if len(source_targets) != len(records):
+        raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
+    runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
+    universe, patterns = prediction_universe([Path(run["prediction"]) for run in runs])
+    logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
+    pairs, iterations, dropped = shuffled_controls(
+        sorted(source_targets),
+        universe,
+        patterns,
+        extend_fasta.load_reference_fasta([Path(prepared["common_reference"])]),
+        Path(config["scratch_root"]) / "shuffle_candidates.csv",
+        workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
+    )
+    targets = {parent for parent, _ in pairs}
+    target_path = root / "inputs" / "targets.faa"
+    with target_path.open("x") as handle:
+        fasta.write(
+            ((header, sequence) for header, sequence in records if normalize_peptide_sequence(sequence) in targets),
+            output=handle,
+        )
+    receipt = {
+        "target": "pooled",
+        "entrap": "shuffled",
+        "r": len(pairs) / len(targets),
+        "n_target": len(targets),
+        "n_source_target": len(source_targets),
+        "dropped_unshufflable_targets": dropped,
+        "n_entrap": len(pairs),
+        "T_A": [parent for parent, _ in pairs],
+        "E_A": [control for _, control in pairs],
+        "pairs": pairs,
+        "shuffle_seed": SHUFFLED_SEED,
+        "target_universe_screen": universe_screen_receipt(),
+        "inputs": {
+            "targets": str(target_path),
+            "source_targets": original["targets"],
+            "retention": original["retention"],
+            "reference": prepared["common_reference"],
+            "predictions": [run["prediction"] for run in runs],
+        },
+        "prediction_universe_sequences": len(universe),
+        "prediction_universe_bag_patterns": len(patterns),
+        "selection": prepared["selection"],
+        "shuffle_filter_iterations": iterations,
+    }
+    write_json(root / "entrapment_sets.json", receipt)
+    return receipt
 
 
 def _prepare(config: DictConfig) -> None:

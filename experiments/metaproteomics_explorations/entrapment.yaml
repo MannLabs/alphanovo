@@ -9,7 +9,7 @@ workflow:
     slurm_max_num_timeout: 0
   stages:
     prepare: &cpu
-      name: figure5-entrapment-prepare
+      name: metaproteome-entrapment-prepare
       slurm_partition: p.hpcl10
       slurm_qos: normal_mann
       nodes: 1
@@ -29,16 +29,16 @@ workflow:
         - export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
     search:
       <<: *cpu
-      name: figure5-entrapment-search
+      name: metaproteome-entrapment-search
       cpus_per_task: 128
     analyze:
       <<: *cpu
-      name: figure5-entrapment-analyze
+      name: metaproteome-entrapment-analyze
       cpus_per_task: 16
       mem_gb: 128
     render:
       <<: *cpu
-      name: figure5-entrapment-render
+      name: metaproteome-entrapment-render
       cpus_per_task: 2
       mem_gb: 8
       timeout_min: 30

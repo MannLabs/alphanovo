@@ -29,9 +29,9 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY
+from alphanovo.entrapment.accepted_psms import appended_only, target_proteins
 from alphanovo.utils import mass_equivalent, peptides
-from alphanovo.utils.entrapment import appended_only, target_proteins
-from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
 
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment")
 POOLED_SEARCHES = {"AN\N{MINUS SIGN}": "pooled_standard", "AN+": "pooled_augmented"}
@@ -202,7 +202,7 @@ def mass_groups(sequences: set[str]) -> pd.DataFrame:
 
     Example
     -------
-    >>> from experiments.metaproteomics_explorations.figure5_search_results import mass_groups
+    >>> from experiments.metaproteomics_explorations.metaproteome_search_results import mass_groups
     >>> mass_groups({"ANQK", "AGGQK", "AQK", "AEK"}).group_id.tolist()
     ['AEK', 'AGGQK', 'AGGQK', 'AQK']
     """

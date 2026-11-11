@@ -92,13 +92,6 @@ def pseudo_fdr_config(tmp_path):
     return config, tmp_path / "pseudo_fdr.yaml"
 
 
-def test_labels_exclude_decoy_only_proteins(pseudo_fdr_config, alphabet):
-    """Keep accepted PSMs with any target protein, as the DDA report does, without an Is Decoy column."""
-    config, _ = pseudo_fdr_config
-    labels = pseudo_fdr._read_labels(config.psm_reports, alphabet)
-    assert labels.groupby("raw_name").size().to_dict() == {"run.a": 19, "run.b": 1, "run.c": 1}
-
-
 @pytest.fixture
 def pseudo_fdr_fasta_config(pseudo_fdr_config):
     """Add unlabelled peptides spanning cutoffs and the existing FASTA filters."""
@@ -283,6 +276,8 @@ def test_search_settings_fail_before_submission(pseudo_fdr_config, monkeypatch, 
         ("", "EPPTIDEM", "EPPTIDEM", float("inf")),
         ("", "PEPTDIEM", "[EP]PTDIEM", float("inf")),
         ("N-term(42.0106)", "[Acetyl@Any_N-term]EPPTIDEM", "[EP]PTIDEM", 0.8),
+        ("C-term(-0.9840)", "EPPTIDEM[Amidated@Any_C-term]", "[EP]PTIDEM", 0.8),
+        ("C-term(-0.9840)", "PEPTDIEM[Amidated@Any_C-term]", "[EP]PTDIEM", float("inf")),
     ],
 )
 def test_residue_order_inside_bags_is_not_compared(pseudo_fdr_config, assigned, prediction, bags, threshold):

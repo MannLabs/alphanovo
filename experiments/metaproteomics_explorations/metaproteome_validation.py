@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
-from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json, write_json
 
 SEARCH_NAMES = {f"crossfit_{fold}_{mode}" for fold in "ABC" for mode in ("standard", "augmented")}
 
@@ -63,7 +63,7 @@ def candidate_recovery(candidates: pd.DataFrame, observations: pd.DataFrame) -> 
     Example
     -------
     >>> import pandas as pd
-    >>> from experiments.metaproteomics_explorations.figure5_validation import candidate_recovery
+    >>> from experiments.metaproteomics_explorations.metaproteome_validation import candidate_recovery
     >>> candidates = pd.DataFrame({"fold": ["A", "A", "A"], "sequence": ["PEPTIDEK", "ACDEFGK", "PEPGGK"]})
     >>> observations = pd.DataFrame(
     ...     {

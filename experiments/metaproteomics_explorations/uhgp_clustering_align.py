@@ -29,7 +29,7 @@ from loguru import logger
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.mass_equivalent import STANDARD_AMINO_ACIDS
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.figure5_inputs import write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 ALIGNER = {
     "mode": "global",

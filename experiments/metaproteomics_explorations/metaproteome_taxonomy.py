@@ -42,7 +42,7 @@ from alphanovo.utils.mass_equivalent import (
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
 from experiments.metaproteomics_explorations import reference_scan
-from experiments.metaproteomics_explorations.figure5_inputs import read_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json
 from experiments.metaproteomics_explorations.ncbi_taxonomy import (
     HUMAN_TAXID,
     TAXONOMY_RANKS,
@@ -176,7 +176,7 @@ def residue_bag(pattern: str) -> str | None:
 
     Example
     -------
-    >>> from experiments.metaproteomics_explorations.figure5_taxonomy import residue_bag
+    >>> from experiments.metaproteomics_explorations.metaproteome_taxonomy import residue_bag
     >>> residue_bag("PEP[TL]IDEK"), residue_bag("PEPTIDEK")
     ('PEP[IT]IDEK', None)
     """

@@ -8,8 +8,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from alphanovo.cli import extend_fasta
-from experiments.metaproteomics_explorations import figure5_clustering as clustering
-from experiments.metaproteomics_explorations import figure5_screening as discovery
+from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
+from experiments.metaproteomics_explorations import metaproteome_screening as discovery
 from experiments.metaproteomics_explorations import uhgp_clustering_report as clustering_report
 
 

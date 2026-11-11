@@ -8,7 +8,7 @@ run inside SLURM jobs; the same configuration supplies their paths and resources
 
 Run from the repository root::
 
-    uv run python -m experiments.metaproteomics_explorations.figure5_workflow --help
+    uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow --help
 
 ``submit`` sends one stage to SLURM and prints its job ID; ``--after`` makes the
 job wait for earlier jobs to succeed, so the stages can be chained in one go.
@@ -23,15 +23,15 @@ from typing import Annotated
 
 import typer
 from loguru import logger
-from pyprojroot import find_root
+from pyprojroot import here
 
-from experiments.metaproteomics_explorations import figure5_clustering as clustering
-from experiments.metaproteomics_explorations import figure5_inputs as inputs
-from experiments.metaproteomics_explorations import figure5_render as rendering
-from experiments.metaproteomics_explorations import figure5_screening as screening
-from experiments.metaproteomics_explorations import figure5_search_results as reporting
-from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
-from experiments.metaproteomics_explorations import figure5_validation as validation
+from experiments.metaproteomics_explorations import metaproteome_clustering as clustering
+from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
+from experiments.metaproteomics_explorations import metaproteome_render as rendering
+from experiments.metaproteomics_explorations import metaproteome_screening as screening
+from experiments.metaproteomics_explorations import metaproteome_search_results as reporting
+from experiments.metaproteomics_explorations import metaproteome_taxonomy as taxonomy
+from experiments.metaproteomics_explorations import metaproteome_validation as validation
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -122,7 +122,7 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
     Parameters
     ----------
     config : dict
-        Resolved Figure 5 configuration from ``figure5_inputs.load_config``.
+        Resolved Figure 5 configuration from ``metaproteome_inputs.load_config``.
     stage : Stage
         Step to run, or ``Stage.ALL`` for every step in order.
     search_name : str or None, optional
@@ -145,7 +145,7 @@ def execute(config: dict, stage: Stage, *, search_name: str | None = None, scope
     stages = list(functions) if stage == Stage.ALL else [stage]
     scratch = Path(config["scratch_root"])
     scratch.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix="figure5-", dir=scratch) as temporary:
+    with TemporaryDirectory(prefix="metaproteome-", dir=scratch) as temporary:
         configuration = {**config, "scratch_root": temporary}
         for selected in stages:
             logger.info("Figure 5 stage: {}", selected)
@@ -198,7 +198,7 @@ def submit_cli(
         "--no-sync",
         "python",
         "-m",
-        "experiments.metaproteomics_explorations.figure5_workflow",
+        "experiments.metaproteomics_explorations.metaproteome_workflow",
         "run",
         "--config",
         str(config.resolve()),
@@ -229,8 +229,8 @@ def submit_cli(
         f"--threads-per-core={configuration['slurm']['threads_per_core']}",
         f"--export=ALL,SLURM_CPU_BIND=none,{thread_environment}",
         f"--output={logs / '%j.log'}",
-        f"--chdir={find_root('pyproject.toml', start=Path(__file__).resolve().parent)}",
-        "--job-name=figure5",
+        f"--chdir={here()}",
+        "--job-name=metaproteome",
     ]
     if configuration["slurm"]["account"] is not None:
         arguments.append(f"--account={configuration['slurm']['account']}")

@@ -36,7 +36,7 @@ general FASTA-extension and DIA-search code.
 Run from the repository root:
 
 ```bash
-uv run python -m experiments.entrapment.workflow run
+uv run python -m experiments.entrapment.dia run
 ```
 
 The command immediately submits a CPU coordinator and writes
@@ -61,7 +61,7 @@ only. Each generation requires unused panel directories and receipts. Pass a new
 chain, restart incomplete stages and regenerate the result tables with:
 
 ```bash
-uv run python -m experiments.entrapment.workflow resubmit-incomplete
+uv run python -m experiments.entrapment.dia resubmit-incomplete
 ```
 
 To use a different proteome directory, run
@@ -148,7 +148,8 @@ uv run python -m experiments.entrapment.dda panels
 and submits its search through the cluster's login node. The search runs on the panel's protein
 FASTA, so appended entries are digested like proteins and are not restricted to their predicted
 forms. Reference decoys reverse each protein; decoys of appended entries reverse each sequence
-except its C-terminal residue, and appended decoys identical to an appended target are dropped.
+except its C-terminal residue, and appended decoys equal to an appended target after I/L
+normalization are dropped.
 
 `dda._write_workflow` writes the FragPipe 22.0 `Default.workflow` with the settings of the
 metaproteome searches: strict trypsin, fixed carbamidomethylation, one missed cleavage, 7–30
@@ -169,8 +170,11 @@ choose another destination.
 
 ## Shared estimators and calibration plots
 
-`estimators.py` contains the shared FDP estimators, hit classification, and panel scoring
-used by the DIA and DDA analyses. `calibration.py` draws their calibration tiles.
+The reusable parts live in the `alphanovo/entrapment/` package: `panels.py` builds foreign and
+shuffled panels, `controls.py` builds shuffled controls for an existing candidate set,
+`estimators.py` holds the FDP estimators, hit classification and panel scoring used by the DIA
+and DDA analyses, and `accepted_psms.py` reads accepted FragPipe matches. This directory keeps the
+configured paths and the entry points. `calibration.py` draws the calibration tiles.
 The manuscript DIA sweep of Figure 3b-e runs from the repository root with:
 
 ```bash

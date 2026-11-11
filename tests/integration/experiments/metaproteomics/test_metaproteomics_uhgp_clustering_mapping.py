@@ -1,6 +1,5 @@
 """Exact peptide scans of the baseline and UHGP100 FASTAs keep every coordinate."""
 
-import os
 from pathlib import Path
 
 import pandas as pd
@@ -50,10 +49,7 @@ def frozen_run(tmp_path: Path, request: pytest.FixtureRequest) -> dict:
     }
 
 
-@pytest.mark.parametrize(
-    "workers",
-    [1, pytest.param(3, marks=pytest.mark.skipif(len(os.sched_getaffinity(0)) < 3, reason="needs three CPUs"))],
-)
+@pytest.mark.parametrize("workers", [1, 3])
 @pytest.mark.parametrize("frozen_run", [False, True], indirect=True, ids=["queries", "empty"])
 def test_complete_reference_coordinates_and_eligibility(frozen_run: dict, workers: int) -> None:
     mapping.run(

@@ -8,13 +8,14 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from alphanovo.utils.figures.figure import apply_panel_style
-from experiments.metaproteomics_explorations import figure5_plotting as plotting
-from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
-from experiments.metaproteomics_explorations import figure5_validation_plotting as validation
-from experiments.metaproteomics_explorations.figure5_composition import genus_psm_braycurtis
-from experiments.metaproteomics_explorations.figure5_inputs import read_json
+from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
+from experiments.metaproteomics_explorations import metaproteome_taxonomy as taxonomy
+from experiments.metaproteomics_explorations import metaproteome_validation_plotting as validation
+from experiments.metaproteomics_explorations.metaproteome_composition import genus_psm_braycurtis
+from experiments.metaproteomics_explorations.metaproteome_inputs import read_json
+from experiments.metaproteomics_explorations.metaproteome_taxonomy_wheel import build_taxonomy_tree
 
-LAYOUT = read_json(Path(__file__).with_name("figure5_layout.json"))
+LAYOUT = read_json(Path(__file__).with_name("metaproteome_layout.json"))
 
 
 def render_main(root: Path, output: Path) -> None:
@@ -48,7 +49,7 @@ def render_main(root: Path, output: Path) -> None:
         plotting.rank_assignments(micro),
         len(micro),
         foods,
-        plotting.build_taxonomy_tree(micro),
+        build_taxonomy_tree(micro),
         LAYOUT["main"],
     )
     pairs.to_csv(output / "genus_braycurtis_pairs.csv", index=False, float_format="%.17g")

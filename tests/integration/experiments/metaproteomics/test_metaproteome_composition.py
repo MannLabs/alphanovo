@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from experiments.metaproteomics_explorations.figure5_composition import genus_psm_braycurtis
+from experiments.metaproteomics_explorations.metaproteome_composition import genus_psm_braycurtis
 
 
 @pytest.mark.parametrize("unassigned_run", [False, True])

@@ -9,7 +9,7 @@ import pandas as pd
 from hydra import compose, initialize_config_dir
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from pyprojroot import find_root
+from pyprojroot import here
 
 from alphanovo.cli import dda_search, pseudo_fdr
 from alphanovo.utils.data import (
@@ -321,7 +321,7 @@ def _search_config(config: dict, database: Path, workflow: Path, manifest: Path,
         "workflow.executor.slurm_max_num_timeout": 0,
         "workflow.executor.folder": str(Path(config["output_root"]) / "logs" / name / "%j"),
     }
-    config_dir = find_root("pyproject.toml", start=Path(__file__).resolve().parent) / "config"
+    config_dir = here() / "config"
     with initialize_config_dir(version_base="1.3", config_dir=str(config_dir)):
         return compose(
             config_name="dda_search", overrides=[f"{key}={json.dumps(value)}" for key, value in overrides.items()]

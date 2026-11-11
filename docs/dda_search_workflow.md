@@ -14,7 +14,7 @@ Stock FragPipe digests reference proteins and added AlphaNovo (AN) entries alike
 Run from the repository root:
 
 ```bash
-uv run python -m scripts.dda_search \
+uv run python scripts/dda_search.py \
   dda_search/dataset=cross_species \
   cross_species.species=E_coli
 ```
@@ -24,7 +24,7 @@ The cross-species profile uses the measured DDA acquisitions, HDF inputs, checkp
 Hydra composes native Submitit configuration. `workflow.executor` supplies `AutoExecutor` constructor arguments; each stage supplies native `update_parameters` arguments. The workflow submits each stage with its own `workflow.stages.<stage>` settings and an `afterok` dependency on the preceding stage. Do not add Hydra's `-m` flag. Stage resources can be changed directly:
 
 ```bash
-uv run python -m scripts.dda_search \
+uv run python scripts/dda_search.py \
   dda_search/dataset=cross_species \
   workflow.stages.search.cpus_per_task=64 \
   workflow.stages.search.mem_gb=128 \
@@ -38,7 +38,7 @@ Inference arrays allow four concurrent GPU tasks by default. Keep partition choi
 To use existing predictions, set `paths.predictions` and start at `extend_fasta`:
 
 ```bash
-uv run python -m scripts.dda_search \
+uv run python scripts/dda_search.py \
   dda_search/dataset=cross_species \
   'paths.predictions=[/path/to/*_predictions.csv]' \
   workflow.from_stage=extend_fasta

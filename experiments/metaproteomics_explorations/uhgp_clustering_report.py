@@ -14,7 +14,7 @@ from alphabase.spectral_library.annotate import annotate_spectrum
 
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from experiments.metaproteomics_explorations import mapping_evidence as evidence
-from experiments.metaproteomics_explorations.figure5_inputs import write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import write_json
 
 MECHANISMS = ("local_substitution", "local_indel", "terminal_missing")
 SERIES = {FRAGMENT_TYPES[name].series_id: name for name in ("b", "y")}

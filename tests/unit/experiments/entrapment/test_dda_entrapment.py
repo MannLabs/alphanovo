@@ -1,6 +1,6 @@
 import pytest
 
-from experiments.entrapment.build import SEARCHABLE_MAX_LENGTH
+from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from experiments.entrapment.dda import load_accepted, sweep_rows
 
 PSM_HEADER = "Peptide\tProbability\tProtein\tMapped Proteins\n"

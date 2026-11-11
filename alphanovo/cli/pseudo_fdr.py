@@ -1,9 +1,10 @@
-"""Calibrate de novo scores against reference labels, pooled or by group.
+"""Select de novo score thresholds from reference-label agreement at a target pseudo-FDR, pooled or by group.
 Apply the resulting cutoffs to all predictions and optionally extend a FASTA.
 """
 
 import re
 from collections.abc import Iterable
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -19,6 +20,7 @@ from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 from alphanovo.cli.search import submit_stages
 from alphanovo.constants import METAPTCM_MODIFICATIONS, MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.constants.search import APPENDED_PREFIX
+from alphanovo.entrapment.accepted_psms import iter_accepted_psms
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
@@ -28,7 +30,6 @@ from alphanovo.utils.data import (
     canonicalize_predictions,
 )
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.entrapment import iter_accepted_psms
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.metrics import MassRecallAtFDR
@@ -45,6 +46,13 @@ PREDICTION_COLUMNS = [
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
     PREDICTION_COLUMN_BAGS,
 ]
+
+
+class Filtering(StrEnum):
+    """Threshold applied to each prediction: the pooled one or that of its group."""
+
+    POOLED = "pooled"
+    GROUP = "group"
 
 
 def _translate_modifications(assigned: pd.Series) -> pd.DataFrame:
@@ -133,23 +141,26 @@ def _sort_bag_tokens(
 ) -> tuple[list[int], list[int]]:
     """Order label and prediction tokens by mass inside each anchor bag of the prediction.
 
-    Residue order inside a bag is unresolved, so it is not compared with the label. Bags are located
-    after a leading N-terminal modification token. Tokens stay as they are when the bag string cannot
-    be placed on the prediction tokens.
+    Residue order inside a bag is unresolved, so it is not compared with the label. Bags are placed
+    on the residues between the terminal modification tokens of each sequence. Tokens stay as they
+    are when the bag string does not cover those residues.
     """
     lengths = [len(bag) or 1 for bag in BAG_PATTERN.findall(sequence_with_bags)]
-    start = len(prediction) - sum(lengths)
-    if start not in (0, 1) or (start and "N-term" not in alphabet.idx_to_tok[prediction[0]]):
-        return label, prediction
-    label, prediction = list(label), list(prediction)
-    for length in lengths:
-        if length > 1:
-            for tokens in (label, prediction):
+    n_terminal = set(alphabet.possible_n_term_mod_tokens.tolist())
+    c_terminal = set(alphabet.possible_c_term_mod_tokens.tolist())
+    ordered = []
+    for tokens in (list(label), list(prediction)):
+        start = sum(token in n_terminal for token in tokens)
+        if len(tokens) - start - sum(token in c_terminal for token in tokens) != sum(lengths):
+            return label, prediction
+        for length in lengths:
+            if length > 1:
                 tokens[start : start + length] = sorted(
                     tokens[start : start + length], key=alphabet.idx_to_mass.__getitem__
                 )
-        start += length
-    return label, prediction
+            start += length
+        ordered.append(tokens)
+    return ordered[0], ordered[1]
 
 
 def _join_labels(predictions: pd.DataFrame, labels: pd.DataFrame, acquisitions: Iterable[str]) -> pd.DataFrame:
@@ -189,7 +200,7 @@ def _isobaric_agreement(predictions: pd.DataFrame, max_substitutions: int) -> np
     return np.array([agreement[pair] for pair in pairs], dtype=bool)
 
 
-def _calibrate(
+def _select_thresholds(
     predictions: pd.DataFrame, metric: MassRecallAtFDR, groups: DictConfig, max_substitutions: int
 ) -> tuple[pd.DataFrame, np.ndarray]:
     """Match labelled spectra once, then calculate pooled and group cutoffs and counts."""
@@ -238,9 +249,7 @@ def _validate_config(config: DictConfig) -> None:
         raise ValueError("Groups must partition the configured acquisitions exactly once")
     if "pooled" in config.groups:
         raise ValueError("Group name 'pooled' is reserved for the combined calculation")
-    if config.filtering not in ("pooled", "group"):
-        raise ValueError("filtering must be 'pooled' or 'group'")
-    if config.filtering == "group" and not config.groups:
+    if Filtering(config.filtering) is Filtering.GROUP and not config.groups:
         raise ValueError("Group filtering requires configured groups")
     if config.search is not None:
         if "psm_reports" in config:
@@ -259,7 +268,7 @@ def _label_reports(config: DictConfig) -> Iterable[str | Path]:
 
 
 def _run_pseudo_fdr(config: DictConfig) -> None:
-    """Run the configured search, calibrate predictions and optionally extend the FASTA."""
+    """Run the configured search, select score thresholds and optionally extend the FASTA."""
     output = Path(config.paths.output_dir)
     configure_logging(output / "pseudo_fdr.log")
     alphabet = Alphabet()
@@ -269,9 +278,11 @@ def _run_pseudo_fdr(config: DictConfig) -> None:
     predictions = _join_labels(predictions, labels, config.acquisitions)
     group_names = {name: group for group, acquisitions in config.groups.items() for name in acquisitions}
     predictions["group"] = predictions.raw_name.map(group_names)
-    summary, matches = _calibrate(predictions, metric, config.groups, config.mass_equiv_max_substitutions)
+    summary, matches = _select_thresholds(predictions, metric, config.groups, config.mass_equiv_max_substitutions)
     thresholds = (
-        predictions.group.map(summary.threshold) if config.filtering == "group" else summary.threshold["pooled"]
+        predictions.group.map(summary.threshold)
+        if Filtering(config.filtering) is Filtering.GROUP
+        else summary.threshold["pooled"]
     )
     contradicted = predictions.target.notna().to_numpy() & ~matches
     accepted = predictions[(predictions.score >= thresholds) & ~contradicted].drop(columns=["target", "label_sequence"])
@@ -299,7 +310,13 @@ def main(config: Annotated[Path, typer.Option(exists=True, dir_okay=False)]) -> 
     config : pathlib.Path
         YAML specifying acquisitions, PSM reports, groups and output directory.
     """
-    defaults = {"fdr": 0.05, "filtering": "pooled", "groups": {}, "search": None, "mass_equiv_max_substitutions": 0}
+    defaults = {
+        "fdr": 0.05,
+        "filtering": Filtering.POOLED.value,
+        "groups": {},
+        "search": None,
+        "mass_equiv_max_substitutions": 0,
+    }
     configuration = OmegaConf.merge(defaults, OmegaConf.load(config))
     if configuration.search is not None:
         configuration.search = OmegaConf.to_container(OmegaConf.load(configuration.search), resolve=True)

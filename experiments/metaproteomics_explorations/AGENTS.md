@@ -5,7 +5,7 @@ implements, so changes keep the manuscript numbers reproducible.
 
 ## Configuration and stage records
 
-`figure5.yaml` holds input paths, the prediction selection (`selection`), the held-out folds
+`metaproteome.yaml` holds input paths, the prediction selection (`selection`), the held-out folds
 (`folds`), the discovery filters (`discovery`), the supplementary spectrum example
 (`validation.example`), compute limits and tools. FragPipe search settings
 come from `config/dda_search.yaml`, which the search stage composes on top of FragPipe's

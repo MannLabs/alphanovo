@@ -40,13 +40,15 @@ import typer
 from loguru import logger
 
 from alphanovo.constants.search import ACCEPT_PROBABILITY, DECOY_PREFIX
-from alphanovo.utils.entrapment import passes_percolator_probability, target_proteins
+from alphanovo.entrapment.accepted_psms import passes_percolator_probability, target_proteins
+from alphanovo.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.entrapment.panels import SEARCHABLE_MAX_LENGTH
 from alphanovo.utils.figures import layout
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from alphanovo.utils.figures.units import PT_PER_INCH, PT_PER_MM
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS, SEARCHABLE_MAX_LENGTH
+from experiments.entrapment.build import INTACT_PANEL_PREFIX, PATHS
 from experiments.entrapment.calibration import (
     CALIBRATION_TILES,
     WORKING_LEVEL,
@@ -56,8 +58,7 @@ from experiments.entrapment.calibration import (
     place_grid,
     tile_title,
 )
-from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from experiments.entrapment.workflow import REPOSITORY_ROOT
+from experiments.entrapment.dia import REPOSITORY_ROOT
 
 FRAGPIPE_ROOT = PATHS["fragpipe_root"]
 FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"

@@ -6,16 +6,15 @@ import pandas as pd
 import pytest
 from pyteomics import fasta
 
-from experiments.entrapment import build
-from experiments.entrapment.build import build_shuffled_pairs
-from experiments.entrapment.dda import load_accepted, sweep_rows
-from experiments.metaproteomics_explorations.entrapment_controls import (
+from alphanovo.entrapment.controls import (
     _group_patterns,
     _matching_patterns,
     prediction_universe,
-    prepare_controls,
     write_interleaved_database,
 )
+from alphanovo.entrapment.panels import MAX_SHUFFLE_FILTER_ATTEMPTS, build_shuffled_pairs
+from experiments.entrapment.dda import load_accepted, sweep_rows
+from experiments.metaproteomics_explorations.entrapment import prepare_controls
 
 
 @pytest.mark.parametrize(
@@ -45,7 +44,7 @@ def test_prediction_exclusion_includes_low_scores_and_every_beam(tmp_path):
             "beam_rank": [0, 5, 9],
         }
     ).to_csv(path, index=False)
-    sequences, patterns = prediction_universe([{"prediction": str(path)}])
+    sequences, patterns = prediction_universe([path])
     assert sequences == {"ACDEFGHIK", "PEPTAGIDEK", "PEPTGAIDEK"}
     assert patterns == {"ACDE[FG]HIK", "PEPT[AG]IDEK", "[PEPTGAIDEK]"}
     assert _matching_patterns({"PEPTGAIDEK"}, _group_patterns(patterns)) == {"PEPTGAIDEK"}
@@ -151,7 +150,7 @@ def test_target_is_dropped_after_the_rejection_limit():
     pairs, iterations, dropped = build_shuffled_pairs(["ACDEFGHIK"], {"ACDEFGHIK"}, reject)
     assert pairs == []
     assert dropped == ["ACDEFGHIK"]
-    assert len(passes) == len(iterations) == build.MAX_SHUFFLE_FILTER_ATTEMPTS
+    assert len(passes) == len(iterations) == MAX_SHUFFLE_FILTER_ATTEMPTS
     assert len({control for candidates in passes for _, control in candidates}) == len(passes)
 
 

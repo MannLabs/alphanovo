@@ -1,4 +1,4 @@
-"""Build shuffled controls for an existing metaproteomic candidate set.
+"""Build shuffled controls for an existing candidate set.
 
 Every original prediction, at every score and beam, excludes its literal
 sequence, mass-equivalent alternatives and complete ambiguity patterns from
@@ -10,16 +10,14 @@ import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from loguru import logger
 from pyteomics import fasta
 
-from alphanovo.cli import dda_search, extend_fasta
+from alphanovo.cli import dda_search
 from alphanovo.constants.search import DECOY_PREFIX
+from alphanovo.entrapment.panels import build_shuffled_pairs, filter_candidates, prediction_frames, result_receipt
 from alphanovo.utils.anchor_bag_matcher import parse_pattern
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.entrapment import build
-from experiments.metaproteomics_explorations.figure5_inputs import read_json, write_json
 
 
 def _whole_pattern_match(elements: list[str | Counter], sequence: str) -> bool:
@@ -51,13 +49,13 @@ def _matching_patterns(sequences: set[str], patterns: dict) -> set[str]:
     }
 
 
-def prediction_universe(runs: list[dict]) -> tuple[set[str], set[str]]:
+def prediction_universe(predictions: list[Path]) -> tuple[set[str], set[str]]:
     """Read predictions at every score and beam, without the candidate selection filters.
 
     Parameters
     ----------
-    runs : list of dict
-        Acquisition records with original ``prediction`` CSV paths.
+    predictions : list of pathlib.Path
+        Original prediction CSVs.
 
     Returns
     -------
@@ -67,40 +65,44 @@ def prediction_universe(runs: list[dict]) -> tuple[set[str], set[str]]:
     sequences: set[str] = set()
     patterns: set[str] = set()
     columns = [PREDICTION_COLUMN_PEPTIDE_UNMODIFIED, PREDICTION_COLUMN_BAGS]
-    for frame in build.prediction_frames([Path(run["prediction"]) for run in runs], columns):
+    for frame in prediction_frames(predictions, columns):
         sequences.update(frame[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].dropna())
         bags = frame[PREDICTION_COLUMN_BAGS].dropna().astype(str).str.strip().str.upper()
         patterns.update(bags[bags.str.contains("[", regex=False)].map(normalize_peptide_sequence))
     return sequences, patterns
 
 
-def prepare_controls(config: dict, prepared: dict) -> dict:
-    """Construct controls and keep the candidates that received one.
+def shuffled_controls(  # noqa: PLR0913
+    targets: list[str],
+    universe: set[str],
+    patterns: set[str],
+    reference: dict[str, str],
+    candidate_csv: Path,
+    workers: int,
+) -> tuple[list[tuple[str, str]], list[dict[str, object]], list[str]]:
+    """Pair candidates with shuffles that no prediction proposed and the reference does not explain.
 
     Parameters
     ----------
-    config : dict
-        Source, output, scratch and preparation resources.
-    prepared : dict
-        Existing pooled search preparation record.
+    targets : list of str
+        Distinct I/L-normalized candidates.
+    universe : set of str
+        Every sequence proposed at any score and beam.
+    patterns : set of str
+        Every proposed bag pattern.
+    reference : dict of str to str
+        Reference proteins the controls are screened against.
+    candidate_csv : pathlib.Path
+        Scratch prediction CSV rewritten for each screened batch of shuffles.
+    workers : int
+        Processes scanning the reference.
 
     Returns
     -------
-    dict
-        Complete pairing and screening receipt.
+    tuple
+        Sorted (candidate, control) pairs, one screening record per pass and the dropped candidates.
     """
-    root = Path(config["paths"]["output_dir"])
-    source = Path(config["source_root"])
-    original = prepared["candidate_populations"]["pooled"]
-    records = list(fasta.read(original["targets"]))
-    source_targets = {normalize_peptide_sequence(sequence) for _, sequence in records}
-    if len(source_targets) != len(records):
-        raise ValueError("Frozen candidate FASTA contains repeated I/L-equivalent sequences")
-    runs = read_json(source / "inputs" / "COMPLETE.json")["runs"]
-    universe, patterns = prediction_universe(runs)
     ambiguity = _group_patterns(patterns)
-    logger.info("Screening against {} proposed sequences and {} bag patterns", len(universe), len(patterns))
-    reference = extend_fasta.load_reference_fasta([Path(prepared["common_reference"])])
 
     def screen(candidates: list[tuple[str, str]]) -> tuple[set[str], dict]:
         rejected = _matching_patterns({sequence for _, sequence in candidates}, ambiguity)
@@ -108,49 +110,10 @@ def prepare_controls(config: dict, prepared: dict) -> dict:
         record = {"ambiguity_rejected": len(rejected)}
         if not remaining:
             return set(), record
-        result = build.filter_candidates(
-            [sequence for _, sequence in remaining],
-            reference,
-            Path(config["scratch_root"]) / "shuffle_candidates.csv",
-            workers=config["workflow"]["stages"]["prepare"]["cpus_per_task"],
-        )
-        return set(result.novel_peptides), {**record, **build.result_receipt(result)}
+        result = filter_candidates([sequence for _, sequence in remaining], reference, candidate_csv, workers=workers)
+        return set(result.novel_peptides), {**record, **result_receipt(result)}
 
-    pairs, iterations, dropped = build.build_shuffled_pairs(sorted(source_targets), universe, screen)
-    targets = {parent for parent, _ in pairs}
-    target_path = root / "inputs" / "targets.faa"
-    with target_path.open("x") as handle:
-        fasta.write(
-            ((header, sequence) for header, sequence in records if normalize_peptide_sequence(sequence) in targets),
-            output=handle,
-        )
-    receipt = {
-        "target": "pooled",
-        "entrap": "shuffled",
-        "r": len(pairs) / len(targets),
-        "n_target": len(targets),
-        "n_source_target": len(source_targets),
-        "dropped_unshufflable_targets": dropped,
-        "n_entrap": len(pairs),
-        "T_A": [parent for parent, _ in pairs],
-        "E_A": [control for _, control in pairs],
-        "pairs": pairs,
-        "shuffle_seed": build.SHUFFLED_SEED,
-        "target_universe_screen": build.universe_screen_receipt(),
-        "inputs": {
-            "targets": str(target_path),
-            "source_targets": original["targets"],
-            "retention": original["retention"],
-            "reference": prepared["common_reference"],
-            "predictions": [run["prediction"] for run in runs],
-        },
-        "prediction_universe_sequences": len(universe),
-        "prediction_universe_bag_patterns": len(patterns),
-        "selection": prepared["selection"],
-        "shuffle_filter_iterations": iterations,
-    }
-    write_json(root / "entrapment_sets.json", receipt)
-    return receipt
+    return build_shuffled_pairs(targets, universe, screen)
 
 
 def write_interleaved_database(source_targets: Path, reference_decoys: Path, pairs: list, destination: Path) -> None:

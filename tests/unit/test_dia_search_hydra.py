@@ -141,11 +141,10 @@ def test_submit_pipeline_builds_five_stage_chain(dia_config, monkeypatch, execut
         )
     assert executors[3].submit.call_args.args[2] == raw_files
     manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
-    assert manifest["status"] == "submitted"
     assert manifest["job_ids"] == job_ids
 
 
-def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, executors) -> None:
+def test_submit_pipeline_stops_at_failed_submission(dia_config, monkeypatch, executors) -> None:
     executors[2].submit.side_effect = RuntimeError("submission failed")
     monkeypatch.setattr(
         dia_search,
@@ -156,9 +155,7 @@ def test_submit_pipeline_records_partial_submission(dia_config, monkeypatch, exe
     with pytest.raises(RuntimeError, match="submission failed"):
         dia_search.submit_dia_search_pipeline(dia_config, Path("/repository"))
 
-    manifest = json.loads((Path(dia_config.paths.output_dir) / "dia_search_submission.json").read_text())
-    assert manifest["status"] == "partial"
-    assert manifest["job_ids"] == {"inference": "101", "extend_fasta": "102"}
+    assert not (Path(dia_config.paths.output_dir) / "dia_search_submission.json").exists()
     executors[3].submit.assert_not_called()
 
 

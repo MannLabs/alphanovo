@@ -6,16 +6,16 @@ import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
-from experiments.metaproteomics_explorations import figure5_inputs as inputs
+from experiments.metaproteomics_explorations import metaproteome_inputs as inputs
 
 
 @pytest.fixture(scope="module")
-def figure5_config() -> dict:
-    config = OmegaConf.load(Path(inputs.__file__).with_name("figure5.yaml"))
+def metaproteome_config() -> dict:
+    config = OmegaConf.load(Path(inputs.__file__).with_name("metaproteome.yaml"))
     return OmegaConf.to_container(OmegaConf.masked_copy(config, ["folds", "selection", "discovery"]), resolve=True)
 
 
-def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_path, figure5_config):
+def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_path, metaproteome_config):
     cohort = [
         {"sample": f"{group}_{number}", "group": group, "injection": str(number) if group == "Technical" else ""}
         for group, count in (("Technical", 12), ("Workflow", 15), ("Intra", 11), ("Inter", 10))
@@ -29,7 +29,7 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
     manifest = tmp_path / "cohort.csv"
     pd.DataFrame(cohort).to_csv(manifest, index=False)
     cohort = inputs.read_cohort(manifest)
-    folds = inputs.cohort_folds(cohort, figure5_config["folds"])
+    folds = inputs.cohort_folds(cohort, metaproteome_config["folds"])
     assert folds == {
         fold: {
             "heldout": [f"Technical_{number}" for number in heldout],
@@ -47,12 +47,12 @@ def test_exact_discovery_folds_and_eleven_independent_search_populations(tmp_pat
                 f"all12_{fold}": (split["heldout"], "all12"),
             }
         )
-    searches = inputs.search_populations(cohort, figure5_config["folds"])
+    searches = inputs.search_populations(cohort, metaproteome_config["folds"])
     assert len(searches) == 11
     assert {row["name"]: (row["run_stems"], row["candidates"]) for row in searches} == expected
 
 
-def test_eligibility_keeps_repeated_predictions_at_length_and_bag_boundaries(figure5_config: dict):
+def test_eligibility_keeps_repeated_predictions_at_length_and_bag_boundaries(metaproteome_config: dict):
     original = {
         inputs.PREDICTION_COLUMN_PEPTIDE_UNMODIFIED: "PEPTIDELK",
         inputs.PREDICTION_COLUMN_PEPTIDE_MODIFIED: "PEPTIDELK",
@@ -74,14 +74,14 @@ def test_eligibility_keeps_repeated_predictions_at_length_and_bag_boundaries(fig
             inputs.PREDICTION_COLUMN_BAGS: "PEPTIDE[L]KK",
         },
     ]
-    actual = inputs.extract_observations(pd.DataFrame(rows), figure5_config["selection"])
+    actual = inputs.extract_observations(pd.DataFrame(rows), metaproteome_config["selection"])
     assert actual.index.tolist() == [0, 1, 6]
     assert actual.normalized_sequence.tolist() == ["PEPTIDEIK"] * 2 + ["PEPTIDEIKK"]
     assert actual.candidate_id.tolist() == actual.normalized_sequence.tolist()
     assert actual.sequence.tolist() == ["PEPTIDELK"] * 2 + ["PEPTIDELKK"]
 
 
-def test_inputs_filter_each_acquisition_at_its_own_pseudo_fdr_cutoff(tmp_path, figure5_config):
+def test_inputs_filter_each_acquisition_at_its_own_pseudo_fdr_cutoff(tmp_path, metaproteome_config):
     predictions = {
         "Technical_1": [(1, 0.6, "EPPTIDELK"), (2, 0.8, "ACDEFGHIK")],
         "Inter_1": [(1, 0.9, "PEPTIDELK"), (2, 0.7, "AAAAAAAAK"), (3, 0.8, "ACDEFGHIK")],
@@ -126,9 +126,9 @@ def test_inputs_filter_each_acquisition_at_its_own_pseudo_fdr_cutoff(tmp_path, f
         ],
     ).to_csv(report, sep="\t", index=False)
     config = {
-        **figure5_config,
+        **metaproteome_config,
         "cohort": str(tmp_path / "cohort.csv"),
-        "configuration": "figure5.yaml",
+        "configuration": "metaproteome.yaml",
         "output_root": str(tmp_path / "output"),
         "references": {},
         "taxonomy": {},

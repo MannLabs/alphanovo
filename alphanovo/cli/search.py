@@ -15,7 +15,6 @@ import subprocess
 from collections.abc import Callable, Iterable
 from enum import StrEnum
 from pathlib import Path
-from uuid import uuid4
 
 import submitit
 from loguru import logger
@@ -232,17 +231,6 @@ def _base_job_id(job: submitit.Job) -> str:
     return str(job.job_id).split("_", maxsplit=1)[0]
 
 
-def _write_submission_manifest(path: Path, steps: tuple[StrEnum, ...], job_ids: dict[str, str], status: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    payload = {"status": status, "selected_stages": [step.value for step in steps], "job_ids": job_ids}
-    try:
-        temporary_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        temporary_path.replace(path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
-
-
 def submit_stages(
     config: DictConfig,
     steps: tuple[StrEnum, ...],
@@ -255,9 +243,9 @@ def submit_stages(
     the resolved configuration. Inference instead runs ``run_inference_job``
     as an array; its ``stage_calls`` entry holds the repository root and the
     HDF inputs, one array task each, and later stages read its prediction
-    CSVs. The submission status and job IDs are written to
-    ``paths.output_dir/manifest_name`` after every accepted job, so a partial
-    submission keeps the IDs of the jobs already queued.
+    CSVs. Once every stage is submitted, the job IDs are written to
+    ``paths.output_dir/manifest_name``. The file is a record of what was
+    queued and no stage reads it to decide what to run.
 
     Parameters
     ----------
@@ -279,34 +267,28 @@ def submit_stages(
     resolved = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
     if INFERENCE in steps:
         resolved.paths.predictions = [str(Path(resolved.paths.output_dir) / "predictions" / "*_predictions.csv")]
-    manifest_path = Path(resolved.paths.output_dir) / manifest_name
     job_ids: dict[str, str] = {}
     previous_job_id: str | None = None
-    _write_submission_manifest(manifest_path, steps, job_ids, "submitting")
-    try:
-        for step in steps:
-            executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
-            executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
-            if previous_job_id is not None:
-                executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
-            function, arguments = stage_calls[step.value]
-            if step == INFERENCE:
-                repository_root, hdf_files = arguments
-                jobs = executor.map_array(
-                    function, [resolved] * len(hdf_files), [repository_root] * len(hdf_files), hdf_files
-                )
-                job_id = _base_job_id(jobs[0])
-            else:
-                job_id = _base_job_id(executor.submit(function, resolved, *arguments))
-            job_ids[step.value] = job_id
-            previous_job_id = job_id
-            _write_submission_manifest(manifest_path, steps, job_ids, "submitting")
-            logger.info("Submitted {} as SLURM job {}.", step.value, job_id)
-    except Exception:
-        status = "partial" if job_ids else "failed"
-        _write_submission_manifest(manifest_path, steps, job_ids, status)
-        logger.exception("Search submission stopped with status {}; manifest: {}.", status, manifest_path)
-        raise
-    _write_submission_manifest(manifest_path, steps, job_ids, "submitted")
-    logger.info("Wrote search submission manifest to {}.", manifest_path)
+    for step in steps:
+        executor = submitit.AutoExecutor(**OmegaConf.to_container(resolved.workflow.executor))
+        executor.update_parameters(**OmegaConf.to_container(resolved.workflow.stages[step.value]))
+        if previous_job_id is not None:
+            executor.update_parameters(slurm_dependency=f"afterok:{previous_job_id}")
+        function, arguments = stage_calls[step.value]
+        if step == INFERENCE:
+            repository_root, hdf_files = arguments
+            jobs = executor.map_array(
+                function, [resolved] * len(hdf_files), [repository_root] * len(hdf_files), hdf_files
+            )
+            job_id = _base_job_id(jobs[0])
+        else:
+            job_id = _base_job_id(executor.submit(function, resolved, *arguments))
+        job_ids[step.value] = job_id
+        previous_job_id = job_id
+        logger.info("Submitted {} as SLURM job {}.", step.value, job_id)
+    manifest_path = Path(resolved.paths.output_dir) / manifest_name
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"selected_stages": [step.value for step in steps], "job_ids": job_ids}
+    manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    logger.info("Wrote the submitted job IDs to {}.", manifest_path)
     return job_ids

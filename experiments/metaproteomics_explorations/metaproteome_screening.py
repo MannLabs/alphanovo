@@ -18,7 +18,7 @@ import pandas as pd
 from loguru import logger
 
 from alphanovo.cli import extend_fasta
-from experiments.metaproteomics_explorations.figure5_inputs import PREDICTION_COLUMNS, read_json, write_json
+from experiments.metaproteomics_explorations.metaproteome_inputs import PREDICTION_COLUMNS, read_json, write_json
 
 
 def population_candidates(  # noqa: PLR0913

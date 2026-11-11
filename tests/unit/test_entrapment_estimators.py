@@ -1,7 +1,7 @@
 import pytest
 
-from alphanovo.utils.entrapment import passes_percolator_probability
-from experiments.entrapment.estimators import (
+from alphanovo.entrapment.accepted_psms import passes_percolator_probability
+from alphanovo.entrapment.estimators import (
     classify_entrapment_proteins,
     combined_fdp,
     lower_bound_fdp,

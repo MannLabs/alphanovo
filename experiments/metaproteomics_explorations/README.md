@@ -6,8 +6,8 @@ also contains AlphaNovo candidates (AN+), tests whether candidates recur in held
 and maps the additional peptides to taxa and catalogue clusters. It produces Figure 5 and its
 supplementary figure.
 
-[figure5_workflow.py](figure5_workflow.py) is the entry point and [figure5.yaml](figure5.yaml) its
-configuration. [figure5_cohort.csv](figure5_cohort.csv) lists the 48 acquisitions with their
+[metaproteome_workflow.py](metaproteome_workflow.py) is the entry point and [metaproteome.yaml](metaproteome.yaml) its
+configuration. [metaproteome_cohort.csv](metaproteome_cohort.csv) lists the 48 acquisitions with their
 prediction CSVs and mzML files. Searches run stock FragPipe through the
 [shared DDA workflow](../../docs/dda_search_workflow.md) with the settings in
 `config/dda_search.yaml`. [AGENTS.md](AGENTS.md) records the counting rules.
@@ -17,18 +17,18 @@ SLURM job ID; `--after` starts a stage only once the named jobs succeed, and
 `--array-parallelism` limits how many candidate or search array tasks run at once.
 
 ```bash
-config=experiments/metaproteomics_explorations/figure5.yaml
-figure5() { uv run python -m experiments.metaproteomics_explorations.figure5_workflow "$@" --config "$config"; }
-reference=$(figure5 submit --stage reference-prepare)
-labels=$(figure5 submit --stage reference-search --array-parallelism 4 --after "$reference")
-inputs=$(figure5 submit --stage inputs --after "$labels")
-candidates=$(figure5 submit --stage candidates --array-parallelism 2 --after "$inputs")
-prepare=$(figure5 submit --stage prepare --after "$candidates")
-search=$(figure5 submit --stage search --array-parallelism 4 --after "$prepare")
-report=$(figure5 submit --stage report --after "$search")
-taxonomy=$(figure5 submit --stage taxonomy --after "$report")
-validation=$(figure5 submit --stage validation --after "$report")
-figure5 submit --stage render --after "$taxonomy" --after "$validation"
+config=experiments/metaproteomics_explorations/metaproteome.yaml
+metaproteome() { uv run python -m experiments.metaproteomics_explorations.metaproteome_workflow "$@" --config "$config"; }
+reference=$(metaproteome submit --stage reference-prepare)
+labels=$(metaproteome submit --stage reference-search --array-parallelism 4 --after "$reference")
+inputs=$(metaproteome submit --stage inputs --after "$labels")
+candidates=$(metaproteome submit --stage candidates --array-parallelism 2 --after "$inputs")
+prepare=$(metaproteome submit --stage prepare --after "$candidates")
+search=$(metaproteome submit --stage search --array-parallelism 4 --after "$prepare")
+report=$(metaproteome submit --stage report --after "$search")
+taxonomy=$(metaproteome submit --stage taxonomy --after "$report")
+validation=$(metaproteome submit --stage validation --after "$report")
+metaproteome submit --stage render --after "$taxonomy" --after "$validation"
 ```
 
 The reference-only searches run first because their accepted matches label the spectra on which
@@ -55,7 +55,7 @@ composition, length and the C-terminal residue. They exclude reference matches,
 all proposed sequences and mass-equivalent alternatives, and all proposed
 ambiguity patterns at every score and beam.
 
-Controls come from `experiments.entrapment.build.build_shuffled_pairs`, the
+Controls come from `alphanovo.entrapment.panels.build_shuffled_pairs`, the
 routine of the cross-species entrapment panels: every pass draws one random
 shuffle for each candidate still without a control and screens the new draws.
 A candidate is dropped from the entrapment search after 20 rejected shuffles.

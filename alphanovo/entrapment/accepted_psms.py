@@ -55,7 +55,7 @@ def target_proteins(row: dict[str, str]) -> list[str]:
 
     Example
     -------
-    >>> from alphanovo.utils.entrapment import target_proteins
+    >>> from alphanovo.entrapment.accepted_psms import target_proteins
     >>> target_proteins({"Protein": "sp|P1|REF desc", "Mapped Proteins": "rev_sp|P2|X, a|alphanovo_1"})
     ['sp|P1|REF', 'a|alphanovo_1']
     """
@@ -112,7 +112,7 @@ def appended_only(targets: list[str]) -> bool:
 
     Example
     -------
-    >>> from alphanovo.utils.entrapment import appended_only
+    >>> from alphanovo.entrapment.accepted_psms import appended_only
     >>> appended_only(["a|alphanovo_1"]), appended_only(["a|alphanovo_1", "sp|P1|REF"])
     (True, False)
     """

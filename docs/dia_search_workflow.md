@@ -53,7 +53,7 @@ uv run python scripts/dia_search.py \
 Inference arrays are capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
-The latest submission chain is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial submission retains every accepted job ID if a later submission fails.
+Once every stage is submitted, the job IDs are also written to `paths.output_dir/dia_search_submission.json`. The file records what was queued and no stage reads it.
 
 The `humanp1`, `humanp2`, and `mouse` profiles set HDF-loading overrides and batch size. The workflow supplies checkpoint, input, and output paths; model and inference settings use the standard defaults.
 

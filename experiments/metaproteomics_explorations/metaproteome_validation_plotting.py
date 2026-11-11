@@ -18,7 +18,7 @@ from alphanovo.utils.figures import layout, spectra
 from alphanovo.utils.figures.colors import BLUE, INK, ION_COLORS, MUTED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.units import MM_PER_INCH, PT_PER_INCH
-from experiments.metaproteomics_explorations import figure5_plotting as plotting
+from experiments.metaproteomics_explorations import metaproteome_plotting as plotting
 
 TEXT_PT = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths

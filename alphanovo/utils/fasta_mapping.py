@@ -44,7 +44,7 @@ __all__ = [
     "validate_fasta_format",
 ]
 
-_FORKED_SCAN: tuple = ()
+_WORKER_SCAN: tuple = ()
 
 
 def _identity(value: str) -> str:
@@ -233,8 +233,13 @@ def peptide_search(
     return not_found, peptide_to_proteins, protein_to_peptides
 
 
+def _keep_worker_scan(scan: Callable[[list], object], proteins: list) -> None:
+    global _WORKER_SCAN  # noqa: PLW0603
+    _WORKER_SCAN = (scan, proteins)
+
+
 def _scan_slice(bounds: tuple[int, int]) -> object:
-    scan, proteins = _FORKED_SCAN
+    scan, proteins = _WORKER_SCAN
     start, stop = bounds
     return scan(proteins[start:stop])
 
@@ -242,9 +247,9 @@ def _scan_slice(bounds: tuple[int, int]) -> object:
 def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers: int) -> list:
     """Apply a scan to disjoint slices of a protein reference in forked processes.
 
-    Forked workers inherit ``scan`` and ``proteins`` from the parent instead of
-    receiving pickled copies, so ``scan`` can be a closure over large read-only
-    state such as an Aho-Corasick automaton. With more than one worker the
+    Forked workers inherit ``scan`` and ``proteins`` from the parent through the
+    pool initializer instead of receiving pickled copies, so ``scan`` can be a
+    closure over large read-only state such as an Aho-Corasick automaton. With more than one worker the
     reference is cut into four slices per worker to balance uneven slices.
     A worker killed by the operating system raises ``BrokenProcessPool``.
 
@@ -270,19 +275,19 @@ def scan_protein_slices(scan: Callable[[list], object], proteins: list, workers:
     >>> sum(scan_protein_slices(sum, list(range(10)), workers=2))
     45
     """
-    global _FORKED_SCAN  # noqa: PLW0603
     if workers < 1:
         raise ValueError(f"workers must be positive, got {workers}")
     if workers == 1:
         return [scan(proteins)]
     edges = np.linspace(0, len(proteins), workers * 4 + 1, dtype=np.int64)
     bounds = [(int(start), int(stop)) for start, stop in pairwise(edges) if stop > start]
-    _FORKED_SCAN = (scan, proteins)
-    try:
-        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
-            return list(pool.map(_scan_slice, bounds))
-    finally:
-        _FORKED_SCAN = ()
+    with ProcessPoolExecutor(
+        workers,
+        mp_context=multiprocessing.get_context("fork"),
+        initializer=_keep_worker_scan,
+        initargs=(scan, proteins),
+    ) as pool:
+        return list(pool.map(_scan_slice, bounds))
 
 
 def matched_peptides(

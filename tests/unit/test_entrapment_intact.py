@@ -10,7 +10,6 @@ import pytest
 from experiments.entrapment.intact import (
     panel_forms,
     predicted_forms,
-    protein_decoys,
     prune_panel,
     searchable_forms,
     transfer_forms,
@@ -125,22 +124,6 @@ def test_searchable_forms_keep_readable_forms_and_report_sequences_left_without_
 
     assert kept.to_dict("records") == [{"sequence": "AMK", "mods": "Oxidation@M", "mod_sites": "2", "side": "target"}]
     assert unsearchable.to_dict("records") == [{"sequence": "VKR", "side": "entrapment"}]
-
-
-def test_protein_decoys_drop_only_appended_decoys_equal_to_an_appended_target() -> None:
-    records = [
-        ("sp|P1|REF", "MAAKGGR"),
-        ("sp|P2|REF", "AAGK"),
-        ("a|alphanovo_1|alphanovo_1", "PEPTIDEK"),
-        ("a|alphanovo_2|alphanovo_2", "GAAK"),
-        ("a|entrap_1|entrap_1", "EDITPEPK"),
-    ]
-
-    assert protein_decoys(records) == [
-        ("rev_sp|P1|REF", "RGGKAAM"),
-        ("rev_sp|P2|REF", "KGAA"),
-        ("rev_a|alphanovo_2|alphanovo_2", "AAGK"),
-    ]
 
 
 @pytest.fixture
