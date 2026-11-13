@@ -11,10 +11,6 @@ The decoder states enter the heads detached, so training the heads leaves the en
 and decoders unchanged. The heads are trained on the model's own predictions for
 peptides it has not seen, labelled with the Novor matching rule
 (:func:`candidate_labels`).
-
-Limits: the confidence describes a candidate given the spectrum and the model that
-produced it. It is calibrated only for data that resembles the labelled predictions
-the heads were fitted on.
 """
 
 from dataclasses import dataclass
