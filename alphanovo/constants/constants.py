@@ -211,11 +211,17 @@ SMILES_EQUIVALENCES = {
 # Residue combinations whose masses differ by less than this are indistinguishable at instrument resolution
 INSTRUMENT_MASS_TOL_DA = 0.02
 
+# Novor matching: a predicted residue matches when its cumulative mass and its own mass agree with the reference
+NOVOR_CUMULATIVE_MASS_THRESHOLD_DA = 0.5
+NOVOR_RESIDUE_MASS_THRESHOLD_DA = 0.1
+
 __all__ = [
     "AMINO_ACIDS",
     "INSTRUMENT_MASS_TOL_DA",
     "METAPTCM_MODIFICATIONS",
     "MODIFICATIONS",
+    "NOVOR_CUMULATIVE_MASS_THRESHOLD_DA",
+    "NOVOR_RESIDUE_MASS_THRESHOLD_DA",
     "SMILES_EQUIVALENCES",
     "VOCABULARY",
 ]

@@ -29,6 +29,8 @@ from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
+# A confidence head is fitted after the decoders, so a checkpoint from before the fit does not contain it.
+_CONFIDENCE_HEAD_PREFIX = "confidence_head."
 _INFERENCE_IGNORED_CHECKPOINT_PREFIXES = (
     "peptide_encoder.",
     "contrastive_loss.",
@@ -296,6 +298,7 @@ class TrainingMixin:
             "multi_objective_config": omegaconf.OmegaConf.to_container(
                 self.config.training.multi_objective, resolve=True
             ),
+            "confidence_head": self.config.model.confidence_head.enabled,
         }
         return AlphaNovo(**model_params)
 
@@ -504,8 +507,11 @@ class TrainingMixin:
         state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
         result = self.model.load_state_dict(state_dict, strict=False)
-        if result.missing_keys:
-            raise RuntimeError(f"Checkpoint is missing required model weights: {result.missing_keys}")
+        missing_required = [key for key in result.missing_keys if not key.startswith(_CONFIDENCE_HEAD_PREFIX)]
+        if missing_required:
+            raise RuntimeError(f"Checkpoint is missing required model weights: {missing_required}")
+        if len(missing_required) < len(result.missing_keys):
+            logger.info("Checkpoint has no confidence head; the head keeps its initial weights until it is fitted.")
 
         unexpected_required = [
             key for key in result.unexpected_keys if not key.startswith(_INFERENCE_IGNORED_CHECKPOINT_PREFIXES)
@@ -553,6 +559,10 @@ class InferenceMixin:
                 output.chosen_direction = output.chosen_direction.unsqueeze(1)
             if output.token_scores is not None and output.token_scores.dim() == 2:
                 output.token_scores = output.token_scores.unsqueeze(1)
+            if output.peptide_confidence is not None and output.peptide_confidence.dim() == 1:
+                output.peptide_confidence = output.peptide_confidence.unsqueeze(1)
+            if output.residue_confidence is not None and output.residue_confidence.dim() == 2:
+                output.residue_confidence = output.residue_confidence.unsqueeze(1)
 
             num_beams = output.prediction.shape[1]
             batch_size = output.prediction.shape[0]
@@ -564,6 +574,16 @@ class InferenceMixin:
             )
             token_scores_flat = (
                 output.token_scores.reshape(batch_size * num_beams, -1) if output.token_scores is not None else None
+            )
+            peptide_confidence_flat = (
+                output.peptide_confidence.reshape(batch_size * num_beams)
+                if output.peptide_confidence is not None
+                else None
+            )
+            residue_confidence_flat = (
+                output.residue_confidence.reshape(batch_size * num_beams, -1)
+                if output.residue_confidence is not None
+                else None
             )
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
@@ -584,6 +604,8 @@ class InferenceMixin:
                 isolation_windows=isolation_windows_flat,
                 chosen_direction=chosen_direction_flat,
                 token_scores=token_scores_flat,
+                peptide_confidence=peptide_confidence_flat,
+                residue_confidence=residue_confidence_flat,
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()

@@ -44,6 +44,7 @@ import torch
 import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
 
+from alphanovo.constants import NOVOR_CUMULATIVE_MASS_THRESHOLD_DA, NOVOR_RESIDUE_MASS_THRESHOLD_DA
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
@@ -52,6 +53,51 @@ from alphanovo.utils.window_scoring import (
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
+
+
+def novor_matched_residues(
+    masses_targ: list[float],
+    masses_pred: list[float],
+    cum_mass_threshold: float = NOVOR_CUMULATIVE_MASS_THRESHOLD_DA,
+    ind_mass_threshold: float = NOVOR_RESIDUE_MASS_THRESHOLD_DA,
+) -> np.ndarray:
+    """Mark the predicted residues that match the reference with the Novor method.
+
+    Both peptides are walked from the N-terminus. Where their cumulative masses
+    agree, the predicted residue matches if its own mass also agrees with the
+    reference residue.
+
+    Parameters
+    ----------
+    masses_targ : list[float]
+        Residue masses of the reference peptide.
+    masses_pred : list[float]
+        Residue masses of the predicted peptide.
+    cum_mass_threshold : float
+        Largest cumulative-mass difference in Daltons for two positions to align.
+    ind_mass_threshold : float
+        Largest residue-mass difference in Daltons for aligned residues to match.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array with one entry per predicted residue.
+    """
+    matched = np.zeros(len(masses_pred), dtype=bool)
+    cum_mass_targ = np.cumsum(masses_targ)
+    cum_mass_pred = np.cumsum(masses_pred)
+
+    i, j = 0, 0
+    while i < len(masses_targ) and j < len(masses_pred):
+        if abs(cum_mass_targ[i] - cum_mass_pred[j]) < cum_mass_threshold:
+            matched[j] = abs(masses_targ[i] - masses_pred[j]) < ind_mass_threshold
+            i += 1
+            j += 1
+        elif cum_mass_pred[j] > cum_mass_targ[i]:
+            i += 1
+        else:
+            j += 1
+    return matched
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
@@ -711,8 +757,8 @@ class MassMetrics(AbstractPeptideMetric):
         self,
         alphabet: Alphabet,
         isotope_error_range: list[int] = [0, 1],
-        cum_mass_threshold: float = 0.5,
-        ind_mass_threshold: float = 0.1,
+        cum_mass_threshold: float = NOVOR_CUMULATIVE_MASS_THRESHOLD_DA,
+        ind_mass_threshold: float = NOVOR_RESIDUE_MASS_THRESHOLD_DA,
         max_len: int = 100,
     ) -> None:
         super().__init__(alphabet=alphabet)
@@ -877,22 +923,9 @@ class MassMetrics(AbstractPeptideMetric):
         masses_pred: list[float],
     ) -> int:
         """Number of AA matches with novor method."""
-        n = 0
-
-        cum_mass_targ = np.cumsum(masses_targ)
-        cum_mass_pred = np.cumsum(masses_pred)
-
-        i, j = 0, 0
-        while i < len(masses_targ) and j < len(masses_pred):
-            if abs(cum_mass_targ[i] - cum_mass_pred[j]) < self.cum_mass_threshold:
-                n += int(abs(masses_targ[i] - masses_pred[j]) < self.ind_mass_threshold)
-                i += 1
-                j += 1
-            elif cum_mass_pred[j] > cum_mass_targ[i]:
-                i += 1
-            else:
-                j += 1
-        return n
+        return int(
+            novor_matched_residues(masses_targ, masses_pred, self.cum_mass_threshold, self.ind_mass_threshold).sum()
+        )
 
 
 class MassAUC(MassMetrics):

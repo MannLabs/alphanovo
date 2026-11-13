@@ -13,6 +13,7 @@ from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model.confidence import ConfidenceHead
 from alphanovo.model.context import ContextConfig, build_context_components, project_context
 from alphanovo.model.decoder import PeptideDecoder, PrecursorEncodingMode
 from alphanovo.model.denovo import DeNovoModel
@@ -20,6 +21,7 @@ from alphanovo.model.encoder import SpectrumEncoder
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.model.mixins import (
     BidirectionalDecodingMixin,
+    ConfidenceMixin,
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
@@ -42,6 +44,7 @@ class AlphaNovo(
     BidirectionalDecodingMixin,
     pl.LightningModule,
     DeNovoModel,
+    ConfidenceMixin,
     DistributedEvalMixin,
     EncoderDecoderGenerationMixin,
     InferenceHelpersMixin,
@@ -118,6 +121,9 @@ class AlphaNovo(
         Whether autoregressive inference uses an incremental decoder KV cache.
     context_config : ContextConfig
         Context conditioning configuration.
+    confidence_head : bool, optional
+        Whether the model carries confidence heads on its decoder states. Prediction
+        then also returns a peptide confidence and a confidence for every residue.
     **kwargs : Dict
         Additional keyword arguments.
     """
@@ -180,6 +186,7 @@ class AlphaNovo(
         encoder_use_precursor_pseudo_peak: bool = False,
         encoder_pseudo_peak_charge2: bool = False,
         multi_objective_config: dict | None = None,
+        confidence_head: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -309,6 +316,7 @@ class AlphaNovo(
                 for direction in DECODER_DIRECTIONS
             }
         )
+        self.confidence_head = ConfidenceHead(self.dim_model, self.alphabet) if confidence_head else None
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
             ignore_index=self.padding_idx,
@@ -710,6 +718,8 @@ class AlphaNovo(
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
         output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
+        if self.confidence_head is not None:
+            output.peptide_confidence, output.residue_confidence = self.candidate_confidence(inference_batch, output)
         output.gt_tokens = gt_tokens
         return output
 

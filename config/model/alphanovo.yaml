@@ -82,3 +82,8 @@ num_return_sequences: 1
 # checkpoint-hparams sync (scripts/inference.py) can write them without struct errors.
 init_std:
 lr_scaling: false
+
+# Confidence heads on the decoder states (alphanovo/model/confidence.py). A checkpoint without them loads
+# with freshly initialised heads; experiments/confidence_head fits them.
+confidence_head:
+  enabled: false

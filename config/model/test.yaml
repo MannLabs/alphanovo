@@ -69,3 +69,8 @@ top_k: 50
 top_p: 1.0
 temperature: 1.0
 num_return_sequences: 1
+
+# Confidence heads on the decoder states (alphanovo/model/confidence.py). A checkpoint without them loads
+# with freshly initialised heads; experiments/confidence_head fits them.
+confidence_head:
+  enabled: false
