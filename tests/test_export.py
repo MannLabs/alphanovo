@@ -13,6 +13,7 @@ from alphabase.spectral_library.metrics import apply_precursor_metrics
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 from alphanovo.utils.prediction_speclib_writer import (
+    BATCH_PEAKS_MAX,
     CHARGED_FRAG_TYPES,
     PRECURSOR_METRICS,
     annotate_predictions,
@@ -346,9 +347,12 @@ def annotation_inputs(alphabet, encode_tokens, peptidek_fragment_mz):
     return results, speclib
 
 
-def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet, annotation_inputs):
+@pytest.mark.parametrize("batch_peaks_max", [BATCH_PEAKS_MAX, 1])
+def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet, annotation_inputs, batch_peaks_max):
     results, speclib = annotation_inputs
-    annotations, library = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=speclib)
+    annotations, library = annotate_predictions(
+        results=results, alphabet=alphabet, speclib_flat=speclib, batch_peaks_max=batch_peaks_max
+    )
     assert library is None
 
     assert annotations[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
@@ -367,9 +371,10 @@ def test_annotate_predictions_marks_sites_with_positive_annotated_peaks(alphabet
     pd.testing.assert_frame_equal(annotations[list(PRECURSOR_METRICS)], expected)
 
 
+@pytest.mark.parametrize("batch_peaks_max", [BATCH_PEAKS_MAX, 1])
 @pytest.mark.parametrize("build_speclib", [False, True])
 def test_annotation_matches_once_and_exports_shared_metrics(
-    tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib
+    tmp_path, alphabet, encode_tokens, annotation_inputs, build_speclib, batch_peaks_max
 ):
     results, source = annotation_inputs
     results.predictions.loc[[1], "peptide_prediction"] = pd.Series([encode_tokens("PEP")], index=[1])
@@ -382,6 +387,7 @@ def test_annotation_matches_once_and_exports_shared_metrics(
             alphabet=alphabet,
             speclib_flat=source,
             build_speclib=build_speclib,
+            batch_peaks_max=batch_peaks_max,
         )
         assert matcher.call_count == len(results.predictions)
         assert all(call.kwargs["mass_error_ppm"] == 20 for call in matcher.call_args_list)
