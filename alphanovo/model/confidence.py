@@ -17,10 +17,6 @@ and decoders unchanged. The heads are trained on the model's own predictions for
 peptides it has not seen. A candidate is labelled correct when it equals the reference
 residue for residue (:func:`candidate_labels`); residues that only agree within the
 Novor mass tolerance, such as K for Q, count as wrong.
-
-Limits: the confidence describes a candidate given the spectrum and the model that
-produced it. It is calibrated only for data that resembles the labelled predictions
-the heads were fitted on.
 """
 
 from dataclasses import dataclass
