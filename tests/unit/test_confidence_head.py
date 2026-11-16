@@ -78,6 +78,8 @@ def test_confidence_loss_reaches_only_the_head(confidence_model: AlphaNovo, crea
         # A swapped pair shifts the cumulative mass at the first residue and has the wrong residue at the second.
         ("ACDEFK", "CADEFK", [False, False, True, True, True, True], False),
         ("ACDEFK", "ACDEF", [True] * 5, False),
+        # Lysine is within the Novor mass tolerance of glutamine but is another residue.
+        ("ACDEQK", "ACDEKK", [True, True, True, True, False, True], False),
     ],
 )
 def test_candidate_labels(
@@ -92,3 +94,18 @@ def test_candidate_labels(
     assert not residues[0, 0]
     assert not residues[0, 1 + len(candidate) :].any()
     assert peptides.tolist() == [peptide_correct]
+
+
+def test_unfitted_peptide_logit_ranks_like_the_score(confidence_model: AlphaNovo, create_test_batch) -> None:
+    """With the correction zeroed, the peptide logit orders candidates as the score does."""
+    batch = create_test_batch(batch_size=3, n_peaks=60)
+    batch["gt_tokens"] = None
+    output = confidence_model.inference_step(batch, prediction_method="constrained")
+    evidence = confidence_model.candidate_evidence(batch, confidence_model.with_cls(output.prediction), output.conf)
+    torch.nn.init.zeros_(confidence_model.confidence_head.peptide_head[-1].weight)
+    torch.nn.init.zeros_(confidence_model.confidence_head.peptide_head[-1].bias)
+
+    _, peptide_logits = confidence_model.confidence_head(evidence)
+
+    score = evidence.peptide_features[:, 0]
+    assert torch.equal(peptide_logits.argsort(stable=True), score.argsort(stable=True))

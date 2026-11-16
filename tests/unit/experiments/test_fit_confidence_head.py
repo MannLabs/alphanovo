@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 import torch
 
+from alphanovo.model.confidence import ConfidenceHead
+from alphanovo.tokenizers import Alphabet
 from experiments.confidence_head.fit_confidence_head import (
     accepted_at_false_discovery_rate,
     calibration_error,
@@ -32,7 +34,7 @@ def test_calibration_error_is_the_gap_between_stated_and_observed(
     assert calibration_error(correct, np.full(10, confidence), n_bins=10) == pytest.approx(expected)
 
 
-def test_evidence_batch_pads_candidates_of_different_length() -> None:
+def test_evidence_batch_pads_candidates_of_different_length(alphabet: Alphabet) -> None:
     lengths = torch.tensor([3, 5, 2])
     n_tokens = int(lengths.sum())
     store = {
@@ -45,7 +47,7 @@ def test_evidence_batch_pads_candidates_of_different_length() -> None:
         "peptide_correct": torch.tensor([False, True, True]),
     }
 
-    evidence, residue_correct, peptide_correct = evidence_batch(store, np.array([2, 0]), padding_idx=0)
+    evidence, residue_correct, peptide_correct = evidence_batch(store, np.array([2, 0]), ConfidenceHead(2, alphabet))
 
     assert evidence.tokens.tolist() == [[9, 10, 0], [1, 2, 3]]
     assert evidence.states[:, :, 0].tolist() == [[8.0, 9.0, 0.0], [0.0, 1.0, 2.0]]

@@ -7,10 +7,16 @@ decoder's prediction (:class:`CandidateEvidence`). :class:`ConfidenceHead` maps 
 evidence to two outputs: the probability that each residue is correct and the
 probability that the whole peptide is correct.
 
+The peptide logit starts from the score on a log-odds scale
+(:func:`log_odds_scale`), so an unfitted head ranks peptides as the score does and
+fitting learns a correction to it. The scale stretches scores near 1, where most
+accepted predictions lie and a linear layer could not tell them apart.
+
 The decoder states enter the heads detached, so training the heads leaves the encoder
 and decoders unchanged. The heads are trained on the model's own predictions for
-peptides it has not seen, labelled with the Novor matching rule
-(:func:`candidate_labels`).
+peptides it has not seen. A candidate is labelled correct when it equals the reference
+residue for residue (:func:`candidate_labels`); residues that only agree within the
+Novor mass tolerance, such as K for Q, count as wrong.
 
 Limits: the confidence describes a candidate given the spectrum and the model that
 produced it. It is calibrated only for data that resembles the labelled predictions
@@ -41,6 +47,27 @@ PEPTIDE_FEATURE_NAMES = (
 )
 # Token log-probabilities below this carry no further information for the heads and would dominate the feature scale.
 LOG_PROBABILITY_FLOOR = -10.0
+# The score and the weakest token probability, appended to the peptide features on the log-odds scale.
+ODDS_FEATURE_COUNT = 2
+# Smallest -log probability the log-odds scale tells apart: below it float32 log-probabilities are rounding noise.
+IMPROBABILITY_FLOOR = 1e-5
+SCORE_FLOOR = 1e-30
+
+
+def log_odds_scale(log_probability: torch.Tensor) -> torch.Tensor:
+    """Stretch a log-probability where it nears zero.
+
+    Parameters
+    ----------
+    log_probability : torch.Tensor
+        Log-probabilities, at most zero.
+
+    Returns
+    -------
+    torch.Tensor
+        ``-log(-log p)``, which rises by the same amount for every tenfold drop of ``1 - p``.
+    """
+    return -torch.log((-log_probability).clamp_min(IMPROBABILITY_FLOOR))
 
 
 @dataclass
@@ -85,14 +112,20 @@ class ConfidenceHead(nn.Module):
         self.padding_idx = alphabet.padding_idx
         self.cls_idx = alphabet.cls_idx
         self.eos_idx = alphabet.eos_idx
+        n_peptide_features = len(PEPTIDE_FEATURE_NAMES) + ODDS_FEATURE_COUNT
+        self.score_feature = PEPTIDE_FEATURE_NAMES.index("score_without_precursor_penalty")
+        self.min_log_probability_features = [
+            index for index, name in enumerate(PEPTIDE_FEATURE_NAMES) if name.endswith("min_log_probability")
+        ]
+        self.odds_weight = nn.Parameter(torch.ones(()))
         self.state_norm = nn.LayerNorm(2 * dim_model)
         self.state_projection = nn.Linear(2 * dim_model, dim_model)
         self.token_embedding = nn.Embedding(alphabet.vocab_size, dim_model)
         self.residue_feature_projection = nn.Linear(len(RESIDUE_FEATURE_NAMES), dim_model)
-        self.peptide_feature_projection = nn.Linear(len(PEPTIDE_FEATURE_NAMES), dim_model)
+        self.peptide_feature_projection = nn.Linear(n_peptide_features, dim_model)
         self.residue_head = nn.Sequential(nn.Linear(dim_model, dim_model), nn.GELU(), nn.Linear(dim_model, 1))
         self.peptide_head = nn.Sequential(
-            nn.Linear(2 * dim_model + len(PEPTIDE_FEATURE_NAMES), dim_model), nn.GELU(), nn.Linear(dim_model, 1)
+            nn.Linear(2 * dim_model + n_peptide_features, dim_model), nn.GELU(), nn.Linear(dim_model, 1)
         )
 
     def residue_mask(self, tokens: torch.Tensor) -> torch.Tensor:
@@ -128,6 +161,9 @@ class ConfidenceHead(nn.Module):
         """
         tokens = evidence.tokens
         peptide_features = evidence.peptide_features.float()
+        score_odds = log_odds_scale(peptide_features[:, self.score_feature].clamp_min(SCORE_FLOOR).log())
+        weakest_odds = log_odds_scale(peptide_features[:, self.min_log_probability_features].amin(dim=1))
+        peptide_features = torch.cat([peptide_features, score_odds.unsqueeze(1), weakest_odds.unsqueeze(1)], dim=1)
         hidden = (
             self.state_projection(self.state_norm(evidence.states.detach().float()))
             + self.token_embedding(tokens)
@@ -140,7 +176,8 @@ class ConfidenceHead(nn.Module):
         final_position = (tokens != self.padding_idx).sum(dim=1).clamp_min(1) - 1
         final = hidden[torch.arange(hidden.size(0), device=hidden.device), final_position]
         summary = torch.cat([pooled, final, peptide_features], dim=1)
-        return self.residue_head(hidden).squeeze(-1), self.peptide_head(summary).squeeze(-1)
+        peptide_logits = self.peptide_head(summary).squeeze(-1) + self.odds_weight * score_odds
+        return self.residue_head(hidden).squeeze(-1), peptide_logits
 
 
 def candidate_labels(
@@ -148,7 +185,11 @@ def candidate_labels(
     candidates: torch.Tensor,
     targets: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Label candidates against their reference peptides with the Novor matching rule.
+    """Label candidates against their reference peptides, residue for residue.
+
+    Residues are aligned by cumulative mass as in the Novor matching rule. An aligned
+    residue is correct when it is the reference's residue or a token of identical mass,
+    such as leucine for isoleucine.
 
     Parameters
     ----------
@@ -162,10 +203,10 @@ def candidate_labels(
     Returns
     -------
     residue_correct : torch.Tensor
-        Whether each candidate token matches the reference, shape ``(C, L)``;
+        Whether each candidate token equals the reference's, shape ``(C, L)``;
         control tokens and padding are False.
     peptide_correct : torch.Tensor
-        Whether every residue matches and both peptides have the same number of
+        Whether every residue is correct and both peptides have the same number of
         residues, shape ``(C,)``.
     """
     special = alphabet.special_indices
@@ -175,7 +216,9 @@ def candidate_labels(
         positions = [position for position, token in enumerate(candidate) if token not in special]
         candidate_masses = [alphabet.idx_to_mass[candidate[position]] for position in positions]
         target_masses = [alphabet.idx_to_mass[token] for token in target if token not in special]
-        matched = novor_matched_residues(target_masses, candidate_masses)
+        matched = novor_matched_residues(
+            target_masses, candidate_masses, ind_mass_threshold=Alphabet.MASS_EQUIVALENCE_TOLERANCE_DA
+        )
         residue_correct[row, positions] = torch.from_numpy(matched)
         peptide_correct[row] = (
             len(candidate_masses) == len(target_masses) and len(target_masses) > 0 and bool(matched.all())

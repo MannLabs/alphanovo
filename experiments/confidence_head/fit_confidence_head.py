@@ -4,7 +4,8 @@ The encoder and decoders stay frozen, so their evidence is computed once per dat
 
 1. ``extract`` decodes a labelled spectrum library with the checkpoint, passes every
    returned candidate through both decoders with teacher forcing and stores the
-   evidence together with Novor-matching labels.
+   evidence together with labels: a candidate is correct when it equals the reference
+   residue for residue.
 2. ``fit`` trains the heads on stored evidence. Peptides are split into a fitting and
    a validation part; the epoch with the lowest validation loss is kept. The heads are
    written into a copy of the checkpoint.
@@ -60,6 +61,7 @@ BATCH_SIZE = 256
 LEARNING_RATE = 1e-3
 WEIGHT_DECAY = 0.01
 SEED = 0
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 HEAD_FILE = "confidence_head.pt"
 CHECKPOINT_PREFIX = "confidence_head."
 # Stored per token of every candidate, concatenated over candidates.
@@ -125,9 +127,10 @@ def compose_config(overrides: list[str]) -> DictConfig:
 
 
 def evidence_batch(
-    store: dict, rows: np.ndarray, padding_idx: int
+    store: dict, rows: np.ndarray, head: ConfidenceHead
 ) -> tuple[CandidateEvidence, torch.Tensor, torch.Tensor]:
-    """Pad stored candidates into one batch: their evidence, residue labels and peptide labels."""
+    """Pad stored candidates into one batch on the head's device: their evidence, residue labels and peptide labels."""
+    device = head.odds_weight.device
     offsets = store["offsets"]
     lengths = (offsets[rows + 1] - offsets[rows]).tolist()
     token_rows = torch.cat([torch.arange(offsets[row], offsets[row + 1]) for row in rows])
@@ -136,17 +139,17 @@ def evidence_batch(
     padded = {}
     for field in TOKEN_FIELDS:
         values = store[field][token_rows]
-        fill = padding_idx if field == "tokens" else 0
+        fill = head.padding_idx if field == "tokens" else 0
         target = torch.full((len(rows), max(lengths), *values.shape[1:]), fill, dtype=values.dtype)
         target[row_index, position] = values
-        padded[field] = target
+        padded[field] = target.to(device)
     evidence = CandidateEvidence(
         tokens=padded["tokens"].long(),
         states=padded["states"].float(),
         residue_features=padded["residue_features"],
-        peptide_features=store["peptide_features"][rows],
+        peptide_features=store["peptide_features"][rows].to(device),
     )
-    return evidence, padded["residue_correct"], store["peptide_correct"][rows]
+    return evidence, padded["residue_correct"], store["peptide_correct"][rows].to(device)
 
 
 def load_evidence(paths: list[Path]) -> dict:
@@ -169,8 +172,8 @@ def confidence(head: ConfidenceHead, store: dict, rows: np.ndarray) -> np.ndarra
     values = []
     with torch.no_grad():
         for start in range(0, len(rows), BATCH_SIZE):
-            evidence, _, _ = evidence_batch(store, rows[start : start + BATCH_SIZE], head.padding_idx)
-            values.append(head(evidence)[1].sigmoid())
+            evidence, _, _ = evidence_batch(store, rows[start : start + BATCH_SIZE], head)
+            values.append(head(evidence)[1].sigmoid().cpu())
     return torch.cat(values).numpy()
 
 
@@ -267,7 +270,7 @@ def fit(
     torch.manual_seed(SEED)
     store = load_evidence(evidence)
     alphabet = Alphabet()
-    head = ConfidenceHead(store["states"].shape[-1] // 2, alphabet)
+    head = ConfidenceHead(store["states"].shape[-1] // 2, alphabet).to(DEVICE)
     fold = np.array([zlib.crc32(target.encode()) % VALIDATION_PEPTIDE_FOLDS for target in store["target"]])
     fit_rows, validation_rows = np.flatnonzero(fold != 0), np.flatnonzero(fold == 0)
     logger.info(f"{len(fit_rows)} candidates to fit on, {len(validation_rows)} for validation")
@@ -275,7 +278,7 @@ def fit(
     generator = np.random.default_rng(SEED)
 
     def loss_of(rows: np.ndarray) -> tuple[torch.Tensor, torch.Tensor]:
-        batch, residue_correct, peptide_correct = evidence_batch(store, rows, head.padding_idx)
+        batch, residue_correct, peptide_correct = evidence_batch(store, rows, head)
         residue_logits, peptide_logits = head(batch)
         residues = head.residue_mask(batch.tokens)
         residue_loss = functional.binary_cross_entropy_with_logits(
@@ -306,7 +309,7 @@ def fit(
         )
         if peptide_loss < best_loss:
             best_loss, epochs_without_gain = peptide_loss, 0
-            best_state = {key: value.clone() for key, value in head.state_dict().items()}
+            best_state = {key: value.detach().cpu().clone() for key, value in head.state_dict().items()}
         else:
             epochs_without_gain += 1
             if epochs_without_gain == PATIENCE_EPOCHS:
@@ -333,7 +336,7 @@ def evaluate(
     state = torch.load(head_file, weights_only=True)
     head = ConfidenceHead(store["states"].shape[-1] // 2, Alphabet())
     head.load_state_dict(state)
-    head.eval()
+    head.to(DEVICE).eval()
     rows = np.arange(len(store["target"]))
     peptide_confidence = confidence(head, store, rows)
     table.parent.mkdir(parents=True, exist_ok=True)
