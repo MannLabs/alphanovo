@@ -128,10 +128,11 @@ def apply_rope(x: Tensor, sin_cos: Tensor) -> Tensor:
     x0 = x_rot[..., 0::2]
     x1 = x_rot[..., 1::2]
     x_rotated = torch.stack([x0 * cos - x1 * sin, x1 * cos + x0 * sin], dim=-1).flatten(-2)
+    x_rotated = x_rotated.to(dtype=x.dtype)
 
     if rotary_dim < x.shape[-1]:
-        return torch.cat([x_rotated, x[..., rotary_dim:]], dim=-1).to(dtype=x.dtype)
-    return x_rotated.to(dtype=x.dtype)
+        return torch.cat([x_rotated, x[..., rotary_dim:]], dim=-1)
+    return x_rotated
 
 
 def negate_rope(sin_cos: Tensor) -> Tensor:

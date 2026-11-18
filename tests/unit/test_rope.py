@@ -118,6 +118,25 @@ class TestMassBasis:
 
 
 class TestApplyRope:
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+    def test_partial_rotation_matches_identity_suffix(self, mass_basis, dtype):
+        x = torch.randn(2, 3, 4, 8, dtype=dtype, requires_grad=True)
+        factors = mass_basis(torch.arange(6).reshape(2, 3) * 125.0)
+        sin, cos = factors.chunk(2, dim=-1)
+        full_factors = torch.cat([sin, torch.zeros_like(sin), cos, torch.ones_like(cos)], dim=-1)
+
+        actual = apply_rope(x, factors)
+        expected = apply_rope(x, full_factors)
+        grad_output = torch.randn_like(x)
+        inputs = (x, mass_basis.log_div_term)
+        actual_grads = torch.autograd.grad(actual, inputs, grad_output, retain_graph=True)
+        expected_grads = torch.autograd.grad(expected, inputs, grad_output)
+
+        assert actual.dtype == dtype
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        for grad, expected_grad in zip(actual_grads, expected_grads, strict=True):
+            torch.testing.assert_close(grad, expected_grad)
+
     def test_identity_at_zero_mass(self, mass_basis):
         """Rotation by mass 0 is the identity."""
         x = torch.tensor([[[[3.0, 4.0, 1.0, 2.0]]]])  # (1, 1, 1, 4)

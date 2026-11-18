@@ -343,6 +343,49 @@ class TestFullModelEquivalence:
             "num_return_sequences": 1,
         }
 
+    def test_packed_mass_basis_reuse(self, device, model_kwargs, create_test_batch):
+        torch.manual_seed(42)
+        model = (
+            AlphaNovo(**model_kwargs, varlen=True, partial_rotary_factor=0.5, cross_attn_geometry_mode="multislope")
+            .to(device)
+            .eval()
+        )
+        with torch.no_grad():
+            for i, decoder in enumerate(model.decoders.values(), start=1):
+                decoder.mass_basis.log_div_term.add_(i * 0.125)
+        batch = create_test_batch(batch_size=2, n_peaks=10)
+        spectra, precursors, tokens = (batch[k].to(device) for k in ("spectra", "precursors", "gt_tokens"))
+
+        factors = []
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            with model.encoder.mass_basis.register_forward_hook(lambda _module, _args, output: factors.append(output)):
+                memory, mask, mz, packed = model.encoder(spectra)
+            assert len(factors) == 1
+            assert packed.rope_k_packed is factors[0]
+
+            def decode(packed_encoder):
+                logits, losses = [], []
+                for direction, decoder in model.decoders.items():
+                    targets = model._tokens_for_direction(tokens, direction)
+                    output = decoder(targets, precursors, memory, mask, mz, packed_encoder=packed_encoder)
+                    logits.append(output.logits)
+                    losses.append(model._teacher_forcing_loss(output.logits, targets))
+                return torch.stack(logits), torch.stack(losses).mean()
+
+            logits, loss = decode(packed)
+            reference_logits, reference_loss = decode(
+                packed._replace(rope_k_packed=model.encoder.mass_basis(packed.mz_k_packed))
+            )
+
+        torch.testing.assert_close(logits, reference_logits, rtol=0, atol=0)
+        torch.testing.assert_close(loss, reference_loss, rtol=0, atol=0)
+        frequencies = [module.mass_basis.log_div_term for module in (model.encoder, *model.decoders.values())]
+        grads = torch.autograd.grad(loss, frequencies, retain_graph=True)
+        reference_grads = torch.autograd.grad(reference_loss, frequencies)
+        for grad, reference_grad in zip(grads, reference_grads, strict=True):
+            assert grad.count_nonzero() > 0
+            torch.testing.assert_close(grad, reference_grad)
+
     def test_training_forward_gradient_equivalence(self, device, model_kwargs, create_test_batch):
         model = AlphaNovo(**model_kwargs).to(device).train()
 

@@ -312,15 +312,13 @@ class SpectrumEncoder(torch.nn.Module):
         if self.final_norm is not None:
             peaks_packed = self.final_norm(peaks_packed)
 
-        rope_k_packed = self.mass_basis(mz_packed)
-
         packed_encoder = PackedEncoderOutput(
             memory_packed=peaks_packed,
             cu_seqlens_k=cu_seqlens,
             max_seqlen_k=max_seqlen,
             seq_len_k=seq_len,
             indices_k=indices,
-            rope_k_packed=rope_k_packed,
+            rope_k_packed=rope_packed,
             mz_k_packed=mz_packed,
         )
 
