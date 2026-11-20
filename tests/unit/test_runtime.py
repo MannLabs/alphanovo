@@ -188,6 +188,18 @@ class TestTrainerInitialization:
         # Verify accelerator type (it's an object, not a string)
         assert hasattr(controller.trainer, "accelerator")
 
+    @pytest.mark.parametrize(
+        ("resume", "auto_requeue"), [("none", False), ("false", False), (False, False), (None, True), ("auto", True)]
+    )
+    def test_slurm_requeue_respects_fresh_training(self, controller, monkeypatch, resume, auto_requeue):
+        monkeypatch.setenv("SLURM_JOB_ID", "12345")
+        controller.config.training.resume_from_checkpoint = resume
+        with patch("alphanovo.runtime.controller.pl.Trainer") as trainer:
+            controller.initialize_trainer()
+        plugin = trainer.call_args.kwargs["plugins"][0]
+        assert plugin.auto_requeue is auto_requeue
+        assert plugin.requeue_signal is not None
+
     def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
         controller._initialize_inference_trainer()
         old_trainer = controller.trainer
@@ -505,32 +517,27 @@ class TestProcessPredictions:
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
 
-class TestGetLatestCheckpoint:
-    """Test latest checkpoint retrieval."""
+class TestGetInferenceCheckpoint:
+    """Offline inference must preserve the explicitly selected checkpoint."""
 
-    def test_get_latest_checkpoint_single(self, tmp_path):
-        """Test getting latest checkpoint when only one exists."""
-        checkpoint = tmp_path / "last.ckpt"
-        checkpoint.touch()
-
-        result = ModelController._get_latest_checkpoint(checkpoint)
-        assert result == str(checkpoint)
-
-    def test_get_latest_checkpoint_multiple_versions(self, tmp_path):
-        """Test getting latest checkpoint with multiple versions."""
-        # Create multiple versions
+    @pytest.mark.parametrize("name", ["last.ckpt", "periodic-step1000.ckpt", "best.ckpt"])
+    def test_explicit_checkpoint_is_not_replaced_by_last_versions(self, tmp_path, name):
         (tmp_path / "last.ckpt").touch()
         (tmp_path / "last-v1.ckpt").touch()
         (tmp_path / "last-v2.ckpt").touch()
+        checkpoint = tmp_path / name
+        checkpoint.touch()
 
-        result = ModelController._get_latest_checkpoint(tmp_path / "last.ckpt")
-        # Should return the second-to-last in sorted order (last-v2.ckpt)
-        assert "last-v2.ckpt" in result
+        assert ModelController._get_inference_checkpoint(checkpoint) == str(checkpoint)
 
-    def test_get_latest_checkpoint_not_found(self, tmp_path):
-        """Test that FileNotFoundError is raised when checkpoint doesn't exist."""
+    def test_missing_explicit_checkpoint_is_rejected_even_when_last_exists(self, tmp_path):
+        (tmp_path / "last.ckpt").touch()
         with pytest.raises(FileNotFoundError):
-            ModelController._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
+            ModelController._get_inference_checkpoint(tmp_path / "nonexistent.ckpt")
+
+    def test_checkpoint_directory_is_rejected(self, tmp_path):
+        with pytest.raises(ValueError, match="must name a file"):
+            ModelController._get_inference_checkpoint(tmp_path)
 
 
 class TestIsCompiledCheckpoint:
@@ -776,6 +783,28 @@ class TestLoadModel:
         assert str(checkpoint_path) in message
         assert "alphanovo_decoder_directions=('n_to_c',)" in message
         assert "expected ('n_to_c', 'c_to_n')" in message
+
+    def test_load_model_does_not_substitute_a_sibling_last_checkpoint(self, controller, tmp_path):
+        controller.initialize_model(load_weights=False)
+        state_dict = {key: value.clone() for key, value in controller.model.state_dict().items()}
+        checkpoint_path = tmp_path / "periodic-step1000.ckpt"
+        torch.save(
+            {
+                "state_dict": state_dict,
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+            },
+            checkpoint_path,
+        )
+        with torch.no_grad():
+            for parameter in controller.model.parameters():
+                parameter.zero_()
+        torch.save({"state_dict": {}}, tmp_path / "last.ckpt")
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+
+        controller._load_model()
+
+        for key, value in state_dict.items():
+            torch.testing.assert_close(controller.model.state_dict()[key], value)
 
 
 def test_committed_checkpoint_loads_into_current_model(controller) -> None:
