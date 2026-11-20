@@ -33,6 +33,7 @@ from typing import Literal
 
 import torch
 import torch.nn.functional as F  # noqa: N812
+from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from torch import Tensor, nn
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
 
@@ -270,6 +271,50 @@ def apply_rope_split_packed(
     return q_out.squeeze(0), k_out.squeeze(0)
 
 
+def fragment_query_rotations(
+    step_mass: Tensor, precursor_mass: Tensor, direction: DecodeDirection, mass_basis: nn.Module
+) -> tuple[Tensor, Tensor]:
+    """Rotate N- and C-terminal fragment queries at charge-scaled theoretical m/z.
+
+    Parameters
+    ----------
+    step_mass : torch.Tensor
+        Cumulative decoded residue mass.
+    precursor_mass : torch.Tensor
+        Neutral precursor mass including water, broadcastable to the step masses.
+    direction : DecodeDirection
+        Biological order of the decoded residues.
+    mass_basis : torch.nn.Module
+        Learned mass encoding shared by the encoder and both decoders.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        N-terminal and C-terminal rotations. Each encodes charge one and charge
+        two, broadcast over successive blocks of four attention heads.
+    """
+    residue_mass = precursor_mass - MASS_H2O
+    match direction:
+        case "n_to_c":
+            nterm_mass = step_mass
+        case "c_to_n":
+            nterm_mass = residue_mass - step_mass
+        case _:
+            raise ValueError(f"Unknown decode direction: {direction}")
+    cterm_mass = residue_mass - nterm_mass + MASS_H2O
+    coordinates = torch.stack(
+        (
+            nterm_mass + MASS_PROTON,
+            nterm_mass + 2.0 * MASS_PROTON,
+            cterm_mass + MASS_PROTON,
+            cterm_mass + 2.0 * MASS_PROTON,
+        ),
+        dim=-1,
+    )
+    nterm, cterm = mass_basis(coordinates).unsqueeze(-3).chunk(2, dim=-2)
+    return nterm, cterm
+
+
 def build_cross_attn_head_group_ids(n_head: int) -> Tensor:
     """Build balanced 4-way cross-attention head groups for multislope mode.
 
@@ -299,7 +344,7 @@ def build_cross_attn_head_group_ids(n_head: int) -> Tensor:
 
 def build_retrieval_group_head_mask(
     n_head: int,
-    geometry_mode: Literal["parity", "multislope"],
+    geometry_mode: Literal["parity", "multislope", "fragment"],
     decode_direction: DecodeDirection = "n_to_c",
 ) -> Tensor:
     """Build retrieval head masks for ``[N1, N2, C1, C2]`` group scoring.
@@ -328,6 +373,9 @@ def build_retrieval_group_head_mask(
         nterm = direct if decode_direction == "n_to_c" else complement
         cterm = complement if decode_direction == "n_to_c" else direct
         return torch.stack((nterm, nterm, cterm, cterm), dim=0)
+    if geometry_mode == "fragment":
+        groups = build_cross_attn_head_group_ids(n_head)
+        return torch.stack([groups == group for group in range(4)])
     if geometry_mode != "multislope":
         raise ValueError(f"Unknown cross-attention geometry mode: {geometry_mode}")
 
@@ -773,6 +821,7 @@ class CachedDecoderState:
 
     self_attention: Tensor
     self_attention_neg: Tensor
+    cross_attention_query: tuple[Tensor, Tensor]
     cross_attention_key: Tensor | None
     cross_attention_key_charge2: Tensor | None
     cache: EncoderDecoderCache
@@ -809,7 +858,7 @@ class RoPEDecoderLayer(nn.Module):
         dropout: float,
         activation: str,
         *,
-        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
+        cross_attn_geometry_mode: Literal["parity", "multislope", "fragment"] = "parity",
         decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
@@ -838,7 +887,7 @@ class RoPEDecoderLayer(nn.Module):
         self.dropout2 = nn.Dropout(dropout)
         head_group_ids = (
             build_cross_attn_head_group_ids(n_head)
-            if cross_attn_geometry_mode == "multislope"
+            if cross_attn_geometry_mode in {"multislope", "fragment"}
             else torch.empty(0, dtype=torch.long)
         )
         self.register_buffer("cross_attn_head_group_ids", head_group_ids, persistent=False)
@@ -1026,7 +1075,7 @@ class RoPEDecoderLayer(nn.Module):
 
         if self.cross_attn_geometry_mode == "parity":
             q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
-        elif self.cross_attn_geometry_mode == "multislope":
+        elif self.cross_attn_geometry_mode in {"multislope", "fragment"}:
             if cross_rope_k_charge2 is None:
                 raise ValueError("multislope cross-attention requires cross_rope_k_charge2.")
             q, k = apply_multislope_cross_attn_rope(
@@ -1085,7 +1134,7 @@ class RoPEDecoderLayer(nn.Module):
             q, k = apply_rope_split_packed(
                 q, k, cross_rope_q_packed, cross_rope_q_neg_packed, rope_k_pos=cross_rope_k_packed
             )
-        elif self.cross_attn_geometry_mode == "multislope":
+        elif self.cross_attn_geometry_mode in {"multislope", "fragment"}:
             if cross_rope_k_packed_charge2 is None:
                 raise ValueError("multislope varlen cross-attention requires cross_rope_k_packed_charge2.")
             q, k = apply_multislope_cross_attn_rope_packed(
@@ -1154,8 +1203,7 @@ class RoPEDecoderLayer(nn.Module):
         tgt = tgt + self._cross_attn_block_cached(
             cross_tgt,
             memory,
-            state.self_attention,
-            state.self_attention_neg,
+            *state.cross_attention_query,
             state.cross_attention_key,
             memory_padding_mask,
             state.cache,
@@ -1217,7 +1265,7 @@ class RoPEDecoderLayer(nn.Module):
             v = cache.cross_attention_cache.layers[layer_idx].values
             if self.cross_attn_geometry_mode == "parity":
                 q = rotate_cross_q_parity(q, cross_rope_q, cross_rope_q_neg)
-            elif self.cross_attn_geometry_mode == "multislope":
+            elif self.cross_attn_geometry_mode in {"multislope", "fragment"}:
                 q = rotate_cross_q_multislope(q, cross_rope_q, cross_rope_q_neg)
             else:
                 raise ValueError(f"Unknown cross-attention geometry mode: {self.cross_attn_geometry_mode}")
@@ -1230,7 +1278,7 @@ class RoPEDecoderLayer(nn.Module):
                 if cross_rope_k is None:
                     raise ValueError("Cross-attention key RoPE is required while populating the cache.")
                 q, k = apply_rope_split(q, k, cross_rope_q, cross_rope_q_neg, rope_k_pos=cross_rope_k)
-            elif self.cross_attn_geometry_mode == "multislope":
+            elif self.cross_attn_geometry_mode in {"multislope", "fragment"}:
                 if cross_rope_k is None or cross_rope_k_charge2 is None:
                     raise ValueError("Multislope cross-attention key RoPE is required while populating the cache.")
                 q, k = apply_multislope_cross_attn_rope(

@@ -77,6 +77,11 @@ class AlphaNovo(
         linear layer, then summed with the m/z encoding for each peak.
     max_length : int
         The maximum peptide length to decode.
+    cross_attn_geometry_mode : {"parity", "multislope", "fragment"}, optional
+        Fragment geometry shares the learned mass basis across the spectrum
+        encoder and peptide decoders. Encoder queries alternate between observed
+        and complementary peak coordinates. Decoder query groups use theoretical
+        N- and C-terminal fragment coordinates at charges one and two.
     max_charge : int
         The maximum precursor charge to consider.
     precursor_mass_tol : float, optional
@@ -162,7 +167,7 @@ class AlphaNovo(
         varlen: bool = False,
         use_kv_cache: bool = True,
         enable_peak_features: bool = False,
-        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
+        cross_attn_geometry_mode: Literal["parity", "multislope", "fragment"] = "parity",
         gradient_cosine_interval: int | None = None,
         final_layer_norm: bool = False,
         init_std: float | None = None,
@@ -211,8 +216,10 @@ class AlphaNovo(
         self.varlen = varlen
         self.enable_peak_features = enable_peak_features
         self.cross_attn_geometry_mode = cross_attn_geometry_mode
-        if self.encoder_pseudo_peak_charge2 and self.cross_attn_geometry_mode != "multislope":
-            raise ValueError("encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope'.")
+        if self.encoder_pseudo_peak_charge2 and self.cross_attn_geometry_mode == "parity":
+            raise ValueError(
+                "encoder_pseudo_peak_charge2 requires cross_attn_geometry_mode='multislope' or 'fragment'."
+            )
 
         # Context conditioning hyperparameters.
         self.context_config = context_config
@@ -264,6 +271,7 @@ class AlphaNovo(
 
         # Model components (encoder, decoder, and loss functions).
         self.encoder = SpectrumEncoder(
+            complement_queries=self.cross_attn_geometry_mode == "fragment",
             dim_model=self.dim_model,
             n_head=self.n_head,
             dim_feedforward=self.dim_feedforward,
@@ -303,9 +311,10 @@ class AlphaNovo(
             "token_dropout": self.token_dropout,
             "cross_attn_geometry_mode": self.cross_attn_geometry_mode,
         }
+        self.mass_basis = self.encoder.mass_basis if self.cross_attn_geometry_mode == "fragment" else None
         self.decoders = torch.nn.ModuleDict(
             {
-                direction: PeptideDecoder(**decoder_kwargs, decode_direction=direction)
+                direction: PeptideDecoder(**decoder_kwargs, decode_direction=direction, mass_basis=self.mass_basis)
                 for direction in DECODER_DIRECTIONS
             }
         )

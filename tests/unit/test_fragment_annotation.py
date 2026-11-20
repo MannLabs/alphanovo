@@ -454,7 +454,7 @@ class TestFragmentRetrieval:
 
         assert torch.allclose(vectorized_loss, naive_loss, atol=1e-6)
 
-    @pytest.mark.parametrize("geometry", ["parity", "multislope"])
+    @pytest.mark.parametrize("geometry", ["parity", "multislope", "fragment"])
     def test_fragment_retrieval_accepts_bf16_cached_decoder_states(self, geometry):
         class DummyDecoderLayer(nn.Module):
             def __init__(self, dim_model: int, n_head: int) -> None:
@@ -471,7 +471,7 @@ class TestFragmentRetrieval:
                 )
                 head_group_ids = (
                     build_cross_attn_head_group_ids(n_head)
-                    if geometry == "multislope"
+                    if geometry in {"fragment", "multislope"}
                     else torch.empty(0, dtype=torch.long)
                 )
                 self.register_buffer("cross_attn_head_group_ids", head_group_ids, persistent=False)
@@ -507,6 +507,7 @@ class TestFragmentRetrieval:
             cross_tgt=cross_tgt,
             memory=memory,
             step_mass=step_mass,
+            precursor_mass=torch.tensor([[1200.0]]),
             memory_padding_mask=memory_padding_mask,
             encoder_mz=encoder_mz,
             fragment_numbers=raw_numbers,

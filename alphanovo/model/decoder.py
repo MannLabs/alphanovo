@@ -21,6 +21,7 @@ from alphanovo.model.rope import (
     MassBasis,
     RoPEDecoderLayer,
     compute_cumulative_mass,
+    fragment_query_rotations,
     negate_rope,
 )
 from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
@@ -143,7 +144,8 @@ class PeptideDecoder(nn.Module):
         rope_lambda_min: float = 1e-5,
         partial_rotary_factor: float = 1.0,
         token_dropout: float = 0.0,
-        cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
+        mass_basis: MassBasis | None = None,
+        cross_attn_geometry_mode: Literal["parity", "multislope", "fragment"] = "parity",
         decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
@@ -167,7 +169,7 @@ class PeptideDecoder(nn.Module):
 
         self.precursor_encoding_mode = precursor_encoding_mode
         self.include_rt = include_rt
-        valid_geometry_modes = {"parity", "multislope"}
+        valid_geometry_modes = {"parity", "multislope", "fragment"}
         if self.cross_attn_geometry_mode not in valid_geometry_modes:
             raise ValueError(
                 "cross_attn_geometry_mode must be one of "
@@ -212,7 +214,11 @@ class PeptideDecoder(nn.Module):
 
         head_dim = dim_model // n_head
         rotary_dim = int(head_dim * partial_rotary_factor) // 2 * 2
-        self.mass_basis = MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
+        self.mass_basis = (
+            mass_basis
+            if mass_basis is not None
+            else MassBasis(rotary_dim, lambda_max=rope_lambda_max, lambda_min=rope_lambda_min)
+        )
 
         self.embed_dropout = nn.Dropout(dropout)
 
@@ -437,6 +443,8 @@ class PeptideDecoder(nn.Module):
         self_rope = self.mass_basis(step_mass)
         self_rope_neg = negate_rope(self_rope)
 
+        cross_queries = self._cross_query_rotations(step_mass, precursors, self_rope, self_rope_neg)
+
         aux_cross_tgt: torch.Tensor | None = None
         aux_memory: torch.Tensor | None = None
 
@@ -446,16 +454,17 @@ class PeptideDecoder(nn.Module):
                 packed_encoder,
                 self_rope,
                 self_rope_neg,
-                step_mass,
+                cross_queries,
                 tokens,
                 return_aux_cache=return_aux_cache,
             )
         else:
-            cross_rope_q = self_rope
-            cross_rope_q_neg = self_rope_neg
+            cross_rope_q, cross_rope_q_neg = cross_queries
             cross_rope_k = self.mass_basis(encoder_mz)
             cross_rope_k_charge2 = (
-                self.mass_basis(2.0 * encoder_mz) if self.cross_attn_geometry_mode == "multislope" else None
+                self.mass_basis(2.0 * encoder_mz)
+                if self.cross_attn_geometry_mode in {"multislope", "fragment"}
+                else None
             )
 
             for layer_idx, layer in enumerate(self.layers):
@@ -508,6 +517,13 @@ class PeptideDecoder(nn.Module):
             )
 
         return DecoderOutput(logits=logits, tokens=tokens, aux=aux_cache)
+
+    def _cross_query_rotations(
+        self, step_mass: torch.Tensor, precursors: torch.Tensor, self_rope: torch.Tensor, self_rope_neg: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.cross_attn_geometry_mode == "fragment":
+            return fragment_query_rotations(step_mass, precursors[:, :1], self.decode_direction, self.mass_basis)
+        return self_rope, self_rope_neg
 
     @staticmethod
     def _validate_cached_forward(
@@ -604,12 +620,13 @@ class PeptideDecoder(nn.Module):
         cross_rope_k = self.mass_basis(encoder_mz) if needs_cross_rope else None
         cross_rope_k_charge2 = (
             self.mass_basis(2.0 * encoder_mz)
-            if needs_cross_rope and self.cross_attn_geometry_mode == "multislope"
+            if needs_cross_rope and self.cross_attn_geometry_mode in {"multislope", "fragment"}
             else None
         )
         cached_state = CachedDecoderState(
             self_attention=self_rope,
             self_attention_neg=self_rope_neg,
+            cross_attention_query=self._cross_query_rotations(step_mass, precursors, self_rope, self_rope_neg),
             cross_attention_key=cross_rope_k,
             cross_attention_key_charge2=cross_rope_k_charge2,
             cache=past_key_values,
@@ -641,7 +658,7 @@ class PeptideDecoder(nn.Module):
         packed_encoder: PackedEncoderOutput,
         self_rope: torch.Tensor,
         self_rope_neg: torch.Tensor,
-        step_mass: torch.Tensor,
+        cross_queries: tuple[torch.Tensor, torch.Tensor],
         tokens: torch.Tensor,
         *,
         return_aux_cache: bool = False,
@@ -683,11 +700,11 @@ class PeptideDecoder(nn.Module):
             dec_valid,
         )
 
-        step_mass_packed = step_mass.reshape(-1)[indices_q]
-        cross_rope_q_packed = self.mass_basis(step_mass_packed)
-        cross_rope_q_neg_packed = negate_rope(cross_rope_q_packed)
+        cross_rope_q_packed, cross_rope_q_neg_packed = (query.flatten(0, 1)[indices_q] for query in cross_queries)
         cross_rope_k_packed_charge2 = (
-            self.mass_basis(2.0 * packed_encoder.mz_k_packed) if self.cross_attn_geometry_mode == "multislope" else None
+            self.mass_basis(2.0 * packed_encoder.mz_k_packed)
+            if self.cross_attn_geometry_mode in {"multislope", "fragment"}
+            else None
         )
         aux_cross_tgt = None
         aux_memory = None

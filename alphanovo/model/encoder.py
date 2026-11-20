@@ -142,6 +142,7 @@ class SpectrumEncoder(torch.nn.Module):
         dim_intensity: int | None = None,
         *,
         peak_encoder: bool = True,
+        complement_queries: bool = False,
         use_context: bool = False,
         use_precursor_pseudo_peak: bool = False,
         use_precursor_pseudo_peak_charge2: bool = False,
@@ -158,6 +159,7 @@ class SpectrumEncoder(torch.nn.Module):
         if varlen and not _FLASH_ATTN_AVAILABLE:
             raise ImportError("flash-attn is required when varlen=True. Install with: pip install flash-attn")
         self.varlen = varlen
+        self.complement_queries = complement_queries
 
         self.use_context = use_context
         self.use_precursor_pseudo_peak = use_precursor_pseudo_peak
@@ -279,10 +281,19 @@ class SpectrumEncoder(torch.nn.Module):
         encoder_mz = torch.cat([*prefix_mz, spectra[:, :, 0]], dim=1)
         peaks = torch.cat([*prefix_embeddings, peaks], dim=1)
 
+        complement_mz = None
+        if self.complement_queries:
+            if precursors is None:
+                raise ValueError("Fragment geometry requires neutral precursor masses.")
+            complement_mz = precursors[:, :1].to(encoder_mz) + 2.0 * MASS_PROTON - encoder_mz
+
         if self.varlen:
-            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz)
+            peaks, packed_encoder = self._forward_varlen(peaks, mask, encoder_mz, complement_mz)
         else:
-            peaks, packed_encoder = self._forward_padded(peaks, mask, encoder_mz), None
+            peaks, packed_encoder = (
+                self._forward_padded(peaks, mask, *self._query_rotations(encoder_mz, complement_mz)),
+                None,
+            )
 
         return EncoderOutput(peaks, mask, encoder_mz, packed_encoder)
 
@@ -291,6 +302,7 @@ class SpectrumEncoder(torch.nn.Module):
         peaks: torch.Tensor,
         mask: torch.Tensor,
         encoder_mz: torch.Tensor,
+        complement_mz: torch.Tensor | None,
     ) -> tuple[torch.Tensor, PackedEncoderOutput]:
         valid_mask = ~mask
         b = peaks.shape[0]
@@ -299,8 +311,8 @@ class SpectrumEncoder(torch.nn.Module):
         peaks_packed, indices, cu_seqlens, max_seqlen, _ = unpad_input(peaks, valid_mask)
 
         mz_packed = encoder_mz.reshape(-1)[indices]
-        rope_packed = self.mass_basis(mz_packed)
-        rope_neg_packed = negate_rope(rope_packed)
+        complement_packed = None if complement_mz is None else complement_mz.reshape(-1)[indices]
+        rope_packed, rope_neg_packed = self._query_rotations(mz_packed, complement_packed)
 
         for layer in self.layers:
             peaks_packed = layer.forward_varlen(peaks_packed, rope_packed, rope_neg_packed, cu_seqlens, max_seqlen)
@@ -308,30 +320,33 @@ class SpectrumEncoder(torch.nn.Module):
         if self.final_norm is not None:
             peaks_packed = self.final_norm(peaks_packed)
 
-        rope_k_packed = self.mass_basis(mz_packed)
-
         packed_encoder = PackedEncoderOutput(
             memory_packed=peaks_packed,
             cu_seqlens_k=cu_seqlens,
             max_seqlen_k=max_seqlen,
             seq_len_k=seq_len,
             indices_k=indices,
-            rope_k_packed=rope_k_packed,
+            rope_k_packed=rope_packed,
             mz_k_packed=mz_packed,
         )
 
         peaks = pad_input(peaks_packed, indices, b, seq_len)
         return peaks, packed_encoder
 
+    def _query_rotations(
+        self, mz: torch.Tensor, complement_mz: torch.Tensor | None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        rope = self.mass_basis(mz)
+        complement = negate_rope(rope) if complement_mz is None else self.mass_basis(complement_mz)
+        return rope, complement
+
     def _forward_padded(
         self,
         peaks: torch.Tensor,
         mask: torch.Tensor,
-        encoder_mz: torch.Tensor,
+        rope: torch.Tensor,
+        rope_neg: torch.Tensor,
     ) -> torch.Tensor:
-        rope = self.mass_basis(encoder_mz)
-        rope_neg = negate_rope(rope)
-
         for layer in self.layers:
             peaks = layer(peaks, rope, rope_neg, padding_mask=mask)
 

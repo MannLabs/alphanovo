@@ -284,3 +284,4 @@ class BidirectionalDecodingMixin:
         from incompatible legacy single-decoder checkpoints.
         """
         checkpoint[_CHECKPOINT_DECODER_DIRECTIONS_KEY] = DECODER_DIRECTIONS
+        checkpoint["alphanovo_alphabet"] = self.alphabet.checkpoint_state

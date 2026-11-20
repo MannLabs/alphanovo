@@ -10,7 +10,7 @@ from alphanovo.tokenizers import to_canonical_token_order
 
 
 @pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
-@pytest.mark.parametrize("cross_attn_geometry_mode", ["parity", "multislope"])
+@pytest.mark.parametrize("cross_attn_geometry_mode", ["parity", "multislope", "fragment"])
 def test_kv_cache_does_not_change_inference(
     tiny_model_kwargs: dict,
     create_test_batch,

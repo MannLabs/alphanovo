@@ -247,6 +247,7 @@ class TestModelInitialization:
             "alphanovo.runtime.mixins.torch.load",
             return_value={
                 "state_dict": state_dict,
+                "alphanovo_alphabet": controller.alphabet.checkpoint_state,
                 "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
             },
         ) as mock_load:
@@ -674,6 +675,7 @@ class TestLoadModel:
             {
                 "state_dict": controller.model.state_dict(),
                 "epoch": 0,
+                "alphanovo_alphabet": controller.alphabet.checkpoint_state,
                 "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
             },
             checkpoint_path,
@@ -707,6 +709,7 @@ class TestLoadModel:
             {
                 "state_dict": compiled_state_dict,
                 "epoch": 0,
+                "alphanovo_alphabet": controller.alphabet.checkpoint_state,
                 "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
             },
             checkpoint_path,
@@ -724,6 +727,7 @@ class TestLoadModel:
         torch.save(
             {
                 "state_dict": state_dict,
+                "alphanovo_alphabet": controller.alphabet.checkpoint_state,
                 "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
             },
             checkpoint_path,
@@ -748,6 +752,7 @@ class TestLoadModel:
         torch.save(
             {
                 "state_dict": state_dict,
+                "alphanovo_alphabet": controller.alphabet.checkpoint_state,
                 "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
             },
             checkpoint_path,
@@ -763,6 +768,7 @@ class TestLoadModel:
         torch.save(
             {
                 "state_dict": controller.model.state_dict(),
+                "alphanovo_alphabet": controller.alphabet.checkpoint_state,
                 "alphanovo_decoder_directions": ("n_to_c",),
             },
             checkpoint_path,
@@ -776,6 +782,35 @@ class TestLoadModel:
         assert str(checkpoint_path) in message
         assert "alphanovo_decoder_directions=('n_to_c',)" in message
         assert "expected ('n_to_c', 'c_to_n')" in message
+
+
+def test_inference_restores_checkpoint_token_order_and_masses(controller, tmp_path) -> None:
+    special_tokens = ("<pad>", "<cls>", "<eos>", "<mask>")
+    residues = {"D": 115.02694, "A": 71.03711}
+    controller.alphabet = Alphabet(residues, {}, {}, special_tokens=special_tokens)
+    controller.initialize_model(load_weights=False)
+    checkpoint_path = tmp_path / "stored_alphabet.ckpt"
+    checkpoint = {"state_dict": controller.model.state_dict()}
+    controller.model.on_save_checkpoint(checkpoint)
+    torch.save(checkpoint, checkpoint_path)
+    controller.config.inference.model.checkpoint = str(checkpoint_path)
+    controller.alphabet = Alphabet()
+
+    controller.initialize_model(load_weights=True)
+
+    assert controller.model.alphabet is controller.alphabet
+    assert controller.alphabet.encode("AD", "", "") == [5, 4]
+    assert controller.alphabet.idx_to_mass[4] == residues["D"]
+    assert controller.model.decoder.token_masses.numel() == len(special_tokens) + len(residues)
+
+
+def test_inference_rejects_missing_checkpoint_alphabet(controller, tmp_path) -> None:
+    checkpoint_path = tmp_path / "missing_alphabet.ckpt"
+    torch.save({}, checkpoint_path)
+    controller.config.inference.model.checkpoint = str(checkpoint_path)
+
+    with pytest.raises(KeyError, match="alphanovo_alphabet"):
+        controller.initialize_model(load_weights=True)
 
 
 def test_committed_checkpoint_loads_into_current_model(controller) -> None:

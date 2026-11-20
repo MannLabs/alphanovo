@@ -306,13 +306,13 @@ class TrainingMixin:
             workers=self.config.training.seed.workers,
         )
 
-        if "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
-            self.model = self._initialize_alphanovo_model()
-        else:
+        if "alphanovo" not in self.config.model.name:
             raise ValueError(f"Unknown model name: {self.config.model.name}")
 
         if load_weights:
             self._load_model()
+        else:
+            self.model = self._initialize_alphanovo_model()
 
     def initialize_data_module(
         self,
@@ -492,6 +492,8 @@ class TrainingMixin:
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
+        self.alphabet = Alphabet.from_checkpoint(checkpoint, check_point_path)
+        self.model = self._initialize_alphanovo_model()
         self.model.validate_checkpoint_decoder_directions(checkpoint, check_point_path)
 
         state_dict = checkpoint["state_dict"]

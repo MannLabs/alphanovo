@@ -6,14 +6,25 @@ for neural network models.
 """
 
 import math
+from collections.abc import Mapping, Sequence
 from itertools import takewhile
-from typing import ClassVar, cast
+from pathlib import Path
+from typing import ClassVar, TypedDict, cast
 
 import torch
 from alphabase.constants.aa import AA_ASCII_MASS
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
+
+
+class AlphabetState(TypedDict):
+    """Serialized token order and masses used by a checkpoint."""
+
+    tokens: list[str]
+    amino_acids: dict[str, float]
+    modifications: dict[str, float]
+    smiles_equivalences: dict[str, str]
 
 
 class Alphabet:
@@ -24,9 +35,11 @@ class Alphabet:
 
     def __init__(
         self,
-        amino_acids: list[str] | None = None,
+        amino_acids: list[str] | dict[str, float] | None = None,
         modifications: dict[str, float] | None = None,
         smiles_equivalences: dict[str, str] | None = None,
+        *,
+        special_tokens: tuple[str, ...] = SPECIAL_TOKENS,
     ) -> None:
         # Use defaults from constants module if not provided
         if amino_acids is None:
@@ -36,9 +49,11 @@ class Alphabet:
         if smiles_equivalences is None:
             smiles_equivalences = SMILES_EQUIVALENCES
 
-        # Generate tokens, masses, and mass_equivalences using static methods
-        tokens = self._generate_tokens(amino_acids, modifications)
-        masses = self._generate_masses(amino_acids, modifications)
+        residue_masses = (
+            amino_acids if isinstance(amino_acids, dict) else {aa: float(AA_ASCII_MASS[ord(aa)]) for aa in amino_acids}
+        )
+        tokens = [*special_tokens, *residue_masses, *modifications]
+        masses = self._generate_masses(residue_masses, modifications, special_tokens)
         mass_equivalences = self._generate_mass_equivalences(masses)
 
         self.tokens = tokens
@@ -47,15 +62,16 @@ class Alphabet:
         self.cls_idx = self.tok_to_idx["<cls>"]
         self.eos_idx = self.tok_to_idx["<eos>"]
         self.mask_idx = self.tok_to_idx["<mask>"]
-        self.unk_idx = self.tok_to_idx["<unk>"]
+        self.unk_idx = self.tok_to_idx.get("<unk>")
 
         self.special_indices = {
             self.padding_idx,
             self.cls_idx,
             self.eos_idx,
             self.mask_idx,
-            self.unk_idx,
         }
+        if self.unk_idx is not None:
+            self.special_indices.add(self.unk_idx)
 
         # Vanilla (non-modified) amino acid indices
         # These are tokens that are not special tokens and don't contain "@" (modifications)
@@ -76,6 +92,12 @@ class Alphabet:
         self.masses = masses
         self.idx_to_mass = self._create_idx_to_mass(masses)
         self.idx_to_tok = self._create_idx_to_tok(self.tok_to_idx)
+        self.checkpoint_state = AlphabetState(
+            tokens=list(self.idx_to_tok.values()),
+            amino_acids=residue_masses.copy(),
+            modifications=modifications.copy(),
+            smiles_equivalences=smiles_equivalences.copy(),
+        )
         self.idx_to_single_char = self._create_idx_to_single_char(self.idx_to_tok)
         self.mod_to_unmod_idx = self._create_mod_to_unmod_idx(self.tok_to_idx, self.smiles_equivalences)
         self.modification_indices = torch.tensor(
@@ -97,33 +119,35 @@ class Alphabet:
             dtype=torch.long,
         )
 
-    @staticmethod
-    def _generate_tokens(amino_acids: list[str], modifications: dict[str, float]) -> list[str]:
-        """Generate the complete list of tokens for tokenization.
-
-        This includes special tokens (for padding, masking, etc.), amino acids,
-        and post-translational modifications.
+    @classmethod
+    def from_checkpoint(cls, checkpoint: Mapping[str, object], checkpoint_path: str | Path | None = None) -> "Alphabet":
+        """Restore the ordered vocabulary and residue masses stored with the model.
 
         Parameters
         ----------
-        amino_acids : list[str]
-            List of amino acid single-letter codes.
-        modifications : dict[str, float]
-            Dictionary of modifications.
+        checkpoint : Mapping[str, object]
+            Lightning checkpoint containing the serialized AlphaNovo alphabet.
+        checkpoint_path : str or Path, optional
+            Location to identify if the stored token order cannot be reproduced.
 
         Returns
         -------
-        list[str]
-            Complete list of tokens including special tokens, amino acids, and modifications.
+        Alphabet
+            Token indices and masses for decoding the model's predictions.
         """
-        tokens = list(Alphabet.SPECIAL_TOKENS)
-        tokens.extend(amino_acids)
-        tokens.extend(modifications.keys())
-        return tokens
+        state = cast("AlphabetState", checkpoint["alphanovo_alphabet"])
+        tokens = state["tokens"]
+        special_tokens = tuple(takewhile(lambda token: token.startswith("<"), tokens))
+        alphabet = cls(
+            state["amino_acids"], state["modifications"], state["smiles_equivalences"], special_tokens=special_tokens
+        )
+        if [alphabet.idx_to_tok[idx] for idx in range(alphabet.vocab_size)] != tokens:
+            raise ValueError(f"Reconstructed token indices differ from the vocabulary in checkpoint {checkpoint_path}.")
+        return alphabet
 
     @staticmethod
     def _update_masses_dict(
-        masses_dict: dict[str, float], modifications: dict[str, float], amino_acids: list[str]
+        masses_dict: dict[str, float], modifications: dict[str, float], amino_acids: Mapping[str, float]
     ) -> dict[str, float]:
         """Update masses dictionary with modification masses.
 
@@ -133,8 +157,8 @@ class Alphabet:
             Dictionary mapping amino acids to their masses.
         modifications : dict[str, float]
             Dictionary mapping modifications to their mass deltas.
-        amino_acids : list[str]
-            List of amino acid tokens.
+        amino_acids : dict[str, float]
+            Residue masses keyed by amino acid.
 
         Returns
         -------
@@ -170,27 +194,31 @@ class Alphabet:
         return masses_dict
 
     @staticmethod
-    def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
+    def _generate_masses(
+        amino_acids: dict[str, float], modifications: dict[str, float], special_tokens: Sequence[str]
+    ) -> dict[str, float]:
         """Generate token masses from amino-acid constants and modification deltas.
 
         Includes amino acids, modifications, and zero-mass special tokens.
 
         Parameters
         ----------
-        amino_acids : list[str]
-            List of amino acid tokens.
+        amino_acids : dict[str, float]
+            Residue masses keyed by amino acid.
         modifications : dict[str, float]
             Dictionary of modifications and their mass deltas.
+        special_tokens : Sequence[str]
+            Ordered vocabulary entries with zero mass.
 
         Returns
         -------
         dict[str, float]
             Complete dictionary mapping all tokens to their masses.
         """
-        masses_dict = {aa: AA_ASCII_MASS[ord(aa)] for aa in amino_acids}
+        masses_dict = dict(amino_acids)
         masses_dict = Alphabet._update_masses_dict(masses_dict, modifications, amino_acids)
         # Add special tokens with mass 0
-        for token in Alphabet.SPECIAL_TOKENS:
+        for token in special_tokens:
             masses_dict[token] = 0.0
         return masses_dict
 
@@ -490,7 +518,10 @@ class Alphabet:
         list
             A list of token indices.
         """
-        return [self.tok_to_idx.get(tok, self.unk_idx) for tok in self.tokenize(sequence, mods, positions)]
+        tokens = self.tokenize(sequence, mods, positions)
+        if self.unk_idx is None:
+            return [self.tok_to_idx[token] for token in tokens]
+        return [self.tok_to_idx.get(token, self.unk_idx) for token in tokens]
 
     def decode(
         self,

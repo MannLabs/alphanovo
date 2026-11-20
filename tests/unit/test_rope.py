@@ -4,6 +4,7 @@ import math
 
 import pytest
 import torch
+from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 import alphanovo.model.rope as rope_module
 from alphanovo.model.alphanovo import AlphaNovo
@@ -19,6 +20,7 @@ from alphanovo.model.rope import (
     build_cross_attn_head_group_ids,
     build_retrieval_group_head_mask,
     compute_cumulative_mass,
+    fragment_query_rotations,
     negate_rope,
 )
 
@@ -251,6 +253,24 @@ class TestRelativePositionProperty:
 
 
 class TestCrossAttnGeometryHelpers:
+    @pytest.mark.parametrize(("direction", "step"), [("n_to_c", 57.0), ("c_to_n", 100.0)])
+    def test_fragment_heads_rotate_at_charge_scaled_theoretical_mz(self, direction, step):
+        basis = MassBasis(4, lambda_min=1.0)
+        precursor = torch.tensor([[157.0 + MASS_H2O]], dtype=torch.float64)
+        nterm, cterm = fragment_query_rotations(
+            torch.tensor([[step]], dtype=torch.float64), precursor, direction, basis
+        )
+        expected = torch.tensor(
+            [
+                57.0 + MASS_PROTON,
+                57.0 + 2 * MASS_PROTON,
+                100.0 + MASS_H2O + MASS_PROTON,
+                100.0 + MASS_H2O + 2 * MASS_PROTON,
+            ],
+            dtype=torch.float64,
+        )
+        torch.testing.assert_close(torch.cat((nterm, cterm), dim=-2)[0, 0, 0], basis(expected))
+
     @pytest.mark.parametrize(
         ("decode_direction", "semantic_head_parity"),
         [("n_to_c", (0, 0, 1, 1)), ("c_to_n", (1, 1, 0, 0))],
@@ -652,9 +672,13 @@ class TestEncoderIntegration:
 class TestDecoderIntegration:
     @pytest.mark.parametrize(
         ("geometry_mode", "expected_head_indices"),
-        [("parity", ([1, 3], [1, 3], [0, 2], [0, 2])), ("multislope", ([2], [3], [0], [1]))],
+        [
+            ("parity", ([1, 3], [1, 3], [0, 2], [0, 2])),
+            ("multislope", ([2], [3], [0], [1])),
+            ("fragment", ([0], [1], [2], [3])),
+        ],
     )
-    def test_reverse_direction_reassigns_retrieval_heads(self, alphabet, geometry_mode, expected_head_indices):
+    def test_reverse_direction_retrieval_head_groups(self, alphabet, geometry_mode, expected_head_indices):
         decoder = PeptideDecoder(
             dim_model=32,
             n_head=4,
@@ -716,8 +740,10 @@ class TestEndToEnd:
         assert torch.isfinite(loss), "Loss should be finite"
         loss.backward()
 
-    def test_varlen_multislope_pseudo_peak_decoder_wiring(
+    @pytest.mark.parametrize("geometry", ["multislope", "fragment"])
+    def test_varlen_charge2_pseudo_peak_decoder_wiring(
         self,
+        geometry,
         tiny_model_kwargs,
         mock_trainer,
         create_test_batch,
@@ -746,7 +772,7 @@ class TestEndToEnd:
                 "n_head": 4,
                 "dim_feedforward": 64,
                 "varlen": True,
-                "cross_attn_geometry_mode": "multislope",
+                "cross_attn_geometry_mode": geometry,
                 "encoder_use_precursor_pseudo_peak": True,
                 "encoder_pseudo_peak_charge2": True,
             }

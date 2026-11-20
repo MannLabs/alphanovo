@@ -35,6 +35,19 @@ def test_encode_inputs(alphanovo_model: AlphaNovo):
     assert encoder_mz.shape == (batch_size, n_peaks + 1)
 
 
+@pytest.mark.parametrize("geometry", ["multislope", "fragment"])
+def test_encoder_uses_complementary_queries_in_fragment_geometry(tiny_model_kwargs, geometry):
+    model = AlphaNovo(**{**tiny_model_kwargs, "n_head": 4, "cross_attn_geometry_mode": geometry}).eval()
+    spectra = torch.tensor([[[100.0, 0.9], [180.0, 0.5], [250.0, 0.2]]])
+    precursors = torch.tensor([[400.0, 2.0, 201.0]])
+    changed = torch.tensor([[500.0, 2.0, 251.0]])
+    encoded = model.encoder(spectra, precursors=precursors).last_hidden_state
+    shifted = model.encoder(spectra, precursors=changed).last_hidden_state
+    assert torch.equal(encoded, shifted) == (geometry == "multislope")
+    for decoder in model.decoders.values():
+        assert (decoder.mass_basis is model.encoder.mass_basis) == (geometry == "fragment")
+
+
 def test_encode_inputs_with_encoder_precursor_pseudo_peak(tiny_model_kwargs: dict) -> None:
     """encode_inputs should thread precursors into the encoder pseudo-peak path."""
     model = AlphaNovo(**{**tiny_model_kwargs, "encoder_use_precursor_pseudo_peak": True})

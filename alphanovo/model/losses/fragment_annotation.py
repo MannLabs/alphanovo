@@ -29,6 +29,7 @@ from alphanovo.model.rope import (
     aggregate_grouped_head_scores,
     apply_multislope_cross_attn_rope,
     apply_rope_split,
+    fragment_query_rotations,
     negate_rope,
 )
 from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
@@ -69,6 +70,7 @@ class FragmentRetrievalInputs:
     cls_idx: int
     eos_idx: int
     decode_direction: DecodeDirection = "n_to_c"
+    precursor_mass: Tensor | None = None
 
 
 def _map_fragment_types(raw_labels: Tensor) -> Tensor:
@@ -541,12 +543,22 @@ class FragmentAnnotationHead(nn.Module):
         q = layer.cross_q(q_input).view(cross_tgt.shape[0], cross_tgt.shape[1], layer.n_head, layer.head_dim)
         k = layer.cross_k(k_input).view(peak_memory.shape[0], peak_memory.shape[1], layer.n_head, layer.head_dim)
 
-        rope_q = retrieval_inputs.mass_basis(retrieval_inputs.step_mass)
-        rope_q_neg = negate_rope(rope_q)
+        if layer.cross_attn_geometry_mode == "fragment":
+            if retrieval_inputs.precursor_mass is None:
+                raise ValueError("Fragment retrieval requires neutral precursor masses.")
+            rope_q, rope_q_neg = fragment_query_rotations(
+                retrieval_inputs.step_mass,
+                retrieval_inputs.precursor_mass,
+                retrieval_inputs.decode_direction,
+                retrieval_inputs.mass_basis,
+            )
+        else:
+            rope_q = retrieval_inputs.mass_basis(retrieval_inputs.step_mass)
+            rope_q_neg = negate_rope(rope_q)
         rope_k = retrieval_inputs.mass_basis(peak_mz)
         if layer.cross_attn_geometry_mode == "parity":
             return apply_rope_split(q, k, rope_q, rope_q_neg, rope_k_pos=rope_k)
-        if layer.cross_attn_geometry_mode == "multislope":
+        if layer.cross_attn_geometry_mode in {"multislope", "fragment"}:
             rope_k_charge2 = retrieval_inputs.mass_basis(2.0 * peak_mz)
             head_group_ids = cast("Tensor", layer.cross_attn_head_group_ids)
             return apply_multislope_cross_attn_rope(
