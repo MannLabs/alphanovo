@@ -1,0 +1,212 @@
+"""Shared bar drawing and digest grouping for benchmark composites."""
+
+from collections.abc import Mapping, Sequence
+from typing import NamedTuple
+
+import numpy as np
+import pandas as pd
+from matplotlib.axes import Axes
+
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.defaults import plot_settings
+from experiments.benchmark.curve_products import pooled_regime_key
+
+NON_TRYPTIC = "Non-tryptic"
+POOLED_REGIME = pooled_regime_key(NON_TRYPTIC)
+
+
+class RegimeColumn(NamedTuple):
+    """Digest regime and reference species represented by one benchmark column."""
+
+    regime: str
+    species: tuple[str, ...]
+
+    @property
+    def pooled(self) -> bool:
+        """Whether the bars use the pooled non-tryptic bootstrap."""
+        return self.regime == NON_TRYPTIC
+
+    @property
+    def title(self) -> str:
+        """Regime heading used in the figure and its unfiltered bar statistics."""
+        return "Tryptic, phospho-enriched" if self.regime == "Phospho-rich" else self.regime
+
+
+def italic(text: str) -> str:
+    """Format a species label in mathtext italics.
+
+    Parameters
+    ----------
+    text : str
+        Single-line species label.
+
+    Returns
+    -------
+    str
+        Italic mathtext with spaces preserved.
+    """
+    return "$\\mathit{" + text.replace(" ", r"\ ") + "}$"
+
+
+def _require_columns(frame: pd.DataFrame, required: set[str], frame_name: str) -> None:
+    missing = sorted(required.difference(frame.columns))
+    if missing:
+        raise ValueError(f"{frame_name} is missing required columns: {', '.join(missing)}")
+
+
+def intervals_from(frame: pd.DataFrame, dataset: str, metric: str) -> dict[tuple[str, str], tuple[float, float, float]]:
+    """Index bootstrap estimates for one dataset and metric.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Direct bootstrap summary.
+    dataset : str
+        Benchmark dataset.
+    metric : str
+        Metric in the bootstrap summary.
+
+    Returns
+    -------
+    dict
+        Point and interval endpoints keyed by species and model. Endpoints
+        may be missing for a finite point estimate.
+    """
+    _require_columns(
+        frame,
+        {"dataset", "species", "model", "metric", "point", "ci_low", "ci_high"},
+        "Direct bootstrap frame",
+    )
+    rows = frame[frame["dataset"].eq(dataset) & frame["metric"].eq(metric)]
+    intervals: dict[tuple[str, str], tuple[float, float, float]] = {}
+    for row in rows[["species", "model", "point", "ci_low", "ci_high"]].itertuples(index=False):
+        point, low, high = float(row.point), float(row.ci_low), float(row.ci_high)
+        if np.isfinite(low) != np.isfinite(high) or (np.isfinite(low) and not 0 <= low <= high <= 1):
+            raise ValueError(f"invalid bootstrap endpoints for {row.species}/{row.model}")
+        if np.isfinite(point):
+            intervals[(str(row.species), str(row.model))] = (point, low, high)
+    return intervals
+
+
+def _digest_series(digest: pd.DataFrame, species: str, kind: str) -> dict[str, float]:
+    rows = digest[digest["species"].eq(species) & digest["kind"].eq(kind)]
+    return {str(label): float(fraction) for label, fraction in zip(rows["label"], rows["fraction"], strict=True)}
+
+
+def regime_of(digest: pd.DataFrame, species: str) -> str:
+    """Classify one species as phospho, non-tryptic, or tryptic.
+
+    Parameters
+    ----------
+    digest : pandas.DataFrame
+        Per-species PTM and C-terminal digest profile.
+    species : str
+        Normalized species name to classify.
+
+    Returns
+    -------
+    str
+        Acquisition regime label.
+    """
+    cterm = _digest_series(digest, species, "cterm")
+    ptm = _digest_series(digest, species, "ptm")
+    if ptm.get("Phospho", 0.0) >= 0.5:
+        return "phospho"
+    if cterm.get("K", 0.0) + cterm.get("R", 0.0) < 0.5:
+        return "non-tryptic"
+    return "tryptic"
+
+
+def regime_columns(digest: pd.DataFrame, species_order: Sequence[str]) -> tuple[RegimeColumn, ...]:
+    """Group reference species by digest regime in figure column order.
+
+    Parameters
+    ----------
+    digest : pandas.DataFrame
+        Digest profile used to classify each species.
+    species_order : sequence of str
+        Order of species within each regime.
+
+    Returns
+    -------
+    tuple
+        Regime names and member species in non-tryptic, phospho-rich and tryptic order.
+    """
+    labels = {"non-tryptic": NON_TRYPTIC, "phospho": "Phospho-rich", "tryptic": "Tryptic"}
+    groups: dict[str, list[str]] = {label: [] for label in labels.values()}
+    for species in species_order:
+        groups[labels[regime_of(digest, species)]].append(species)
+    return tuple(RegimeColumn(label, tuple(members)) for label, members in groups.items() if members)
+
+
+def regime_bar_panel(ax: Axes, models: Sequence[str], resolved: Mapping[str, tuple[float, float, float]]) -> None:
+    """Draw the model estimates and bootstrap intervals for one digest regime.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes for the bars.
+    models : sequence of str
+        Models in plotting order.
+    resolved : mapping
+        Point estimate, lower bound and upper bound for each model.
+    """
+    lows: list[float] = []
+    highs: list[float] = []
+    for position, model in enumerate(models):
+        point, low, high = resolved[model]
+        if not np.isfinite([low, high]).all():
+            ax.text(
+                position,
+                0.78,
+                "CI N/A",
+                ha="center",
+                va="top",
+                rotation=90,
+                rotation_mode="anchor",
+                fontsize=plot_settings.font_sizes["small"],
+            )
+        ax.bar(
+            position,
+            point,
+            bottom=0,
+            color=BASELINE_COLORS[model],
+            width=0.7,
+            zorder=2,
+        )
+        # Move labels inside the bar when the upper cap is near the ceiling.
+        outside = (high if np.isfinite(high) else point) + 0.03
+        flip = outside > 0.99
+        ax.text(
+            position,
+            point - 0.03 if flip else outside,
+            f"{point:.2f}".lstrip("0") or "0",
+            ha="center",
+            va="top" if flip else "bottom",
+            fontsize=plot_settings.font_sizes["small"],
+            color="white" if flip else "#2e3440",
+            rotation=90,
+            zorder=4,
+        )
+        lows.append(low)
+        highs.append(high)
+
+    if lows:
+        midpoint = (np.asarray(lows) + np.asarray(highs)) / 2
+        errors = (np.asarray(highs) - np.asarray(lows)) / 2
+        ax.errorbar(
+            range(len(models)),
+            midpoint,
+            yerr=errors,
+            fmt="none",
+            ecolor="#2e3440",
+            # The project line scale, not a hardcoded 0.7: at 0.7 the whiskers were four
+            # times the weight of every line in the curve atlas beside them.
+            elinewidth=plot_settings.linewidths["medium"],
+            capsize=2,
+            capthick=plot_settings.linewidths["medium"],
+            zorder=3,
+        )
+    ax.set_ylim(0, 1)
+    ax.set_xlim(-0.5, len(models) - 0.5)
+    ax.grid(axis="y", alpha=0.2, zorder=0)

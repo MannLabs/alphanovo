@@ -35,8 +35,7 @@ beams all wait for its longest peptide.
 
 
 class DeNovoDataModule(pl.LightningDataModule):
-    """
-    Data loader to prepare MS/MS spectra for a Casanovo predictor.
+    """Prepare MS/MS data loaders for AlphaNovo training, evaluation, and prediction.
 
     Parameters
     ----------

@@ -80,6 +80,19 @@ def pytest_collection_modifyitems(config, items) -> None:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
 
 
+@pytest.fixture(autouse=True)
+def close_matplotlib_figures():
+    """Close figures left open after a test, including failed tests.
+
+    Use pyplot only if the test has already imported it. Tests may still
+    close figures earlier to limit memory use during the test.
+    """
+    yield
+    pyplot = sys.modules.get("matplotlib.pyplot")
+    if pyplot is not None:
+        pyplot.close("all")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def set_random_seeds():
     """
@@ -96,7 +109,7 @@ def set_random_seeds():
     ensuring consistent behavior across test runs.
 
     For full multi-GPU reproducibility, also set these environment variables
-    before running tests (done in tests/test.sh):
+    before running tests (done in tests/run_cluster.py):
     - CUBLAS_WORKSPACE_CONFIG=:4096:8
     - PYTHONHASHSEED=42
     """
@@ -499,11 +512,9 @@ def load_test_predictions_torch():
 
 @pytest.fixture(scope="session")
 def test_data(alphabet):
-    """Set up test environment with paths to test data.
+    """Load shared peptide tokens and spectra once per test session.
 
-    Session-scoped: the encoded tokens and loaded spectra are reference values that
-    no consumer mutates, and rebuilding them per test re-ran four ``np.load`` calls
-    and a redundant ``Alphabet()`` construction across ~35 invocations.
+    Consumers must treat these reference values as read-only.
     """
     dataset_path = here() / "tests/test_data/"
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
@@ -573,17 +584,6 @@ def peptides_with_confidence_single():
     """Single peptide pair with confidence for mass-based metrics."""
     return [
         (("PEPTIDE", "PEPTIDE"), 0.9),
-    ]
-
-
-@pytest.fixture(scope="session")
-def peptides_with_confidence_masses(batch_converter, equivalent_peptides_masses):
-    """Peptide pairs with confidence and mass equivalences."""
-    _, different = batch_converter({"sequence": ["QRSVVWY"], "mods": [""], "mod_sites": [""]})
-    return [
-        (equivalent_peptides_masses[0], 0.8),
-        (equivalent_peptides_masses[1], 0.7),
-        ((equivalent_peptides_masses[0][0], different), 0.2),
     ]
 
 
@@ -723,28 +723,27 @@ def batch_converter(alphabet):
 
 
 @pytest.fixture(scope="session")
+def encode_peptides(batch_converter):
+    """Encode unmodified peptide fixtures with the production batch converter."""
+
+    def encode(peptides):
+        _, tokens = batch_converter(
+            {"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)}
+        )
+        return tokens
+
+    return encode
+
+
+@pytest.fixture(scope="session")
 def _spectra_dataset_cache() -> dict[tuple[int, bool], InMemoryDataset]:
-    """Session cache of the HDF-backed datasets used to build test batches.
-
-    Constructing an ``InMemoryDataset`` re-reads ``Homo_sapiens.hdf`` and opens it
-    twice more for column discovery; ``create_test_batch`` has enough callers that
-    the read, not the model forward, dominated their setup cost on GPFS. Only
-    ``n_peaks`` and ``enable_peak_features`` change the resulting spectra, so the
-    dataset is keyed on those two values.
-
-    Sharing one instance is safe because the dataset is read-only: ``__getitem__``
-    slices the frame and ``_build_item`` allocates a fresh item dict per call, so no
-    test can observe another test's mutations through it.
-    """
+    """Cache read-only HDF datasets by ``(n_peaks, enable_peak_features)`` across tests."""
     return {}
 
 
 @pytest.fixture
 def create_test_batch(alphabet, _spectra_dataset_cache):
-    """Create a test batch for AlphaNovo models using real data from HDF files.
-
-    Loads actual spectra and sequences from tests/test_data/Homo_sapiens.hdf
-    instead of generating random data.
+    """Build model batches from ``tests/test_data/Homo_sapiens.hdf``.
 
     Parameters
     ----------
@@ -760,17 +759,8 @@ def create_test_batch(alphabet, _spectra_dataset_cache):
 
     Notes
     -----
-    This fixture uses a closure pattern: the outer fixture receives `alphabet` via
-    pytest's dependency injection, and the inner function captures it in its closure.
-    This allows:
-    1. The fixture to receive dependencies (alphabet) from pytest's fixture system
-    2. Tests to call the returned function with parameters (batch_size, n_peaks)
-    3. The inner function to access `alphabet` without it being passed as a parameter
-    Without this nesting, we couldn't both inject dependencies AND allow test
-    parameterization, since pytest fixtures can't accept parameters from test functions.
-
-    The dataset is cached across the session but the returned batch is rebuilt on
-    every call, because consumers mutate it (for example assigning ``gt_tokens``).
+    Read-only datasets are cached across the session. Every call builds fresh
+    items and a new batch so consumers can mutate their inputs independently.
     """
 
     def _create_test_batch(batch_size=2, n_peaks=100, *, enable_peak_features=False) -> BatchDict:
@@ -789,7 +779,7 @@ def create_test_batch(alphabet, _spectra_dataset_cache):
         Returns
         -------
         BatchDict
-            A dictionary containing spectra, precursors, gt_tokens, and spec_idx.
+            Collated spectra, precursors, token targets, and chemical references.
         """
         key = (n_peaks, enable_peak_features)
         dataset = _spectra_dataset_cache.get(key)

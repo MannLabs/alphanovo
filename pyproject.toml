@@ -31,6 +31,7 @@ dependencies = [
     "submitit",
     "joblib",
     "jiwer",
+    "rapidfuzz",
     "pyteomics>=4.7.5",
     "psutil",
     "pyarrow",
@@ -81,7 +82,8 @@ plasma = [
 ]
 
 # Use only alphapepttools' lightweight figure/color modules in this project.
-# The overridden metadata keeps analysis-only dependencies such as anndata and scanpy out of the environment.
+# The overridden metadata keeps its single-cell analysis stack (scanpy, mudata, bpca ...) out of the
+# environment; the retained figures use only its lightweight plotting modules.
 [[tool.uv.dependency-metadata]]
 name = "alphapepttools"
 version = "0.2.1.dev0"
@@ -151,13 +153,19 @@ ignore = [
     "TRY003", # Avoid specifying long messages outside the exception class
     "ANN002", # Missing type annotation for `*args`
     "ANN003", # Missing type annotation for `**kwargs
-    "FA102", # Missing `from __future__ import annotations
     "EM101", # Exception must not use a string literal, assign to variable first
     "D104", # Missing docstring in public package
     "ANN204", # Missing return type annotation for special method `__init__`
     "D401", # First line of docstring should be in imperative mood
     "B023", # Function definition does not bind loop variable
-    "PD901", # Avoid using the generic variable name `df` for DataFrames"
+
+    # Surfaced by newer ruff releases under select=["ALL"]; the pinned pre-commit ruff never
+    # enforced them, so the repo has never been clean against them.
+    "RUF059", # TODO fix: unused-unpacked-variable
+    "PLC0207", # TODO fix: missing-maxsplit-arg
+    "RUF043", # TODO fix: pytest-raises-ambiguous-pattern
+    "PLW0108", # TODO fix: unnecessary-lambda
+    "FURB110", # TODO fix: if-exp-instead-of-or-operator
     "TC003", # Move standard library import into a type-checking block
     "SIM108",  # Use ternary operator instead of if/else
 ]
@@ -200,7 +208,7 @@ invalid-argument-type = "ignore"
 testpaths = ["./tests/", "./alphanovo/"]
 python_files = ["test_*.py"]
 # No parallelism here: every xdist worker re-imports the whole model stack, which would
-# slow down focused runs (`uv run pytest <file>`). The bulk lanes (Makefile, CI, test.sh)
+# slow down focused runs (`uv run pytest <file>`). The bulk lanes (Makefile, CI)
 # pass the xdist flags explicitly.
 # Do not add `--doctest-modules`: xdoctest unregisters the built-in doctest plugin.
 addopts = ["--xdoctest-modules"]

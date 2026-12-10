@@ -2,7 +2,11 @@
 
 import csv
 
+import numpy as np
 import pytest
+import torch
+from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.modification import MOD_MASS
 from pyprojroot import here
 from pyteomics.proforma import MassModification, ProForma, UnimodModification
 
@@ -11,9 +15,12 @@ from alphanovo.peptides import (
     modification_metadata,
     parse_modified_sequence,
     peptide_annotations,
+    reference_residue_masses,
 )
 from alphanovo.peptides.annotations import Modification
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
+from alphanovo.utils.mass_metrics import mass_match_counts
+from alphanovo.utils.metrics import MassAUC, MassPrecisionRecallBatched
 
 
 @pytest.mark.parametrize(
@@ -50,9 +57,10 @@ def test_reference_chemistry_accepts_rare_residues(sequence):
     ("sequence", "mods", "sites"),
     [("", "", ""), ("PEPXIDE", "", ""), ("MPEPXIDE", "Oxidation@M", "1")],
 )
-def test_annotations_reject_unresolved_backbones(sequence, mods, sites):
+@pytest.mark.parametrize("operation", [peptide_annotations, reference_residue_masses])
+def test_reference_chemistry_rejects_unresolved_backbones(sequence, mods, sites, operation):
     with pytest.raises(ValueError, match="Unresolved reference residue sequence"):
-        peptide_annotations(sequence, mods, sites)
+        operation(sequence, mods, sites)
 
 
 # Fixed UniMod monoisotopic deltas, independent of AlphaBase's runtime catalogue.
@@ -206,3 +214,77 @@ def test_observed_unimod_residue_and_terminal_placement(label, name, site):
     assert sequence == "CPEP"
     assert mods == [name]
     assert sites == [site]
+
+
+def test_chemical_denominators_include_abstentions_and_unresolved_predictions():
+    truth = [[100.0, 110.0]] * 3
+    preds = [[100.0, 110.0], [], [float("nan"), 110.0]]
+    counts = mass_match_counts(truth, preds)
+    assert counts["aa_target"].tolist() == [2, 2, 2]
+    assert counts["aa_predicted"].tolist() == [2, 0, 2]
+    assert counts["aa_matched"].tolist() == [2, 0, 0]
+    assert counts["pep_target"].tolist() == [1, 1, 1]
+    assert counts["pep_emitted"].tolist() == [1, 0, 1]
+    assert counts["pep_matched"].tolist() == [1, 0, 0]
+
+
+def test_mass_auc_with_no_emissions(alphabet):
+    assert MassAUC(alphabet).compute_masses([[], []], [[100.0], [100.0]], torch.ones(2)) == 0.0
+
+
+def test_acetylated_token_metrics_count_residues_with_abstention(alphabet, test_data):
+    sequence = test_data["vhkphk"]["sequence"]
+    acetylated = torch.tensor(alphabet.encode(sequence, "Acetyl@Any_N-term", "0"))
+    abstention = torch.tensor([], dtype=torch.long)
+    pred = alphabet.pad_to_length([acetylated, abstention], 30)
+    other = test_data["rpisadsaimnpask"]
+    truth = alphabet.pad_to_length([acetylated, other["expected_tokens"]], 30)
+    masses = alphabet.get_residue_masses(pred)
+    unmodified = alphabet.get_residue_masses(test_data["vhkphk"]["expected_tokens"].unsqueeze(0))[0]
+    assert len(masses[0]) == len(sequence)
+    assert masses[0][0] == pytest.approx(unmodified[0] + MOD_MASS["Acetyl@Any_N-term"])
+    assert masses[0][1:] == unmodified[1:]
+    assert masses[1] == []
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update(pred, truth)
+    result = metric.compute()
+    assert metric.n_pred_aa == len(sequence)
+    assert metric.n_targ_aa == len(sequence) + len(other["sequence"])
+    assert metric.n_pred_pep == 1
+    assert metric.n_targ_pep == 2
+    expected = {
+        "aa_prec": 1.0,
+        "aa_recall": len(sequence) / (len(sequence) + len(other["sequence"])),
+        "pep_precision": 1.0,
+        "pep_recall": 0.5,
+    }
+    assert {key: float(value) for key, value in result.items()} == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "split", ["Carbamidomethyl@C;Ammonia-loss@C^Any_N-term", "Carboxymethyl@C;Dehydrated@C^Any_N-term"]
+)
+def test_established_incremental_cyclization_routes_match_combined_product(split):
+    sequence = "CHEGGQSYK"
+    masses = reference_residue_masses(sequence, split, "1;1")
+    combined = reference_residue_masses(sequence, "Pyro-carbamidomethyl@C^Any_N-term", "1")
+    np.testing.assert_allclose(masses, combined, rtol=0, atol=1e-12)
+    assert masses[0] == pytest.approx(143.00409957912, abs=1e-12)
+
+
+def test_numeric_mass_deltas_do_not_modify_global_registry():
+    names = set(MOD_MASS)
+    actual = reference_residue_masses("MPEPTIDE", "MassShift:+1.125@Any_N-term;MassShift:-2.5@M", "0;1")
+    expected = np.asarray(calc_AA_masses("MPEPTIDE"), dtype=np.float64).copy()
+    expected[0] += 1.125 - 2.5
+    np.testing.assert_array_equal(actual, expected)
+    assert set(MOD_MASS) == names
+
+
+@pytest.mark.parametrize(("residue", "mass"), [("U", 150.953635585), ("O", 237.147726925)])
+def test_reference_residues_remain_independent_of_model_vocabulary(alphabet, residue, mass):
+    sequence = f"A{residue}A"
+    assert reference_residue_masses(sequence) == pytest.approx([71.037113805, mass, 71.037113805], abs=1e-6)
+    assert residue not in alphabet.tok_to_idx
+    with pytest.raises(UnsupportedPeptideEncodingError, match="vocabulary"):
+        alphabet.encode(sequence, "", "")

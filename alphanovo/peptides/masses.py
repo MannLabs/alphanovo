@@ -1,0 +1,48 @@
+"""Chemical reference masses independent of any model vocabulary."""
+
+import numpy as np
+from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.modification import calc_modification_mass
+from alphabase.peptide.mass_calc import calc_diff_modification_mass
+
+from alphanovo.peptides.annotations import _parse_mass_delta, peptide_annotations
+
+
+def reference_residue_masses(sequence: str, mods: str = "", sites: str = "") -> np.ndarray:
+    """Calculate float64 residue masses, adding every supplied delta at its site.
+
+    Parameters
+    ----------
+    sequence : str
+        Unmodified residue sequence.
+    mods : str
+        Semicolon-separated modification names in AlphaBase format.
+    sites : str
+        Semicolon-separated matching sites: 0 for N-terminal, -1 for C-terminal,
+        and one-based residue positions.
+
+    Returns
+    -------
+    numpy.ndarray
+        One float64 mass per residue. Terminal deltas are folded into the
+        adjacent residue by AlphaBase. The global modification registry is unchanged.
+
+    Raises
+    ------
+    ValueError
+        If residues, annotation chemistry, or sites cannot be resolved.
+    """
+    annotations = peptide_annotations(sequence, mods, sites)
+    names, name_sites, mass_deltas, mass_delta_sites = [], [], [], []
+    for name, site in annotations:
+        mass_delta = _parse_mass_delta(name)
+        if mass_delta is None:
+            names.append(name)
+            name_sites.append(site)
+        else:
+            mass_deltas.append(mass_delta)
+            mass_delta_sites.append(site)
+    masses = np.asarray(calc_AA_masses(sequence), dtype=np.float64)
+    masses = masses + calc_modification_mass(len(sequence), names, name_sites)
+    masses += calc_diff_modification_mass(len(sequence), mass_deltas, mass_delta_sites)
+    return masses

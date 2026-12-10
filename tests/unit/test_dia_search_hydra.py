@@ -44,6 +44,8 @@ def cross_species_config(hydra_config, tmp_path: Path):
             overrides=[
                 "dia_search/dataset=cross_species",
                 "cross_species.species=E_coli",
+                f"cross_species.raw_files.E_coli={tmp_path / 'E_coli.raw'}",
+                "tools.diann_exe=/tools/diann",
                 f"paths.output_dir={tmp_path / 'out'}",
                 *overrides,
             ],
@@ -238,6 +240,12 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
             "dia_search/dataset=lab_cohort_tryptic",
             f"paths.output_dir={tmp_path / 'out'}",
             "diann.use_quant=true",
+            "paths.dia_files=[a.raw,b.raw]",
+            "paths.dia_name=cohort",
+            "paths.reference_fastas=[reference.fasta]",
+            "paths.predictions=[predictions.csv]",
+            "tools.diann_exe=/tools/diann",
+            "tools.dotnet_root=/tools/dotnet",
             "speclib.reference_forms=null",
         ],
     )

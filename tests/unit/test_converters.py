@@ -180,7 +180,7 @@ def label_source(request, tmp_path, monkeypatch):
     return write_source
 
 
-@pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), ConversionMode.SPECTRA_ONLY])
+@pytest.mark.parametrize("mode", [pytest.param(None, id="default-labeled"), *ConversionMode])
 def test_conversion_label_modes(label_source, valid_labels, tmp_path, alphabet, mode):
     converter, path = label_source(valid_labels)
     expected_ids = list(range(10, 10 + len(valid_labels)))
@@ -337,14 +337,15 @@ def test_reference_labels_arrow_roundtrip(label_source, valid_labels, tmp_path):
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize("mode", list(ConversionMode))
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
 def test_mgf_export_label_modes(label_source, valid_labels, tmp_path, mode):
     converter, source = label_source(valid_labels)
     converter.process_single_file(source, tmp_path)
     library = SpecLibFlat()
     library.load_hdf(str(source.with_suffix(".hdf")))
     output = tmp_path / "export.mgf"
-    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, mode=mode)
+    options = {} if mode is None else {"mode": mode}
+    convert_speclib_to_mgf(source.with_suffix(".hdf"), output, **options)
     assert "SOURCE_SPECTRUM_ID=" not in output.read_text()
     spectra = _parse_mgf_content(output)
     assert len(spectra) == len(library.precursor_df)
@@ -492,15 +493,8 @@ def test_mgf_export_folder_finishes_all_files(tmp_path):
 
 
 @pytest.mark.parametrize("label_source", [(MGFParser, "mgf")], indirect=True, ids=["mgf"])
-@pytest.mark.parametrize(
-    ("folder", "mode"),
-    [
-        (False, None),
-        (False, ConversionMode.SPECTRA_ONLY),
-        (True, ConversionMode.LABELED),
-        (True, ConversionMode.SPECTRA_ONLY),
-    ],
-)
+@pytest.mark.parametrize("folder", [False, True], ids=["file", "folder"])
+@pytest.mark.parametrize("mode", [None, *ConversionMode], ids=["default", "spectra-only", "labeled"])
 def test_mgf_export_cli_modes(label_source, tmp_path, folder, mode):
     converter, source = label_source(["PEPTIDE", "M[+1.125]PEP"])
     converter.process_single_file(source, tmp_path)
@@ -1072,15 +1066,15 @@ class TestMzMLParser:
         assert info["ms_level"] == 2
 
     @pytest.mark.parametrize(
-        ("measured_mz", "charge", "expected_mz", "source"),
+        ("measured_mz", "charge", "expected_mz"),
         [
-            (499.5, 3, 499.5, "selected_ion"),
-            (None, None, 500.0, "isolation_target"),
-            (0, 0, 500.0, "isolation_target"),
+            (499.5, 3, 499.5),
+            (None, None, 500.0),
+            (0, 0, 500.0),
         ],
     )
     def test_acquisition_precursors_survive_conversion(
-        self, tmp_path, monkeypatch, caplog, measured_mz, charge, expected_mz, source
+        self, tmp_path, monkeypatch, caplog, measured_mz, charge, expected_mz
     ):
         spectrum = _mzml_spectrum(include_peaks=True)
         ion = spectrum["precursorList"]["precursor"]["selectedIonList"]["selectedIon"]
@@ -1102,14 +1096,12 @@ class TestMzMLParser:
         library.load_hdf(str(tmp_path / "acquired.hdf"))
         precursor = library.precursor_df.iloc[0]
         assert precursor.precursor_mz_observed == expected_mz
-        assert "precursor_mz" not in library.precursor_df
+        assert set(library.precursor_df.filter(regex="^precursor_mz").columns) == {"precursor_mz_observed"}
         if charge is None:
             assert np.isnan(precursor.charge)
         else:
             assert precursor.charge == charge
-        assert precursor.precursor_mz_source == source
-        assert f"{int(source == 'isolation_target')} spectra use the instrument isolation target" in caplog.text
-        assert f"{int(charge is None or charge == 0)} have unknown acquisition charge" in caplog.text
+        assert f"{int(charge is None or charge == 0)} spectra have unknown acquisition charge" in caplog.text
         assert library._fragment_df.mz.tolist() == spectrum["m/z array"]
 
     def test_extract_precursor_info_with_isolation_window(self):

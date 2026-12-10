@@ -1,6 +1,7 @@
 """Methods to evaluate peptide-spectrum predictions."""
 
-import pandas as pd
+import math
+
 import pytest
 import torch
 from alphabase.constants.atom import MASS_ISOTOPE
@@ -15,14 +16,12 @@ from torchmetrics.functional.text import edit_distance
 
 from alphanovo.model.evaluate import get_batchable_metrics
 from alphanovo.peptides.errors import UnsupportedPeptideEncodingError
-from alphanovo.runtime.mixins import InferenceMixin
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import (
     AminoAcidMetric,
     MassAUC,
     MassER,
     MassMatchesPrecursor,
-    MassPrecisionRecall,
     MassPrecisionRecallBatched,
     MassRecallAtFDR,
     PeptideJaccard,
@@ -38,6 +37,24 @@ METRIC_DEVICES = [
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
 ]
+
+
+@pytest.fixture
+def terminated_mass_inputs(alphabet):
+    residue = alphabet.tok_to_idx["A"]
+    tail = alphabet.tok_to_idx["G"]
+    predictions = torch.tensor([[residue, alphabet.eos_idx, tail], [alphabet.eos_idx, residue, tail]])
+    targets = torch.tensor([[residue, alphabet.eos_idx, alphabet.padding_idx]] * 2)
+    return predictions, targets
+
+
+def _legacy_precursor_errors(alphabet, peptide, mz, charge, isotopes):
+    # Scalar ppm calculation from MassMatchesPrecursor before vectorization:
+    # https://github.com/MannLabs/alphanovo/blob/1363b54f1e8ebddfaa384ed075c6fd23ca2ceb72/alphanovo/utils/metrics.py#L1369-L1429
+    if not peptide.numel():
+        return [math.inf] * len(isotopes)
+    theoretical = alphabet.get_sequence_mass(peptide, int(charge))
+    return [abs((theoretical - (mz - isotope * MASS_ISOTOPE / charge)) / mz * 10**6) for isotope in isotopes]
 
 
 @pytest.mark.parametrize(
@@ -614,16 +631,16 @@ def compute_mass_metrics(
     # Check if metric is batchable and handle accordingly
     if not metric.is_batchable:
         return metric.compute_unbatched(
-            truth,
-            pred,
+            preds=pred,
+            targets=truth,
             prec_mz=precursor_mzs,
             prec_charge=precursor_charges,
             conf=confidences,
         )
     # Use update/compute pattern for batchable metrics
     metric.update(
-        truth,
-        pred,
+        preds=pred,
+        targets=truth,
         prec_mz=precursor_mzs,
         prec_charge=precursor_charges,
         conf=confidences,
@@ -702,102 +719,93 @@ class TestMassAUC:
         assert auc_score == pytest.approx(0.2, abs=1e-4)
 
     def test_mass_auc_all_missing_scores(self, request) -> None:
-        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
-        missing_scores = torch.full_like(confidences, float("nan"))
+        truth, pred, confidences, *_ = prepare_mass_peptides("peptides_with_confidence", request)
+        confidence = torch.full_like(confidences, torch.nan)
 
-        assert compute_mass_metrics(truth, pred, MassAUC, confidences=missing_scores) == 0.0
+        score = MassAUC(alphabet).compute_unbatched(pred, truth, conf=confidence)
 
-    def test_curve_requires_labeled_residues(self) -> None:
-        empty = torch.full((3, 1), alphabet.padding_idx)
-        with pytest.raises(ZeroDivisionError, match="target amino acids"):
-            MassAUC(alphabet).calc_auc(empty, empty, torch.ones(3))
-
-    def test_missing_confidences_cannot_broadcast(self) -> None:
-        tokens = torch.tensor([[4], [5], [6]])
-        with pytest.raises(IndexError, match="confidence scores"):
-            MassAUC(alphabet).calc_auc(tokens, tokens, torch.ones(1))
-
-    def test_extra_scores_contribute_thresholds(self) -> None:
-        tokens = torch.tensor([[4], [5], [6]])
-        scores = torch.tensor([0.1, 0.4, 0.2, 0.6])
-        metric = MassAUC(alphabet)
-        recall, precision = metric._get_pr_curve(tokens, tokens, scores, N=4)
-        assert recall == [1.0, 2 / 3, 1 / 3, 0.0, 0.0]
-        assert precision == [1.0] * 5
-
-    def test_unknown_prediction_token_precedes_empty_target_denominator(self) -> None:
-        targets = torch.full((3, 1), alphabet.padding_idx)
-        predictions = torch.tensor([[4], [5], [alphabet.vocab_size]])
-        with pytest.raises(KeyError):
-            MassAUC(alphabet).calc_auc(targets, predictions, torch.tensor([0.8, 0.9, float("nan")]))
+        assert score == 0.0
 
     @pytest.mark.parametrize("dtype", [torch.float64, torch.bfloat16])
-    def test_curve_matches_independent_thresholds(self, dtype) -> None:
-        pad = alphabet.padding_idx
-        predictions = torch.tensor([[4, 5], [5, 4], [4, 5], [pad, pad], [4, 4], [pad, pad]])
-        targets = torch.tensor([[4, 5], [4, 5], [5, 4], [4, 5], [4, 4], [pad, pad]])
-        scores = torch.tensor([0.5, 0.5, 0.0, float("inf"), float("nan"), float("-inf")], dtype=dtype)
-        metric = MassAUC(alphabet)
-        recall, precision = metric._get_pr_curve(targets, predictions, scores, N=5)
-        # The duplicated median cutoff includes both tied predictions. Empty predictions
-        # contribute to the recall denominator and do not enter the precision denominator.
-        thresholds = [-float("inf"), 0.0, 0.5, 0.5, float("inf"), float("inf")]
-        for r, p, threshold in zip(recall, precision, thresholds, strict=True):
-            _, _, expected_r, expected_p = metric._compute_precision_recall(
-                targets, predictions, scores.double(), threshold
-            )
-            assert (r, p) == (expected_r, expected_p)
+    def test_mass_auc_accepts_low_precision_scores(self, request, dtype) -> None:
+        truth, pred, confidences, *_ = prepare_mass_peptides("peptides_with_confidence", request)
+        scores = confidences.to(dtype)
+
+        score = MassAUC(alphabet).compute_unbatched(pred, truth, conf=scores)
+
+        assert score == MassAUC(alphabet).compute_unbatched(pred, truth, conf=scores.double())
 
 
-class TestMassPrecisionRecall:
-    """Tests for MassPrecisionRecall metric."""
-
-    @pytest.mark.parametrize(
-        ("data_fixture", "threshold"),
+def test_mask_emission_is_filtered_without_changing_model_masses() -> None:
+    residue = alphabet.tok_to_idx["A"]
+    targets = torch.tensor([[residue, alphabet.eos_idx]] * 3)
+    predictions = torch.tensor(
         [
-            ("peptides_with_confidence", 0.5),
-            ("peptides_with_confidence_single", 0.8),
-            ("peptides_with_confidence_masses", 0.3),
-        ],
+            [residue, alphabet.eos_idx],
+            [alphabet.mask_idx, alphabet.eos_idx],
+            [alphabet.eos_idx, alphabet.padding_idx],
+        ]
     )
-    def test_mass_precision_recall(self, request, data_fixture, threshold) -> None:
-        truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
+    masses_before = alphabet.token_masses.clone()
+    expected = {"aa_prec": 1.0, "aa_recall": 1 / 3, "pep_recall": 1 / 3, "pep_precision": 1.0}
 
-        result = compute_mass_metrics(
-            truth,
-            pred,
-            MassPrecisionRecall,
-            confidences=confidences,
-            threshold=threshold,
-        )
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update(predictions[:1], targets[:1])
+    metric.update(predictions[1:], targets[1:])
+    result = metric.compute()
 
-        logger.info(f"Data: {data}")
-        logger.info(f"Precision/Recall result: {result}")
-
-        assert "aa_prec" in result
-        assert "aa_recall" in result
-        assert "pep_recall" in result
-        assert "pep_precision" in result
-
-        # All values should be between 0 and 1
-        for key, value in result.items():
-            assert 0.0 <= value <= 1.0, f"{key} value {value} not in [0,1]"
-
-
-class TestMassRecallAtFDR:
-    """Tests for MassRecallAtFDR metric."""
-
-    def test_mass_recall_at_fdr(self, request) -> None:
-        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
-
-        result = compute_mass_metrics(truth, pred, MassRecallAtFDR, confidences=confidences, fdr=0.05)
-
-        assert result["recall"] == pytest.approx(0.4, abs=1e-4)
-        assert result["threshold"] == pytest.approx(0.9, abs=1e-4)
+    for name, value in expected.items():
+        assert float(result[name]) == pytest.approx(value)
+    assert alphabet.idx_to_mass[alphabet.mask_idx] == 0.0
+    assert torch.equal(alphabet.token_masses, masses_before)
+    assert torch.isfinite(alphabet.token_masses).all()
 
 
 class TestMassMatchesPrecursor:
     """Tests for MassMatchesPrecursor metric."""
+
+    @pytest.mark.parametrize(
+        "device",
+        [
+            "cpu",
+            pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("batch_size", "width", "isotope_range"),
+        [(3, 2, (-1, 2)), (3, 0, (0, 1)), (0, 2, (0, 1)), (3, 2, (2, 1))],
+        ids=["mixed-precursors", "empty-sequences", "empty-batch", "empty-isotope-range"],
+    )
+    def test_batched_matches_scalar_reference(self, alphabet, device, batch_size, width, isotope_range):
+        tokens = torch.tensor([alphabet.encode(seq, "", "") for seq in ("AG", "CG", "GA")], device=device)
+        charges = torch.tensor([1.0, 2.5, 3.0], dtype=torch.float64)
+        mz = alphabet.calc_mass_batch_from_tokens(tokens, charges.to(device).long()).double().cpu()
+        mz[0] /= 1 + 49.9999999e-6  # Just inside the 50 ppm tolerance before rounding to float32.
+        mz[1] += MASS_ISOTOPE / charges[1]
+        mz[2] = math.nan
+        tokens, mz, charges = tokens[:batch_size, :width], mz[:batch_size], charges[:batch_size]
+
+        metric = MassMatchesPrecursor(alphabet, isotope_error_range=list(isotope_range))
+        matches, errors = metric.batched_matches_precursor(tokens, mz, charges)
+
+        isotopes = range(isotope_range[0], isotope_range[1] + 1)
+        reference = [
+            _legacy_precursor_errors(alphabet, peptide, measured.item(), charge.item(), isotopes)
+            for peptide, measured, charge in zip(tokens, mz, charges, strict=True)
+        ]
+        expected = torch.tensor(reference, dtype=torch.float64, device=device).reshape(batch_size, len(isotopes))
+        torch.testing.assert_close(matches, (expected < metric.match_tolerance).any(dim=1))
+        torch.testing.assert_close(errors, expected.to(torch.get_default_dtype()), rtol=0, atol=0, equal_nan=True)
+
+    def test_mass_matches_precursor_ignores_post_eos_residues(self, alphabet, terminated_mass_inputs) -> None:
+        predictions, targets = terminated_mass_inputs
+        precursor_mz = alphabet.get_sequence_mass(targets[0], charge=2)
+        metric = MassMatchesPrecursor(alphabet)
+
+        metric.update(predictions, targets, prec_mz=torch.full((2,), precursor_mz), prec_charge=torch.full((2,), 2))
+        result = metric.compute()
+        assert result["matches_truth"] == 1.0
+        assert result["matches_preds"] == 0.5
 
     @pytest.mark.parametrize(
         "data_fixture",
@@ -859,7 +867,9 @@ class TestMassMatchesPrecursor:
     @pytest.mark.parametrize(("mz", "charge"), [(0.0, 2), (450.0, 0)])
     def test_scalar_precursor_requires_nonzero_divisors(self, mz, charge) -> None:
         with pytest.raises(ZeroDivisionError):
-            MassMatchesPrecursor(alphabet).matches_precursor(torch.tensor([4]), mz, charge)
+            MassMatchesPrecursor(alphabet).batched_matches_precursor(
+                torch.tensor([[4]]), torch.tensor([mz]), torch.tensor([charge])
+            )
 
     @pytest.mark.parametrize("length", [0, 3, 100])
     @pytest.mark.parametrize(
@@ -906,7 +916,7 @@ class TestMassMetricsReset:
         "metric_class",
         [
             MassER,
-            MassPrecisionRecall,
+            MassPrecisionRecallBatched,
             MassMatchesPrecursor,
         ],
     )
@@ -929,27 +939,16 @@ class TestMassMetricsReset:
         # Create metric instance
         metric = metric_class(alphabet=alphabet)
 
-        # Check if metric is batchable and handle accordingly
-        if not metric.is_batchable:
-            # For non-batchable metrics, call compute directly
-            result1 = metric.compute_unbatched(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result2 = metric.compute_unbatched(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
-            result3 = metric.compute_unbatched(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-        else:
-            # For batchable metrics, use update/compute pattern
-            # First computation
-            metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result1 = metric.compute()
+        metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+        result1 = metric.compute()
 
-            # Reset and second computation
-            metric.reset()
-            metric.update(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
-            result2 = metric.compute()
+        metric.reset()
+        metric.update(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
+        result2 = metric.compute()
 
-            # Reset and repeat first computation
-            metric.reset()
-            metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result3 = metric.compute()
+        metric.reset()
+        metric.update(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+        result3 = metric.compute()
 
         logger.info(f"Metric class: {metric_class.__name__}")
         logger.info(f"Result 1: {result1}")
@@ -1053,102 +1052,27 @@ def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, batch_
         metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=None)
 
 
-def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, batch_converter):
-    """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
-    # Test cases with different confidence values
-    peptides = [test_peptide_base, test_peptide_different, "MASSIVE"]
-    confidences = [0.8, 0.3, 0.9]
+def test_mass_precision_recall_uses_correct_denominators(encode_peptides):
+    """Missing a target residue lowers recall while every predicted residue matches."""
+    truth = encode_peptides(["ACD"])
+    pred = encode_peptides(["AC"])
 
-    _, truth = batch_converter({"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)})
-    _, pred = batch_converter({"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)})
-    conf = torch.tensor(confidences)
+    result = compute_mass_metrics(truth, pred, MassPrecisionRecallBatched)
 
-    unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet)
-    batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet)
-
-    # Create dummy precursor information (not used by the metric but required by the API)
-    prec_mz = torch.zeros(len(peptides))
-    prec_charge = torch.ones(len(peptides), dtype=torch.int)
-
-    unbatched_result = unbatched_precision_recall.compute_unbatched(truth, pred, conf=conf)
-
-    batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
-    batched_result = batched_precision_recall.compute()
-
-    # Compare results
-    for key in unbatched_result:
-        assert torch.allclose(
-            torch.tensor(unbatched_result[key]),
-            torch.tensor(batched_result[key]),
-            rtol=1e-5,
-        ), f"Results differ for {key}: {unbatched_result[key]} vs {batched_result[key]}"
-
-    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match")
-
-    threshold = 0.5
-    unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet, threshold=threshold)
-    batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet, threshold=threshold)
-
-    unbatched_result = unbatched_precision_recall.compute_unbatched(truth, pred, conf=conf)
-
-    batched_precision_recall.reset()
-    batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
-    batched_result = batched_precision_recall.compute()
-
-    for key in unbatched_result:
-        assert torch.allclose(
-            torch.tensor(unbatched_result[key]),
-            torch.tensor(batched_result[key]),
-            rtol=1e-5,
-        ), f"Results differ for {key} with threshold: {unbatched_result[key]} vs {batched_result[key]}"
-
-    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
-
-
-def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_config):
-    controller = InferenceMixin()
-    # The table carries no isolation windows.
-    controller.config = hydra_config(config_name="inference", overrides=["inference.precursor_match_mode=ppm"])
-    controller.alphabet = alphabet
-    prefix = alphabet.encode("A" * 100, "", "")
-    target = [*prefix, *alphabet.encode("G", "", "")]
-    prediction = [*prefix, *alphabet.encode("W", "", "")]
-    table = pd.DataFrame(
-        {
-            "peptide_prediction": [prediction, target, target],
-            "truth": [target] * 3,
-            "uncalibrated_score": [0.9, 0.8, 0.7],
-            "prec_mz": [600.0] * 3,
-            "prec_charge": [2] * 3,
-        }
-    )
-    metrics = controller.compute_dataset_metrics(table)
-    assert metrics["test/mass_precision_recall_batched"]["pep_recall"].item() == torch.tensor(2 / 3).item()
-    assert metrics["test/mass_precision_recall"]["pep_recall"] == 1.0
-    assert metrics["test/mass_recall_at_fdr"]["recall"] == 1.0
+    assert float(result["aa_prec"]) == 1.0
+    assert float(result["aa_recall"]) == pytest.approx(2 / 3)
+    assert float(result["pep_recall"]) == 0.0
+    assert float(result["pep_precision"]) == 0.0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason="Requires at least 2 GPUs")
 class TestMultiGPUConsistency:
-    """Test that metrics return the same values when run on multiple GPUs.
+    """Compare single-device metrics with manually aggregated multi-GPU states.
 
-    These tests verify that distributed training works correctly by:
-    1. Running metrics on a single device
-    2. Splitting the batch across multiple devices and running metrics
-    3. Manually aggregating results from each device (simulating what
-       ``dist_reduce_fx`` does in PyTorch Lightning's distributed training)
-    4. Comparing the aggregated multi-GPU results with the single-GPU results
-       to ensure they match
-
-    The manual aggregation step is crucial because it tests that the metric's
-    ``dist_reduce_fx`` parameter (set to "sum" or "cat" depending on the metric)
-    correctly aggregates state variables across devices. Each test manually
-    performs the same aggregation that would happen automatically during
-    distributed training.
-
-    Notes
-    -----
-    These tests require at least 2 GPUs to run.
+    Split the batch across devices, combine states using each metric's
+    declared reduction, and compare with a single-device update.
+    These tests require at least two GPUs; separate DDP tests exercise
+    automatic synchronization.
     """
 
     def test_peptide_recovery_multigpu(self, request) -> None:
@@ -1541,6 +1465,39 @@ class TestMultiGPUConsistency:
         logger.info("MassPrecisionRecallBatched multi-GPU test passed")
 
 
+@pytest.mark.parametrize("input_shape", ["1d", "2d", "batches"])
+@pytest.mark.parametrize("max_len", [3, 7])
+def test_mass_auc_normalizes_tokens_without_truncating(input_shape, max_len):
+    predictions = [torch.tensor(alphabet.encode(sequence, "", "")) for sequence in ["PEPTIDE", "PEPMIDE", "PEPTLDE"]]
+    references = [torch.tensor(alphabet.encode("PEPTIDE", "", "")) for _ in predictions]
+    confidence = torch.tensor([0.9, 0.8, 0.7])
+    if input_shape == "1d":
+        preds, targets, confidence = predictions[1], references[1], confidence[1:2]
+    elif input_shape == "2d":
+        preds, targets = torch.stack(predictions), torch.stack(references)
+    else:
+        preds = [torch.stack(predictions[:2]), predictions[2].unsqueeze(0)]
+        targets = [torch.stack(references[:2]), references[2].unsqueeze(0)]
+    result = MassAUC(alphabet, max_len=max_len).compute_unbatched(preds, targets, conf=confidence)
+    # The third emission adds 1/3 recall as precision rises from 1/2 to 2/3.
+    expected_auc = 0.0 if input_shape == "1d" else 7 / 36
+    assert result == pytest.approx(expected_auc)
+
+
+def test_mass_precision_recall_ignores_post_eos_residues(alphabet, terminated_mass_inputs):
+    predictions, targets = terminated_mass_inputs
+    metric = MassPrecisionRecallBatched(alphabet)
+    metric.update(predictions, targets)
+    result = metric.compute()
+
+    assert {name: float(value) for name, value in result.items()} == {
+        "aa_prec": 1.0,
+        "aa_recall": 0.5,
+        "pep_precision": 1.0,
+        "pep_recall": 0.5,
+    }
+
+
 @pytest.mark.parametrize(
     ("matches", "scores", "fdr", "threshold", "recall"),
     [
@@ -1555,15 +1512,10 @@ class TestMultiGPUConsistency:
         ([False], [-0.2], 1, -0.2, 0),
     ],
 )
-def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet, batch_converter):
-    """Preserve mass matching and evaluate only inclusive score boundaries."""
-    labels = {"mods": [""] * len(matches), "mod_sites": [""] * len(matches)}
-    _, targets = batch_converter({"sequence": ["PEPTIDE"] * len(matches), **labels})
-    _, predictions = batch_converter({"sequence": ["PEPTIDE" if match else "AAAAAAA" for match in matches], **labels})
+def test_inclusive_cutoff(matches, scores, fdr, threshold, recall, alphabet):
+    """Evaluate only inclusive score boundaries."""
     metric = MassRecallAtFDR(alphabet, fdr=fdr)
-    peptide_matches = metric.get_peptide_matches(targets, predictions)
-    assert peptide_matches == matches
-    assert metric.find_recall_at_fdr(peptide_matches, scores) == pytest.approx((recall, threshold))
+    assert metric.find_recall_at_fdr(matches, scores) == pytest.approx((recall, threshold))
 
 
 def test_empty_population_has_no_cutoff(alphabet):

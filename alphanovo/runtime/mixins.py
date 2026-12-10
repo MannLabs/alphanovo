@@ -29,7 +29,6 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import PREDICTION_COLUMN_UNCALIBRATED_SCORE, canonicalize_predictions
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.metrics import MassAlignment, MassMetrics
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
@@ -479,16 +478,11 @@ class TrainingMixin:
 
     @staticmethod
     def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
-        """Get the latest checkpoint from a checkpoint directory.
+        """Select a checkpoint from the supplied path and its ``last*.ckpt`` siblings.
 
-        Sometimes the checkpoint dir looks like this:
-        .
-        ├── last.ckpt
-        ├── last-v1.ckpt
-        ├── model-epoch06-step186750-vloss1.3842.ckpt
-        └── model-epoch09-step295687-vloss1.2790.ckpt.
-
-        This function returns the real last checkpoint.
+        Sort sibling paths in reverse lexicographic order. Return the second
+        when several exist, the sole sibling when one exists, or the supplied
+        path when none exist. The supplied path must exist.
         """
         checkpoint_path = Path(checkpoint_path)
 
@@ -690,14 +684,13 @@ class InferenceMixin:
             else None
         )
 
-        inputs: dict[str, torch.Tensor | MassAlignment | None] = {
+        inputs: dict[str, torch.Tensor | None] = {
             "preds": pred_sequences,
             "targets": target_sequences,
             "prec_mz": prec_mz,
             "prec_charge": prec_charge,
             "conf": scores,
         }
-        alignments: dict[tuple[int, float, float], MassAlignment] = {}
         with create_progress_bar(show_progress=True) as progress:
             task = progress.add_task("[cyan]Computing metrics...", total=len(metrics))
             for name, metric in metrics.items():
@@ -705,8 +698,6 @@ class InferenceMixin:
                 kwargs = inputs.copy()
                 if metric.isolation_windows_required:
                     kwargs["isolation_windows"] = isolation_windows
-                if isinstance(metric, MassMetrics) and metric.accepts_alignment:
-                    kwargs["alignment"] = metric.cached_alignment(pred_sequences, target_sequences, alignments)
                 if metric.is_batchable:
                     metric.update(**kwargs)
                     metric_values[name] = metric.compute()

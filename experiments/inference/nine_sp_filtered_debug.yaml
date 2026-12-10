@@ -3,27 +3,39 @@ defaults:
   - _self_
 
 compute:
-  submitit:
-    array_parallelism: 9
+  executor:
+    cluster: slurm
+    folder: logs/inference/submitit/%j
+    slurm_max_num_timeout: 0
+  resources:
+    nodes: 1
+    tasks_per_node: 1
+    slurm_signal_delay_s: 120
+    slurm_array_parallelism: 4
+    timeout_min: 11520
     cpus_per_task: 10
+    gpus_per_node: 1
     mem_gb: 250
-    timeout_min: 11_520
-    partition: "p.hpcl91,p.hpcl94g"
-    job_name: "inference"
-    folder: "logs/inference/submitit"
-    gres: "gpu:h100:1"
+    slurm_partition: p.hpcl91,p.hpcl94g
+    slurm_gres: gpu:h100:1
+    slurm_gpus_per_task: 1
+    slurm_additional_parameters:
+      requeue: false
+      qos: normal
+      nice: 10000
+    name: inference
 
 model:
-  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last.ckpt
+  checkpoint: ???
 
 precursor_match_mode: ppm
 
-species_data_root: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_filtered_metaptcm_massive_hdf/
+species_data_root: ???
 
 results:
-  path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered_debug
+  path: outputs/benchmark/nine_sp_filtered_debug
   filename: nine_sp_filtered_debug_metaptcm_massive_hdf_results.csv
-output_path: /fs/pool/pool-mann-borgwardt/alphanovo/inference/nine_species_filtered_debug
+output_path: outputs/benchmark/nine_sp_filtered_debug
 # Information from https://www.pnas.org/doi/10.1073/pnas.1705691114#st02
 species:
   Mus_musculus:

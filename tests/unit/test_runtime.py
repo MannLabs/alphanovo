@@ -38,10 +38,14 @@ def checkpoint_metadata(controller):
 class TestInferenceConfig:
     """Test the dedicated inference root config (config/inference.yaml)."""
 
-    def test_inference_root_applies_inference_mode_overrides(self):
+    @pytest.mark.parametrize(
+        "experiment",
+        [None, "benchmark=run_alphanovo", "immunopeptidomics/hla_1=inference", "immunopeptidomics/hla_2=inference"],
+    )
+    def test_inference_root_applies_inference_mode_overrides(self, experiment):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
-            cfg = compose(config_name="inference")
+            cfg = compose(config_name="inference", overrides=[] if experiment is None else [f"+{experiment}"])
 
         assert cfg.model.n_beams == 2
         assert cfg.model.num_return_sequences == 4
@@ -232,12 +236,6 @@ class TestTrainerInitialization:
 class TestModelInitialization:
     """Test model initialization."""
 
-    def test_initialize_alphanovo_model(self, controller):
-        """Test AlphaNovo model initialization."""
-        controller.config.model.name = "alphanovo"
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-
     def test_load_model_uses_cpu_map_location(self, controller, checkpoint_metadata):
         """Test checkpoint loading deserializes tensors onto CPU first."""
         controller.initialize_model(load_weights=False)
@@ -278,6 +276,7 @@ class TestModelInitialization:
         controller.config.model.name = "alphanovo"
         controller.config.training.schedule_type = "cosine"
         controller.config.training.warmup_iters = 0.1
+        controller.config.training.polynomial_power = 0.75
 
         with patch("alphanovo.runtime.mixins.AlphaNovo") as mock_alphanovo:
             mock_alphanovo.return_value = MagicMock()
@@ -288,6 +287,7 @@ class TestModelInitialization:
         call_kwargs = mock_alphanovo.call_args.kwargs
         assert call_kwargs["schedule_type"] == "cosine"
         assert call_kwargs["warmup_iters"] == 0.1
+        assert call_kwargs["polynomial_power"] == 0.75
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
         assert call_kwargs["gradient_cosine_interval"] == controller.config.training.gradient_cosine_interval
 
@@ -819,17 +819,27 @@ class TestLoadModel:
     def test_load_model_uses_checkpoint_vocabulary(self, controller, tmp_path):
         controller.alphabet = Alphabet(modifications={"[Oxidation@M]": 15.99491461957}, smiles_equivalences={})
         controller.initialize_model(load_weights=False)
-        checkpoint = {"state_dict": controller.model.state_dict()}
+        checkpoint = {"state_dict": controller.model.state_dict(), "hyper_parameters": dict(controller.model.hparams)}
         controller.model.on_save_checkpoint(checkpoint)
         checkpoint_path = tmp_path / "small_vocabulary.ckpt"
         torch.save(checkpoint, checkpoint_path)
         controller.config.inference.model.checkpoint = str(checkpoint_path)
         controller.alphabet = Alphabet()
+        controller.config.model.n_beams = 10
+        controller.config.model.num_return_sequences = 20
+        controller.config.model.prediction_method = "constrained"
+        controller.config.model.use_constraints = False
+        controller.config.inference.precursor_match_mode = "window"
 
         controller.initialize_model(load_weights=True)
 
         assert controller.alphabet.checkpoint_state() == checkpoint["alphanovo_alphabet"]
         assert controller.model.alphabet is controller.alphabet
+        assert controller.model.generation_config.num_beams == 10
+        assert controller.model.num_return_sequences == 20
+        assert controller.model.prediction_method == "constrained"
+        assert controller.model.use_constraints is False
+        assert controller.model.precursor_match_mode == "window"
         assert controller.model.decoder.token_masses.shape[0] == len(checkpoint["alphanovo_alphabet"]["tokens"])
 
 

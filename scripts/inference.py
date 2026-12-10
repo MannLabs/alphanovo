@@ -43,6 +43,8 @@ def _validate_config(config: DictConfig) -> None:
         raise ValueError(
             "Output path is required for inference, add it with python inference.py inference.output_path=..."
         )
+    if config.inference.save_speclib and not config.inference.annotate_predictions:
+        raise ValueError("inference.save_speclib=true requires inference.annotate_predictions=true")
 
 
 def _annotate_block(
@@ -103,7 +105,9 @@ def main(config: DictConfig) -> None:
 
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
         raise RuntimeError("Test dataset is not initialized.")
-    speclib_flat = _source_spectra(model_controller.datamodule.test_dataset, config)
+    # Candidate-only decodes skip annotation and write the decoded candidates alone.
+    test_dataset = model_controller.datamodule.test_dataset
+    speclib_flat = _source_spectra(test_dataset, config) if config.inference.annotate_predictions else None
     output_path = Path(config.inference.output_path)
     output_path.mkdir(parents=True, exist_ok=True)
     speclib_writer = SpecLibWriter(output_path / f"{name}.hdf")

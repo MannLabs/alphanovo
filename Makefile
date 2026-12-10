@@ -5,13 +5,11 @@ TEST_PATHS := ./tests/ ./alphanovo/
 
 PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
-CLUSTER_SCRIPT := tests/test.sh
-
 # SLURM presets. Each gres names the card: hpcl91 also exposes MIG slices, so a
 # bare `gpu:N` can allocate partial cards. Multi-GPU goes to hpcl94g, which has
 # the faster host-to-device link and is not shared with a co-tenant lab.
-SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2
-SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2
+SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2 --cpus-per-task=16 --mem=48G
+SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2 --cpus-per-task=16 --mem=48G
 SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
 SBATCH_viper := --partition=apu --constraint=apu --gres=gpu:2 --cpus-per-task=48 --mem=200G
 
@@ -45,4 +43,6 @@ test-cluster: ## Submit the GPU and distributed suite to SLURM and print the job
 		echo "Run 'make test' for the CPU-only lane instead."; \
 		exit 1; }
 	@mkdir -p logs/slurm_logs
-	sbatch $(SBATCH_ARGS) $(CLUSTER_SCRIPT)
+	sbatch $(SBATCH_ARGS) --job-name=tests --nodes=1 --ntasks-per-node=1 \
+		--time=01:00:00 --output=logs/slurm_logs/%j_tests.out \
+		--wrap="uv run --no-sync python -m tests.run_cluster"

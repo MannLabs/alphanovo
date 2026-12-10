@@ -3,15 +3,7 @@
 # Multi-node training on MareNostrum 5 (2 nodes, 8x H100 64GB)
 # Effective batch size: 8 GPUs x 128 batch/GPU x 4 grad_accum = 4096
 #
-# Note: MN5 requires Singularity containers, which hydra-submitit-launcher
-# does not support (upstream Hydra issue #2761). Use the sbatch wrapper:
-#
-#   sbatch experiments/mn5/train_multinode.sh +mn5=multinode
-#
-# Smoke test (2 epochs, 20 files):
-#
-#   sbatch experiments/mn5/train_multinode.sh +mn5=multinode \
-#       data.limit_loaded_files=20 training.max_epochs=2
+# Submit with the direct sbatch/srun command in docs/mn5-setup.md.
 
 defaults:
   - override /data: mn5_metaptcm
