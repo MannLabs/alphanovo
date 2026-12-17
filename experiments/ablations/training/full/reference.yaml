@@ -1,0 +1,38 @@
+# @package _global_
+# Two DAIS nodes of eight H200 or B200 GPUs per variant, one SLURM task per GPU, as in the
+# 1009357 topology. Streaming shuffle buffers need the full host memory.
+defaults:
+  - override /hydra/launcher: slurm_dais_h200_gpu
+  - _self_
+
+# Set here as well as in the variant base: Hydra places the sweep and Submitit logs
+# before applying the swept variant config.
+logs:
+  prefix: ${oc.env:ALPHANOVO_ABLATION_ROOT}/training
+
+hydra:
+  callbacks:
+    exit_on_job_failure:
+      _target_: alphanovo.utils.hydra_callbacks.ExitOnJobFailure
+  launcher:
+    name: alphanovo-ablation
+    nodes: ${compute.num_nodes}
+    tasks_per_node: ${compute.devices}
+    gpus_per_node: null
+    gpus_per_task: null
+    cpus_per_task: 4
+    mem_gb: 1900
+    array_parallelism: 16
+    # Timeouts requeue and resume from last.ckpt, as in the launcher preset.
+    additional_parameters:
+      # Either 8-GPU H200 or B200 nodes; the site limits gpu jobs to [hopper|blackwell].
+      gres: gpu:${compute.devices}
+    srun_args:
+      - --gpu-bind=none
+      - --gres-flags=allow-task-sharing
+      - --kill-on-bad-exit=1
+    setup:
+      - export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK" MKL_NUM_THREADS="$SLURM_CPUS_PER_TASK"
+      - export DDP_TIMEOUT_SECONDS=600
+      # DAIS sets SBATCH_EXPORT, so the submitting shell's study root must be forwarded.
+      - export ALPHANOVO_ABLATION_ROOT=${oc.env:ALPHANOVO_ABLATION_ROOT}

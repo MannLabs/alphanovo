@@ -1,0 +1,24 @@
+# @package _global_
+# Trains on de-leaked MassIVE-KB instead of the merged corpus. MassIVE-KB has no
+# instrument or MS1-peak precursor columns, so the run reads the acquisition-reported
+# precursor m/z and cannot use the isolation-centre swap.
+defaults:
+  - base
+  - _self_
+
+ablation:
+  name: massive_deleaked
+
+data:
+  training_data_path: ${oc.env:ALPHANOVO_ABLATION_ROOT,./logs/ablations/baseline1009357}/massive_observed/train
+  context_path: null
+  hf_streaming:
+    precursor_input: observed
+augmentation:
+  isolation_centre_swap_prob: 0.0
+# MassIVE-KB gives 3,443 steps per epoch on 16 GPUs: extra epochs let max_steps end the run,
+# and validation every 2,875 steps, as in the baseline, lets it end at exactly 115,000 steps
+# because max_steps is cut to whole validation intervals.
+training:
+  max_epochs: 42
+  val_check_interval: 0.835
