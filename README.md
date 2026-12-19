@@ -111,7 +111,7 @@ On the demo file, the column `test/mass_precision_recall_pep_recall` reads 0.862
 the CPU. It is the share of spectra whose best candidate matches the labelled peptide residue by residue, where
 residues of equal mass such as I and L count as the same.
 
-The analyses of the manuscript have their own instructions:
+The analyses of the [manuscript](https://doi.org/10.64898/2026.12.17.774742) have their own instructions:
 
 - [Plasma antibody peptides](https://github.com/MannLabs/alphanovo/blob/main/experiments/plasma/README.md)
 - [Gut metaproteomics](https://github.com/MannLabs/alphanovo/blob/main/experiments/metaproteomics_explorations/README.md)
@@ -144,4 +144,19 @@ licensed under CC BY 4.0, see [`demo/README.md`](https://github.com/MannLabs/alp
 
 ## Cite
 
-A manuscript describing AlphaNovo is in preparation. Citation details will be added here when it is available.
+If you use AlphaNovo, please cite the [bioRxiv preprint](https://doi.org/10.64898/2026.12.17.774742):
+
+```bibtex
+@article{lebedev2026alphanovo,
+  title   = {Revealing the hidden proteome with AlphaNovo},
+  author  = {Lebedev, Mikhail and Hartout, Philip and Lee, Hanjun and Wahle, Maria and Jel{\'\i}nek, Tom{\'a}{\v{s}} and
+             Treit, Peter V. and Baggio Lorenz, Michael and Henneberg, Lukas T. and Kotb, Mohamed and Korff, Kathrin and
+             Sch{\"u}le, Anton M. and Wallmann, Georg and Pellizzoni, Paolo and Chen, Dexiong and
+             M{\"u}ller-Reif, Johannes Bruno and Elledge, Stephen J. and Borgwardt, Karsten and Mann, Matthias},
+  journal = {bioRxiv},
+  elocation-id = {2026.12.17.774742},
+  publisher = {Cold Spring Harbor Laboratory},
+  year    = {2026},
+  doi     = {10.64898/2026.12.17.774742}
+}
+```
