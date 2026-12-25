@@ -1,10 +1,12 @@
 """Tests for multi-objective training integration."""
 
+from functools import partial
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
 
+from alphanovo.model import acceleration, rope
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.losses.composition import build_remaining_composition_targets
 from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
@@ -639,3 +641,94 @@ class TestMultiObjectiveEnabled:
             ]
         )
         assert torch.equal(mask, expected)
+
+
+@pytest.fixture
+def packed_training_model(tiny_model_kwargs, mock_trainer, monkeypatch):
+    pytest.importorskip("flash_attn")
+    pytest.importorskip("triton")
+    # The normal FlashAttention backward can vary even on repeated reference runs.
+    monkeypatch.setattr(rope, "flash_attn_varlen_func", partial(rope.flash_attn_varlen_func, deterministic=True))
+    config = _mo_config(contrastive=False, composition=True)
+    config["fragment_annotation"]["retrieval_enabled"] = True
+    model = AlphaNovo(
+        **{
+            **tiny_model_kwargs,
+            "dim_model": 512,
+            "n_head": 8,
+            "dim_feedforward": 2048,
+            "n_layers": 2,
+            "max_length": 100,
+        },
+        activation="swiglu",
+        partial_rotary_factor=0.5,
+        dropout=0.1,
+        varlen=True,
+        multi_objective_config=config,
+    )
+    model._trainer = mock_trainer
+    return model.cuda().train()
+
+
+@pytest.mark.skipif(torch.version.cuda is None or not torch.cuda.is_available(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize(
+    ("repeats", "extra_padding", "compact"),
+    [(1, 12, False), (32, 0, False), (32, 12, True)],
+    ids=["short", "dense", "packed"],
+)
+def test_fast_cuda_training(packed_training_model, create_annotated_test_batch, repeats, extra_padding, compact):
+    model = packed_training_model
+    batch = create_annotated_test_batch(batch_size=8, n_peaks=37)
+    assert (batch["gt_tokens"] == model.padding_idx).any()
+    batch["gt_tokens"] = torch.nn.functional.pad(batch["gt_tokens"], (0, extra_padding), value=model.padding_idx)
+    batch = {
+        key: value.cuda().repeat_interleave(repeats, dim=0)
+        for key, value in batch.items()
+        if isinstance(value, torch.Tensor)
+    }
+
+    def step():
+        model.zero_grad(set_to_none=True)
+        torch.manual_seed(43)
+        with torch.autocast("cuda", torch.bfloat16):
+            loss = model.training_step(batch)
+        loss.backward()
+        return loss.detach(), torch.cuda.get_rng_state(), {k: p.grad for k, p in model.named_parameters()}
+
+    reference = step()
+    with (
+        acceleration.fast_cuda(),
+        patch.object(acceleration.QKVInputs, "apply", wraps=acceleration.QKVInputs.apply) as qkv,
+        patch.object(acceleration.Rotate, "apply", wraps=acceleration.Rotate.apply) as rotate,
+        patch.object(acceleration.SwiGLU, "apply", wraps=acceleration.SwiGLU.apply) as swiglu,
+    ):
+        result = step()
+    assert qkv.called
+    assert rotate.called
+    layouts = [call.args[-1] for call in swiglu.call_args_list if call.args[-1] is not None]
+    assert len(layouts) == sum(len(decoder.layers) for decoder in model.decoders.values())
+    assert all(layout is layouts[0] for layout in layouts)
+    assert (layouts[0].inverse is not None) == compact
+    torch.testing.assert_close(result, reference, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(torch.version.cuda is None or not torch.cuda.is_available(), reason="requires NVIDIA CUDA")
+def test_fast_cuda_restores_state_on_error():
+    pytest.importorskip("triton")
+
+    def interrupted_fit():
+        with acceleration.fast_cuda():
+            assert acceleration.enabled()
+            assert not torch.utils.deterministic.fill_uninitialized_memory
+            assert not acceleration.bf16_enabled()
+            with torch.no_grad(), torch.autocast("cuda", torch.bfloat16):
+                assert acceleration.bf16_enabled()
+                with torch.inference_mode():
+                    assert not acceleration.bf16_enabled()
+            raise RuntimeError("interrupted")
+
+    before = torch.utils.deterministic.fill_uninitialized_memory
+    with pytest.raises(RuntimeError, match="interrupted"):
+        interrupted_fit()
+    assert not acceleration.enabled()
+    assert torch.utils.deterministic.fill_uninitialized_memory == before

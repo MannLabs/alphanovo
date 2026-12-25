@@ -188,6 +188,19 @@ The analyses of the manuscript have their own instructions:
 uv run python scripts/train.py
 ```
 
+For faster training on NVIDIA GPUs, use `uv run --extra flash python scripts/train.py training.fast_cuda=true`.
+This requires the default 512-wide SwiGLU model, BF16 mixed precision, packed FlashAttention and right-padded
+labels. Use the locked PyTorch and Triton versions. The fused operations support first-order gradients.
+Muon replays its fixed operations in a CUDA graph. During fitting, the training process skips PyTorch's
+sentinel fills for uninitialized memory and restores the setting on exit.
+
+Both decoders and all losses stay active. The decoder skips padded feed-forward rows in batches with at
+least 4,096 live positions and 40% padding. Only logits at valid positions are meaningful during training.
+Validation uses the standard model operations. Muon uses private PyTorch helpers. Rerun the
+[training](https://github.com/MannLabs/alphanovo/blob/main/tests/unit/test_multi_objective.py) and
+[optimizer](https://github.com/MannLabs/alphanovo/blob/main/tests/unit/test_optimizers.py) comparisons when changing
+GPU architecture or library versions.
+
 The [dataset pipeline](https://github.com/MannLabs/alphanovo/blob/main/docs/dataset_pipeline.md) describes how the training data are built, and
 [`config/hydra/launcher/`](https://github.com/MannLabs/alphanovo/blob/main/config/hydra/launcher/README.md) contains the SLURM launchers. A trained checkpoint gets its
 [confidence head](https://github.com/MannLabs/alphanovo/blob/main/docs/confidence_head.md) before inference.
