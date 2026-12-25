@@ -166,9 +166,45 @@ class BaseSpectrumConverter(ABC):
         if spectrum_count_missing_window:
             logger.warning(
                 f"{file_name}: {spectrum_count_missing_window}/{len(precursor_list)} converted spectra "
-                "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
-                "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them."
+                "lack a complete valid isolation window. AlphaNovo inference matches the affected spectra "
+                "with inference.precursor_match_mode='ppm'; precursor_match_mode='window' rejects them."
             )
+
+    @staticmethod
+    def has_no_peaks(spectrum: dict) -> bool:
+        """
+        Whether a spectrum neither declares nor holds m/z and intensity values.
+
+        Parameters
+        ----------
+        spectrum : dict
+            Spectrum as read by Pyteomics.
+
+        Returns
+        -------
+        bool
+            False also for invalid data: only one empty array, or no values where mzML declares some.
+        """
+        return (
+            spectrum.get("defaultArrayLength", 0) == 0
+            and len(spectrum.get("m/z array", [])) == 0
+            and len(spectrum.get("intensity array", [])) == 0
+        )
+
+    @staticmethod
+    def log_spectra_without_peaks(file_name: str, spectrum_count: int) -> None:
+        """
+        Warn once per file about spectra that conversion left out because they have no peaks.
+
+        Parameters
+        ----------
+        file_name : str
+            Name of the converted file.
+        spectrum_count : int
+            Number of spectra left out.
+        """
+        if spectrum_count:
+            logger.warning(f"{file_name}: skipped {spectrum_count} MS2 spectra without peaks.")
 
     @staticmethod
     def save_results(
@@ -195,7 +231,7 @@ class BaseSpectrumConverter(ABC):
             Name for output file
         """
         if len(precursor_list) == 0 or len(fragment_mz) == 0:
-            raise ValueError("No precursor or fragment data to save.")
+            raise ValueError(f"No spectra with peaks to save as {output_filename}.")
         if len(fragment_mz) != len(fragment_intensity):
             raise ValueError("Fragment m/z and intensity buffers have mismatched lengths.")
 

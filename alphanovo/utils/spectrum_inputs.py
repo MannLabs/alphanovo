@@ -5,14 +5,25 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+import h5py
+import numpy as np
+import pandas as pd
 from loguru import logger
+from omegaconf import DictConfig
 
+from alphanovo.dataset.spectra_utils import VALID_HDF_SUFFIXES
+from alphanovo.errors import InputFileError, IsolationWindowMissing
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.labels import ConversionMode
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.raw_to_speclib import ThermoRawParser
 from alphanovo.utils.io import resolve_peak_paths
+from alphanovo.utils.window_metadata import (
+    ISOLATION_WINDOW_COLUMNS,
+    validate_isolation_window_completeness,
+    validate_precursor_match_mode,
+)
 
 SPECTRUM_FILE_READERS: dict[str, type[BaseSpectrumConverter]] = {
     ".raw": ThermoRawParser,
@@ -115,3 +126,87 @@ def resolve_spectrum_inputs(peak_path: str | Path, cache_dir: Path) -> tuple[lis
     if not spectrum_files:
         return *resolve_peak_paths(peak_path), False
     return read_spectrum_files(spectrum_files, cache_dir), Path(peak_path).stem, True
+
+
+def check_inference_inputs(config: DictConfig, peak_paths: list[Path]) -> list[Path]:
+    """Check the spectra before the model loads and resolve ``inference.precursor_match_mode=auto``.
+
+    ``auto`` becomes ``window`` when every spectrum with a precursor charge has an isolation window
+    and ``ppm`` when none has. One mode applies to the whole run, so a mix is an error. Streamed
+    Arrow data is not checked and leaves ``auto`` unresolved.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Inference configuration, updated in place.
+    peak_paths : list[pathlib.Path]
+        HDF libraries, or the Arrow split directory of a streamed data set.
+
+    Returns
+    -------
+    list[pathlib.Path]
+        Input paths without the libraries in which no spectrum has a precursor charge.
+
+    Raises
+    ------
+    FileNotFoundError
+        If one of ``peak_paths`` is not an HDF library.
+    InputFileError
+        If no spectrum has a precursor charge.
+    IsolationWindowMissing
+        If ``auto`` finds isolation windows for only some of the spectra.
+    ValueError
+        If ``inference.precursor_match_mode`` is unknown.
+    """
+    auto = config.inference.precursor_match_mode == "auto"
+    if not auto:
+        validate_precursor_match_mode(config.inference.precursor_match_mode)
+    if config.data.dataset_type == "streaming":
+        return peak_paths
+
+    unreadable = [path for path in peak_paths if not path.is_file() or path.suffix.lower() not in VALID_HDF_SUFFIXES]
+    if unreadable:
+        raise FileNotFoundError(
+            f"No raw, mzML, MGF or HDF spectra at {', '.join(map(str, unreadable))}. Arrow shards need "
+            "data.dataset_type=streaming and inference.sort_by_precursor_mass=false."
+        )
+    hdf_files = sorted(peak_paths)[: config.data.limit_loaded_files]
+    counts = pd.DataFrame([_count_spectra(hdf_file, windows=auto) for hdf_file in hdf_files])
+    uncharged = counts["charged"] == 0
+    uncharged_runs = ", ".join(f"{row.path.stem} ({row.spectra} spectra)" for row in counts[uncharged].itertuples())
+    if uncharged.all():
+        raise InputFileError(
+            f"No spectrum has a precursor charge, so none can be sequenced: {uncharged_runs}. "
+            "Export the spectra again with their charges."
+        )
+    if uncharged.any():
+        logger.warning(f"Skipped files in which no spectrum has a precursor charge: {uncharged_runs}")
+        counts = counts[~uncharged]
+
+    if auto:
+        without_window = counts[counts["windowed"] < counts["charged"]]
+        if not without_window.empty and counts["windowed"].any():
+            runs = ", ".join(
+                f"{row.path.stem} ({row.charged - row.windowed} of {row.charged})"
+                for row in without_window.itertuples()
+            )
+            raise IsolationWindowMissing(
+                f"Spectra without an isolation window: {runs}. Match all spectra by precursor m/z with "
+                "inference.precursor_match_mode=ppm, or sequence these files separately."
+            )
+        config.inference.precursor_match_mode = "window" if without_window.empty else "ppm"
+        logger.info(f"Precursor matching: inference.precursor_match_mode={config.inference.precursor_match_mode}")
+    return counts["path"].tolist()
+
+
+def _count_spectra(hdf_file: Path, *, windows: bool) -> dict[str, Path | int]:
+    """Count all spectra, those with a precursor charge and, with ``windows``, those that also have a window."""
+    with h5py.File(hdf_file, "r") as handle:
+        precursors = handle["library/precursor_df"]
+        charge = precursors["charge"][:].astype(np.float64)
+        charged = ~np.isnan(charge) & (charge != 0)
+        counts = {"path": hdf_file, "spectra": len(charge), "charged": int(charged.sum()), "windowed": 0}
+        if windows and validate_isolation_window_completeness(set(precursors), where=str(hdf_file)):
+            values = np.column_stack([precursors[column][:][charged] for column in ISOLATION_WINDOW_COLUMNS])
+            counts["windowed"] = int((~np.isnan(values.astype(np.float64)).any(axis=1)).sum())
+    return counts

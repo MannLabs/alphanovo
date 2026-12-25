@@ -3,16 +3,23 @@
 import os
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
 from alphabase.spectral_library.flat import SpecLibFlat
+from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
-from alphanovo.errors import AcquisitionNotDataDependent
+from alphanovo.errors import AcquisitionNotDataDependent, InputFileError, IsolationWindowMissing
 from alphanovo.utils.converters.raw_to_speclib import precursor_table, require_data_dependent
 from alphanovo.utils.dotnet import has_dotnet_runtime
-from alphanovo.utils.spectrum_inputs import find_spectrum_files, read_spectrum_files, resolve_spectrum_inputs
+from alphanovo.utils.spectrum_inputs import (
+    check_inference_inputs,
+    find_spectrum_files,
+    read_spectrum_files,
+    resolve_spectrum_inputs,
+)
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 CONVERSION_DATA_DIR = here() / "tests" / "test_data" / "conversion"
@@ -45,6 +52,34 @@ def spectrum_dir(tmp_path) -> Path:
     (directory / "small.mzML").symlink_to(SMALL_MZML)
     (directory / "notes.txt").write_text("not spectra")
     return directory
+
+
+@pytest.fixture
+def write_library(tmp_path):
+    """Write the precursor charges of a library and the lower offsets of its isolation windows."""
+
+    def write(name: str, charges: list[float], offsets: list[float] | list[str] | None) -> Path:
+        path = tmp_path / name
+        with h5py.File(path, "w") as handle:
+            precursors = handle.create_group("library/precursor_df")
+            precursors["charge"] = charges
+            if offsets is not None:
+                target, lower, upper = ISOLATION_WINDOW_COLUMNS
+                precursors[target] = [500.0] * len(charges)
+                precursors[lower] = offsets
+                precursors[upper] = [0.7] * len(charges)
+        return path
+
+    return write
+
+
+def inference_config(mode: str, dataset_type: str = "in_memory") -> DictConfig:
+    return OmegaConf.create(
+        {
+            "inference": {"precursor_match_mode": mode},
+            "data": {"dataset_type": dataset_type, "limit_loaded_files": None},
+        }
+    )
 
 
 def test_precursor_table_maps_scan_metadata_to_library_columns(scans):
@@ -135,6 +170,73 @@ def test_read_spectrum_files_rejects_repeated_stems(tmp_path):
 def test_resolve_spectrum_inputs_passes_hdf_inputs_through(tmp_path):
     assert resolve_spectrum_inputs(SMALL_HDF, tmp_path / "spectra") == ([SMALL_HDF], "small", False)
     assert not (tmp_path / "spectra").exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "charges", "offsets", "expected"),
+    [
+        ("auto", [2, 3], [0.7, 0.7], "window"),
+        ("auto", [2, np.nan, 0], [0.7, np.nan, np.nan], "window"),
+        ("auto", [2, 3], [np.nan, np.nan], "ppm"),
+        ("auto", [2, 3], None, "ppm"),
+        ("window", [2, 3], [0.7, np.nan], "window"),
+        ("ppm", [2, 3], [0.7, 0.7], "ppm"),
+        ("ppm", [2, 3], ["0.7", "N/A"], "ppm"),
+    ],
+)
+def test_auto_follows_the_isolation_windows_and_other_modes_are_kept(write_library, mode, charges, offsets, expected):
+    """Only spectra with a charge decide, because the others are not sequenced."""
+    config = inference_config(mode)
+
+    check_inference_inputs(config, [write_library("run.hdf", charges, offsets)])
+
+    assert config.inference.precursor_match_mode == expected
+
+
+def test_auto_rejects_a_mix_of_spectra_with_and_without_windows(write_library):
+    paths = [write_library("windows.hdf", [2, 3], [0.7, 0.7]), write_library("run.hdf", [2, 3], [0.7, np.nan])]
+
+    with pytest.raises(IsolationWindowMissing, match=r"window: run \(1 of 2\).*precursor_match_mode=ppm"):
+        check_inference_inputs(inference_config("auto"), paths)
+
+
+def test_unknown_precursor_match_mode_is_rejected(write_library):
+    with pytest.raises(ValueError, match=r"precursor_match_mode must be one of .*'PPM'"):
+        check_inference_inputs(inference_config("PPM"), [write_library("run.hdf", [2], [0.7])])
+
+
+def test_files_without_charges_are_left_out(write_library, caplog):
+    uncharged = write_library("uncharged.hdf", [np.nan, 0], ["0.7", "N/A"])
+    run = write_library("run.hdf", [2], [0.7])
+
+    assert check_inference_inputs(inference_config("auto"), [uncharged, run]) == [run]
+    assert "no spectrum has a precursor charge: uncharged (2 spectra)" in caplog.text
+    with pytest.raises(InputFileError, match=r"none can be sequenced: uncharged \(2 spectra\)"):
+        check_inference_inputs(inference_config("ppm"), [uncharged])
+
+
+def test_missing_input_is_rejected(write_library, tmp_path):
+    """A broken link next to a valid library stops the run instead of leaving its spectra out."""
+    link = tmp_path / "absent.hdf"
+    link.symlink_to(tmp_path / "moved.hdf")
+
+    with pytest.raises(FileNotFoundError, match=r"No raw, mzML, MGF or HDF spectra at \S*absent.hdf\. Arrow"):
+        check_inference_inputs(inference_config("auto"), [link, write_library("run.hdf", [2], [0.7])])
+
+
+def test_linked_libraries_keep_their_name(write_library, tmp_path):
+    """The dataset recognizes HDF files by their suffix, which the target of a link can lack."""
+    link = tmp_path / "run.hdf"
+    link.symlink_to(write_library("blob", [2], [0.7]))
+
+    assert check_inference_inputs(inference_config("auto"), [link]) == [link]
+
+
+def test_streamed_input_is_not_checked(tmp_path):
+    config = inference_config("auto", dataset_type="streaming")
+
+    assert check_inference_inputs(config, [tmp_path]) == [tmp_path]
+    assert config.inference.precursor_match_mode == "auto"
 
 
 @pytest.mark.parametrize(("version", "expected"), [("8.0.34", True), ("10.0.1", True), ("6.0.36", False)])
