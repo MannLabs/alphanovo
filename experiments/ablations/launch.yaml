@@ -1,0 +1,35 @@
+defaults:
+  - task: inference
+  - override hydra/launcher: slurm_dais_h200_gpu
+  - _self_
+
+hydra:
+  searchpath:
+    - file://config
+    - file://experiments
+  job:
+    chdir: false
+  run:
+    dir: logs/ablations/launch/${now:%Y%m%dT%H%M%S%f}
+  sweep:
+    dir: logs/ablations/launch/${now:%Y%m%dT%H%M%S%f}
+    subdir: ${hydra.job.num}
+  callbacks:
+    exit_on_job_failure:
+      _target_: alphanovo.utils.hydra_callbacks.ExitOnJobFailure
+  # One evaluation per H200 or B200 GPU; a species population fits in host memory.
+  launcher:
+    name: alphanovo-ablation-inference
+    nodes: 1
+    tasks_per_node: 1
+    gpus_per_node: null
+    gpus_per_task: null
+    cpus_per_task: 12
+    mem_gb: 200
+    timeout_min: 240
+    max_num_timeout: 0
+    additional_parameters:
+      requeue: false
+      # Untyped requests land on RTX Pro 6000 nodes, which flash-attn does not support;
+      # override with gpu:h200:1 when B200s are busy.
+      gres: gpu:b200:1
