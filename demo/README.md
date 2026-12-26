@@ -1,4 +1,19 @@
-# Demo data
+# AlphaNovo examples
+
+## Discover peptides in two studies
+
+[Try AlphaNovo in Colab](https://colab.research.google.com/github/MannLabs/alphanovo/blob/d5d6877254222867623b0d67aeb185a3a3819455/demo/AlphaNovo.ipynb) or open the [same notebook](AlphaNovo.ipynb) in Jupyter.
+Choose **Run all** to install AlphaNovo and sequence three spectra from a muscle biopsy.
+To sequence your own file, enter its path in `own_file`.
+
+The notebook then loads [saved reports](https://huggingface.co/spaces/MannLabs/alphanovo/resolve/7434f781380309031869530a3c5a0dc08825ca3d/AlphaNovo-examples.zip?download=true) for two studies.
+
+- Identify a cell line from one Thermo run using its HLA peptides and amino acid substitutions.
+- Compare astronaut muscle peptides with the published MaxQuant results and trace an additional tau peptide across six biopsies.
+
+The [interactive guides](space) use this notebook for their text, commands and results.
+
+## Quick start data
 
 `Apis-mellifera.hdf` contains 1,000 labelled tandem mass spectra of *Apis mellifera* (921 distinct peptide sequences,
 precursor charges 2 to 5, 7 to 45 residues) for the quick start in the [README](../README.md#quick-start).
