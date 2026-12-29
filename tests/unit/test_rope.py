@@ -11,6 +11,7 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.decoder import PeptideDecoder
 from alphanovo.model.encoder import SpectrumEncoder
+from alphanovo.model.packing import PackedEncoderOutput, PackedQueries
 from alphanovo.model.rope import (
     MassBasis,
     RoPEDecoderLayer,
@@ -840,3 +841,60 @@ class TestEndToEnd:
         # Confidence scores should exist and be finite
         assert output.conf is not None
         assert torch.isfinite(output.conf).all()
+
+
+@pytest.mark.parametrize("repeats", [1, 1024])
+def test_query_layout_includes_precursors_and_omits_padding(repeats):
+    tokens = torch.tensor([[2, 3, 0, 0], [4, 0, 0, 0]]).repeat(repeats, 1)
+    queries = PackedQueries.from_tokens(tokens, padding_idx=0, compact=True)
+    assert queries.max_seqlen == 3
+    assert queries.cu_seqlens.dtype == torch.int32
+    assert queries.cu_seqlens.diff().tolist() == [3, 2] * repeats
+    assert queries.indices[:5].tolist() == [0, 1, 2, 5, 6]
+    if repeats == 1:
+        assert queries.inverse is None
+    else:
+        assert queries.inverse[:10].tolist() == [0, 1, 2, -1, -1, 3, 4, -1, -1, -1]
+        assert torch.equal(queries.inverse[queries.indices], torch.arange(5 * repeats))
+
+
+def test_only_compact_queries_require_right_padding():
+    tokens = torch.tensor([[1, 0, 3]])
+    queries = PackedQueries.from_tokens(tokens, padding_idx=0, compact=False)
+    assert queries.indices.tolist() == [0, 1, 3]
+    with pytest.raises(ValueError, match="right-padded"):
+        PackedQueries.from_tokens(tokens, padding_idx=0, compact=True)
+
+
+def test_shared_query_layout_rejects_different_masks():
+    with pytest.raises(ValueError, match="identical"):
+        PackedQueries.from_tokens(
+            torch.tensor([[1, 2, 0]]), 0, compact=True, other_directions=[torch.tensor([[2, 0, 0]])]
+        )
+
+
+def test_packed_memory_views_share_storage_and_keep_separate_gradients():
+    indices = torch.tensor([0, 1, 3])
+    source = torch.rand(3, 5, requires_grad=True)
+    padded = torch.zeros(4, 5).index_copy(0, indices, source).view(2, 2, 5)
+    cast = source.detach().bfloat16()
+    packed = PackedEncoderOutput(
+        memory_packed=source,
+        cu_seqlens_k=torch.tensor([0, 2, 3], dtype=torch.int32),
+        max_seqlen_k=2,
+        seq_len_k=2,
+        indices_k=indices,
+        mz_k_packed=torch.rand(3),
+        projection_bf16=cast,
+    )
+    with pytest.raises(ValueError, match="Padded memory"):
+        packed.auxiliary_memory(padded[:, :1])
+    memory = packed.auxiliary_memory(padded)
+    k, v = packed.projection_input(), packed.projection_input()
+    assert memory.data_ptr() == padded.data_ptr()
+    assert k.data_ptr() == v.data_ptr() == cast.data_ptr()
+    # Summing the two branches in BF16 would lose the smaller derivative.
+    loss = memory.sum() + k.float().sum() * 512 + v.float().sum()
+    grad, padded_grad = torch.autograd.grad(loss, (source, padded), allow_unused=True)
+    assert padded_grad is None
+    torch.testing.assert_close(grad, torch.full_like(source, 514), rtol=0, atol=0)

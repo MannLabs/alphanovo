@@ -12,6 +12,7 @@ from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.types import BatchDict
+from alphanovo.model import acceleration
 from alphanovo.model.cache import DecoderCache
 from alphanovo.model.confidence_head import (
     CandidateEvidence,
@@ -36,6 +37,7 @@ from alphanovo.model.mixins import (
 )
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.model.packing import PackedQueries
 from alphanovo.model.rope import MassBasis
 from alphanovo.model.schedulers import SchedulerConfig, create_lr_scheduler
 from alphanovo.tokenizers import (
@@ -666,6 +668,14 @@ class AlphaNovo(
         dict[DecodeDirection, DecoderOutput]
             Decoder output for each direction.
         """
+        packed = encoder_output.packed_encoder
+        queries = None
+        if packed is not None and acceleration.bf16_enabled():
+            tokens, *other_directions = tokens_by_direction.values()
+            queries = PackedQueries.from_tokens(
+                tokens, self.padding_idx, compact=True, other_directions=other_directions
+            )
+            packed = packed._replace(projection_bf16=packed.memory_packed.detach().bfloat16())
         return {
             direction: self.decoders[direction](
                 tokens,
@@ -674,7 +684,8 @@ class AlphaNovo(
                 encoder_output.attention_mask,
                 encoder_output.encoder_mz,
                 context=context,
-                packed_encoder=encoder_output.packed_encoder,
+                packed_encoder=packed,
+                packed_queries=queries,
                 mass_basis=self.mass_basis,
                 return_aux_cache=return_aux_cache,
             )
